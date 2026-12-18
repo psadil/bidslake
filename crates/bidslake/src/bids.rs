@@ -26,7 +26,7 @@
 //! through the DuckDB `Appender` (see [`BidsDb::append_rows`]). And the entire parse runs
 //! inside a single transaction (opened by the caller in `main`), so it commits atomically.
 
-use crate::db::{BidsDb, BvalFile, BvecFile, FileAssociation, TabularStatus};
+use crate::db::{BidsDb, BvalFile, BvecFile, FileAssociation, TabularStatus, Upsert};
 use crate::fs::BidsFileSystem;
 use crate::links;
 use crate::readers::{
@@ -1201,20 +1201,27 @@ impl BidsParser {
         //
         // Written through the staged upsert rather than the Appender: the registry has a
         // primary key and no generated columns, so a re-index replaces a row rather than
-        // colliding with itself.
+        // colliding with itself. It uses `INSERT OR REPLACE`, because the tables below point
+        // at these rows and DuckDB would reject the `DELETE` of a delete-then-insert (see
+        // `Upsert`).
         //
         // Fatal, not a warning. Every table below points at the registry, so a run that
         // failed to write it has produced no catalog at all — and swallowing the error
         // let that run go on to print "Conversion complete!" and exit 0. Returning here
         // drops the ingest transaction instead, leaving the catalog as it was.
         let registry_rows = self.registry_rows(&dataset_id);
-        db.upsert_rows(&self.schema, "file_registry", &registry_rows)
-            .with_context(|| {
-                format!(
-                    "writing {} file registry rows for {dataset_id}",
-                    registry_rows.len()
-                )
-            })?;
+        db.upsert_rows(
+            &self.schema,
+            "file_registry",
+            Upsert::InsertOrReplace,
+            &registry_rows,
+        )
+        .with_context(|| {
+            format!(
+                "writing {} file registry rows for {dataset_id}",
+                registry_rows.len()
+            )
+        })?;
 
         // Before the tabular flush, which overwrites these stubs with the richer rows a
         // `participants.tsv`/`_sessions.tsv` supplies.
@@ -1615,7 +1622,11 @@ impl BidsParser {
         // re-index rewrites rows it already wrote. It cannot lean on `scans`' read-back `seen`
         // set either — a file's metadata can change without its path changing, so a row already
         // present still has to be replaced rather than skipped.
-        db.upsert_rows(&self.schema, "sidecars", &rows)
+        //
+        // Delete-then-insert, the only table that uses it: at about 450 columns `sidecars` is
+        // wide enough for `INSERT OR REPLACE` to dominate the write, and no foreign key points
+        // at it (see `Upsert::DeleteThenInsert`).
+        db.upsert_rows(&self.schema, "sidecars", Upsert::DeleteThenInsert, &rows)
             .with_context(|| format!("writing {} sidecars rows", rows.len()))
     }
 
