@@ -10,7 +10,7 @@
 //! knows it is writing `sidecars`; only the write layer knows which row, which column
 //! count, and which constraint.
 
-use bidslake::db::BidsDb;
+use bidslake::db::{BidsDb, Upsert};
 use bidslake::schema::Schema;
 use serde_json::json;
 
@@ -46,6 +46,7 @@ fn a_bad_row_names_the_table_and_its_keys() {
         .upsert_rows(
             &schema,
             "file_registry",
+            Upsert::InsertOrReplace,
             &[json!({
                 "file_id": "not-a-uuid",
                 "dataset_id": "ds",
@@ -84,6 +85,7 @@ fn a_good_row_still_writes() {
     db.upsert_rows(
         &schema,
         "file_registry",
+        Upsert::InsertOrReplace,
         &[json!({
             "file_id": "38e45ea0-e42a-80bd-a500-eb3dbf6342a7",
             "dataset_id": "ds",

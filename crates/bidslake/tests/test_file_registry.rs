@@ -8,7 +8,7 @@
 
 mod common;
 
-use bidslake::db::BidsDb;
+use bidslake::db::{BidsDb, Upsert};
 use bidslake::schema::Schema;
 use rstest::rstest;
 use uuid::Uuid;
@@ -386,7 +386,7 @@ async fn a_malformed_id_is_refused_by_the_engine() -> anyhow::Result<()> {
     // about why.
     let err = format!(
         "{:#}",
-        db.upsert_rows(&schema, "file_registry", &[row])
+        db.upsert_rows(&schema, "file_registry", Upsert::InsertOrReplace, &[row])
             .unwrap_err()
     );
 
