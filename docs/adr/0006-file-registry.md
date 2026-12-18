@@ -129,7 +129,7 @@ The write path is where a key of any width goes wrong quietly, and the shape of 
 with the type. A *number* in an id column can only be a stale 64-bit id or a mis-keyed row — no
 `serde_json::Number` holds 128 bits — so `row_values` refuses one by name rather than coercing it.
 A malformed *string* is passed through to DuckDB, whose appender casts it and throws
-(`Could not convert string 'not-a-uuid' to INT128`). Both are loud. What must never happen is the
+(`Could not convert string 'not-a-uuid' to UUID`). Both are loud. What must never happen is the
 third outcome, a bad id becoming NULL or a different file's key, which is also why `UUID` is absent
 from `needs_try_cast`: a `TRY_CAST` on a key would turn exactly that failure back into silence.
 
@@ -141,13 +141,14 @@ nullable by design.
 
 ### On the DuckDB constraints that fix this shape
 
-None of the three is documented upstream; all hold on DuckDB 1.5.5, the bundled engine.
+None of the three is documented upstream; all hold on DuckDB 2.0.1, the bundled engine, as they
+did on 1.5.5.
 
 - **A foreign key against a VIEW is refused** (`cannot reference a VIEW with a FOREIGN KEY`), so the
   FK target is `file_registry`, the table, while the concepts are on `all_files`, the view. The
   split is not aesthetic.
 - **A table cannot be replaced by a same-named view.** `CREATE OR REPLACE VIEW` over a table errors
-  outright (`Existing object t is of type Table, trying to replace with type View`), and
+  outright (`Existing object "t" is of type Table, trying to replace with type View`), and
   `CREATE VIEW IF NOT EXISTS` is a silent no-op — no error, no view, every later query reading the
   table. A shipped table's *name* is therefore frozen, so `all_files` cannot take over `scans`.
 - **`INSERT OR REPLACE` fails on a table carrying more than one UNIQUE/PK constraint**, so `file_id`

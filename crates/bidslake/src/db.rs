@@ -40,6 +40,23 @@ pub(crate) fn duck(e: duckdb::Error) -> anyhow::Error {
     anyhow::anyhow!("{e}")
 }
 
+/// Which errors abort the explicit transaction they happen in: DuckDB's
+/// `default_transaction_invalidation_policy`, set on every connection
+/// [`BidsDb::open_with_temp_dir`] opens.
+///
+/// DuckDB 2.0 made *every* error abort its transaction (`ALL_ERRORS_INVALIDATE_TRANSACTION`).
+/// Through 1.5 a parser, binder or catalog error failed only its own statement, and the ingest
+/// is built on that: it runs as one transaction (`main` opens it, and so do the test helpers)
+/// and logs and skips a handful of per-file failures rather than abandoning the dataset. A
+/// reader naming a table the schema does not declare is the documented one
+/// ([`crate::readers::ReaderRows::table`]) — a catalog error. Under 2.0's default the first of
+/// them rolls back the whole run, and the commit reports only that the transaction aborted.
+///
+/// `SYNTACTIC_ERRORS_DO_NOT_INVALIDATE` is the 1.5 rule again, exactly. An error raised while a
+/// statement runs — IO, conversion, constraint — still poisons the transaction, as it always
+/// did, which is why each `read_csv` is pre-flighted on a separate connection.
+const TRANSACTION_INVALIDATION_POLICY: &str = "SYNTACTIC_ERRORS_DO_NOT_INVALIDATE";
+
 /// Lowercase-hex SHA-256 of `bytes` (overlay provenance digests in `stamp_schema`).
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -115,7 +132,9 @@ pub struct BidsDb {
     /// the batched `read_csv` inserts, the re-index `DELETE`s, the count-back `SELECT`s — and
     /// this module does not try to gate every statement, so the connection is part of the
     /// API. What a caller gets is a connection the constructors have already configured:
-    /// [`BidsDb::open_with_temp_dir`] has pointed its spill directory somewhere local.
+    /// [`BidsDb::open_with_temp_dir`] has pointed its spill directory somewhere local, and
+    /// restored the rule that lets a per-file failure inside the ingest's one transaction
+    /// leave the rest of it standing.
     ///
     /// One connection, never a pool. `duckdb::Connection` is `Send` but not `Sync`, so a
     /// `BidsDb` is used from one place at a time; the concurrency in an ingest is in reading
@@ -139,6 +158,9 @@ impl BidsDb {
     /// catalog lives on a network filesystem, that turns a spill into random remote
     /// I/O. The default here keeps it on local disk regardless of where `--output`
     /// points.
+    ///
+    /// It also restores DuckDB 1.5's rule for which errors abort a transaction, which the
+    /// single-transaction ingest depends on — see `TRANSACTION_INVALIDATION_POLICY`.
     pub fn open_with_temp_dir(path: &str, temp_dir: Option<&std::path::Path>) -> Result<Self> {
         let conn = Connection::open(path)?;
         let temp_dir = temp_dir
@@ -148,6 +170,12 @@ impl BidsDb {
             &format!(
                 "SET temp_directory = '{}'",
                 temp_dir.display().to_string().replace('\'', "''")
+            ),
+            [],
+        )?;
+        conn.execute(
+            &format!(
+                "SET default_transaction_invalidation_policy = '{TRANSACTION_INVALIDATION_POLICY}'"
             ),
             [],
         )?;
@@ -894,12 +922,12 @@ impl BidsDb {
     ///   nothing here will.** `CREATE TABLE … AS SELECT` does not copy constraints, so the
     ///   stage has no primary key and the Appender has nothing to violate; and the
     ///   `INSERT OR REPLACE … SELECT` does not raise on a duplicate *within* its source either.
-    ///   Measured on the pinned engine (DuckDB 1.5.5): two staged rows sharing a key insert as
-    ///   one, keeping the **first** and dropping the rest, silently. That inverts the
-    ///   row-at-a-time `INSERT OR REPLACE` this replaced, where the **last** write won. So a
-    ///   caller that stops deduping gets quiet data loss rather than a failed run — the one
-    ///   way this path is not behaviour-preserving, and why each caller says where its
-    ///   uniqueness comes from.
+    ///   Measured on the pinned engine (DuckDB 2.0.1, as on 1.5.5 before it): two staged rows
+    ///   sharing a key insert as one, keeping the **first** and dropping the rest, silently.
+    ///   That inverts the row-at-a-time `INSERT OR REPLACE` this replaced, where the **last**
+    ///   write won. So a caller that stops deduping gets quiet data loss rather than a failed
+    ///   run — the one way this path is not behaviour-preserving, and why each caller says
+    ///   where its uniqueness comes from.
     ///
     ///   Conflicts with rows *already in the table* are a different matter: those are the
     ///   point, and `OR REPLACE` resolves them as intended.
