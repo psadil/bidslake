@@ -107,6 +107,42 @@ pub struct FileAssociation {
     pub assoc_type: String,
 }
 
+/// How [`BidsDb::upsert_rows`] replaces a row whose primary key the table already holds.
+///
+/// Both leave the table holding exactly the staged rows under their keys, and both keep the
+/// **first** of two staged rows that share a key (see `BidsDb::upsert_staged`). They differ in
+/// what they cost, and in which tables they can be used on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upsert {
+    /// One `INSERT OR REPLACE … SELECT`.
+    ///
+    /// It works on any table with a primary key, including one that a foreign key references.
+    /// That is why `file_registry` uses it: DuckDB checks foreign keys at each statement, not
+    /// at commit, so deleting a referenced row fails even when the next statement would put it
+    /// back. It is also the cheaper choice for a narrow table, because there is one statement
+    /// to plan instead of two.
+    InsertOrReplace,
+    /// `DELETE` every row whose primary key is staged, then a plain `INSERT … SELECT`. For a
+    /// wide table that no foreign key references, which today means `sidecars`.
+    ///
+    /// `INSERT OR REPLACE` gets more expensive as the table gets wider. Its memory can also grow
+    /// with the number of worker threads, to about 2 GB at 18 threads on DuckDB 1.5.5 and 2.0.1
+    /// alike, depending on the batch. On `sidecars` (about 450 columns), measured on ds000117's
+    /// 411 rows with 18 threads and release-built engines, it took about 40 ms on 1.5.5, and
+    /// about 130 ms with a 2.2 GB peak on 2.0.1. This strategy took 13 ms on both, and stayed
+    /// under 130 MB. On `file_associations`, `bvals` and `bvecs` it is about 1 ms per call
+    /// slower, so those tables keep [`Self::InsertOrReplace`].
+    ///
+    /// The key is the table's own primary key, read from the catalog, so it cannot drift from
+    /// the DDL. That matters because a key narrower than the real one would silently collapse
+    /// distinct rows into one.
+    ///
+    /// It is atomic only inside a transaction, and the ingest always runs inside one. Under
+    /// autocommit the `DELETE` commits on its own, so a failed `INSERT` leaves the replaced
+    /// rows deleted.
+    DeleteThenInsert,
+}
+
 /// Owns the DuckDB connection bidslake writes to and queries.
 pub struct BidsDb {
     /// The open DuckDB connection, public deliberately.
@@ -857,12 +893,19 @@ impl BidsDb {
     ///
     /// `sidecars` and `file_registry` qualify for the staging requirements in
     /// `upsert_staged`; `scans` has generated columns and uses [`Self::append_rows`] behind
-    /// its own read-back guard.
-    pub fn upsert_rows(&self, schema: &Schema, table_name: &str, rows: &[Value]) -> Result<()> {
+    /// its own read-back guard. `how` decides how a row already present is replaced; see
+    /// [`Upsert`] for which table uses which.
+    pub fn upsert_rows(
+        &self,
+        schema: &Schema,
+        table_name: &str,
+        how: Upsert,
+        rows: &[Value],
+    ) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
-        self.upsert_staged(table_name, |appender| {
+        self.upsert_staged(table_name, how, |appender| {
             for (i, row) in rows.iter().enumerate() {
                 let values = schema.row_values(table_name, row)?;
                 let refs: Vec<&dyn duckdb::ToSql> =
@@ -881,9 +924,10 @@ impl BidsDb {
 
     /// The staging machinery of [`Self::upsert_rows`], with the caller filling the stage.
     ///
-    /// `fill` appends into a temporary table shaped exactly like `table_name`, and one
-    /// `INSERT OR REPLACE … SELECT` then moves those rows across and resolves conflicts there.
-    /// Splitting it out is what lets the **static** tables share the pattern — the ones whose
+    /// `fill` appends into a temporary table shaped exactly like `table_name`. `how` then moves
+    /// those rows across and resolves conflicts there, either with one
+    /// `INSERT OR REPLACE … SELECT` or with a `DELETE` of the staged keys followed by an
+    /// `INSERT … SELECT` (see [`Upsert`]). Splitting it out is what lets the **static** tables share the pattern — the ones whose
     /// DDL is hand-written in [`crate::schema`] rather than generated, so they are absent from
     /// `Schema::table_columns` and [`Schema::row_values`] cannot shape them. They append their
     /// own rows instead; everything around that is identical.
@@ -895,14 +939,16 @@ impl BidsDb {
     ///   stage has no primary key and the Appender has nothing to violate; and the
     ///   `INSERT OR REPLACE … SELECT` does not raise on a duplicate *within* its source either.
     ///   Measured on the pinned engine (DuckDB 1.5.5): two staged rows sharing a key insert as
-    ///   one, keeping the **first** and dropping the rest, silently. That inverts the
-    ///   row-at-a-time `INSERT OR REPLACE` this replaced, where the **last** write won. So a
+    ///   one, keeping the **first** and dropping the rest, silently. [`Upsert::DeleteThenInsert`]
+    ///   keeps the same row by design, because its `INSERT` takes each key's lowest `rowid`,
+    ///   which is the first row appended. Either way, that inverts the row-at-a-time
+    ///   `INSERT OR REPLACE` this replaced, where the **last** write won. So a
     ///   caller that stops deduping gets quiet data loss rather than a failed run — the one
     ///   way this path is not behaviour-preserving, and why each caller says where its
     ///   uniqueness comes from.
     ///
     ///   Conflicts with rows *already in the table* are a different matter: those are the
-    ///   point, and `OR REPLACE` resolves them as intended.
+    ///   point, and both strategies resolve them as intended.
     /// - **The Appender writes physical columns**, bypassing the planner, so none of the
     ///   implicit casting an `INSERT` performs happens — which is why the gradient and
     ///   association writers name the `duckdb::types::Value` themselves rather than letting a
@@ -917,10 +963,42 @@ impl BidsDb {
     fn upsert_staged(
         &self,
         table_name: &str,
+        how: Upsert,
         fill: impl FnOnce(&mut duckdb::Appender<'_>) -> Result<()>,
     ) -> Result<()> {
         // `table_name` is always an internal literal, never user input.
         let stage = format!("{table_name}_upsert_stage");
+        // Built before anything is staged, so a table with no key to upsert on fails first.
+        let move_rows = match how {
+            Upsert::InsertOrReplace => {
+                format!("INSERT OR REPLACE INTO {table_name} SELECT * FROM {stage};")
+            }
+            Upsert::DeleteThenInsert => {
+                let key: Vec<String> = self
+                    .primary_key(table_name)?
+                    .iter()
+                    .map(|column| schema::dynamic::quote_ident(column))
+                    .collect();
+                let same_key = key
+                    .iter()
+                    .map(|column| format!("s.{column} = {table_name}.{column}"))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                let key = key.join(", ");
+                // The `DELETE` uses a semi-join, not `DELETE … USING`. A join emits a row once
+                // for each staged row that matches it, so a staged duplicate makes the `DELETE`
+                // count one row twice. On DuckDB 1.5.5 that fails when the row was written
+                // earlier in the same transaction ("Failed to delete all rows from index"). The
+                // semi-join emits each row once. The `min(rowid)` keeps the first row appended
+                // under each key, the same row `INSERT OR REPLACE` keeps.
+                format!(
+                    "DELETE FROM {table_name} \
+                       WHERE EXISTS (SELECT 1 FROM {stage} s WHERE {same_key}); \
+                     INSERT INTO {table_name} SELECT * FROM {stage} \
+                       WHERE rowid IN (SELECT min(rowid) FROM {stage} GROUP BY {key});"
+                )
+            }
+        };
         // `OR REPLACE` so a previous run that died mid-flight leaves nothing to trip over.
         self.conn
             .execute_batch(&format!(
@@ -944,12 +1022,35 @@ impl BidsDb {
         // foreign key into `file_registry` is rejected, and the message otherwise says only
         // which constraint, never which table it was moving rows into.
         self.conn
-            .execute_batch(&format!(
-                "INSERT OR REPLACE INTO {table_name} SELECT * FROM {stage}; DROP TABLE {stage};"
-            ))
+            .execute_batch(&format!("{move_rows} DROP TABLE {stage};"))
             .map_err(duck)
             .with_context(|| format!("moving staged rows into {table_name}"))?;
         Ok(())
+    }
+
+    /// `table_name`'s primary-key columns, in column order: the key that
+    /// [`Upsert::DeleteThenInsert`] deletes and dedups by.
+    ///
+    /// Errors if the table has none, since there is nothing to upsert on.
+    fn primary_key(&self, table_name: &str) -> Result<Vec<String>> {
+        let sql = format!(
+            "SELECT name FROM pragma_table_info({}) WHERE pk ORDER BY cid",
+            schema::dynamic::sql_lit(table_name)
+        );
+        let key = self
+            .conn
+            .prepare(&sql)
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<duckdb::Result<Vec<_>>>()
+            })
+            .map_err(duck)
+            .with_context(|| format!("reading the primary key of {table_name}"))?;
+        anyhow::ensure!(
+            !key.is_empty(),
+            "{table_name} has no primary key to upsert on"
+        );
+        Ok(key)
     }
 
     /// Bulk-upsert derived file associations into `file_associations`.
@@ -981,7 +1082,7 @@ impl BidsDb {
         if assocs.is_empty() {
             return Ok(());
         }
-        self.upsert_staged("file_associations", |appender| {
+        self.upsert_staged("file_associations", Upsert::InsertOrReplace, |appender| {
             for assoc in assocs {
                 // The canonical spelling, which the Appender casts to `UUID` on the way
                 // in — duckdb-rs has no UUID `Value` variant, so `Text` is the only way to
@@ -1016,7 +1117,7 @@ impl BidsDb {
         if files.is_empty() {
             return Ok(());
         }
-        self.upsert_staged("bvals", |appender| {
+        self.upsert_staged("bvals", Upsert::InsertOrReplace, |appender| {
             for (file_id, bvals) in files {
                 let id = duckdb::types::Value::Text(file_id.to_string());
                 for (i, &b) in bvals.iter().enumerate() {
@@ -1038,7 +1139,7 @@ impl BidsDb {
         if files.is_empty() {
             return Ok(());
         }
-        self.upsert_staged("bvecs", |appender| {
+        self.upsert_staged("bvecs", Upsert::InsertOrReplace, |appender| {
             for (file_id, x, y, z) in files {
                 let id = duckdb::types::Value::Text(file_id.to_string());
                 for i in 0..x.len() {
@@ -1057,3 +1158,73 @@ pub type BvalFile<'a> = (Uuid, &'a [f64]);
 /// One `.bvec` file's three direction rows — `x`, `y`, `z` — alongside the id of the gradient
 /// file they came from. Borrowed from the parse, so a batch costs no copy of the values.
 pub type BvecFile<'a> = (Uuid, &'a [f64], &'a [f64], &'a [f64]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog_with(ddl: &str) -> BidsDb {
+        let db = BidsDb::new(":memory:").expect("an in-memory catalog");
+        db.conn.execute_batch(ddl).expect("the test table");
+        db
+    }
+
+    /// `sidecars`, the only table that uses [`Upsert::DeleteThenInsert`] today, has a one-column
+    /// key, so its tests cannot tell a `DELETE` that matches on the whole key from one that
+    /// matches on the first column alone. This table can: `(1, 2)` shares `a` with the staged
+    /// `(1, 1)` and has to survive. The duplicate `(1, 1)` checks keep-first per composite key.
+    #[test]
+    fn delete_then_insert_matches_on_every_column_of_a_composite_key() {
+        let db = catalog_with(
+            "CREATE TABLE t (a INTEGER, b INTEGER, v VARCHAR, PRIMARY KEY (a, b));
+             INSERT INTO t VALUES (1, 1, 'old'), (1, 2, 'kept');",
+        );
+        db.upsert_staged("t", Upsert::DeleteThenInsert, |appender| {
+            appender.append_row(params![1, 1, "new"])?;
+            appender.append_row(params![1, 1, "dropped"])?;
+            appender.append_row(params![2, 1, "added"])?;
+            Ok(())
+        })
+        .expect("the upsert");
+
+        let mut stmt = db
+            .conn
+            .prepare("SELECT a, b, v FROM t ORDER BY a, b")
+            .expect("the read-back");
+        let rows: Vec<(i32, i32, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .and_then(Iterator::collect)
+            .expect("the read-back rows");
+        assert_eq!(
+            rows,
+            [
+                (1, 1, "new".to_string()),
+                (1, 2, "kept".to_string()),
+                (2, 1, "added".to_string()),
+            ]
+        );
+    }
+
+    /// With no primary key there is nothing to delete by. The refusal comes before anything is
+    /// staged, so it leaves no stage behind.
+    #[test]
+    fn delete_then_insert_refuses_a_table_without_a_primary_key() {
+        let db = catalog_with("CREATE TABLE t (a INTEGER)");
+        let err = db
+            .upsert_staged("t", Upsert::DeleteThenInsert, |_| Ok(()))
+            .expect_err("a table without a key");
+        assert!(
+            format!("{err:#}").contains("t has no primary key"),
+            "{err:#}"
+        );
+        let stages: i64 = db
+            .conn
+            .query_row(
+                "SELECT count(*) FROM duckdb_tables() WHERE table_name = 't_upsert_stage'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("the stage count");
+        assert_eq!(stages, 0, "nothing was staged");
+    }
+}
