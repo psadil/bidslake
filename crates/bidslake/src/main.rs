@@ -567,12 +567,17 @@ fn ensure_link_tables(db: &BidsDb) -> Result<()> {
 /// in the catalog, so a database indexed before this feature is fully linked without a
 /// re-index. Mirrors `BidsParser::record_links`, but reads the stored columns instead of the
 /// live JSON. Returns the number of datasets processed.
+///
+/// `SourceDatasets` and `DatasetLinks` are read `AS JSON` because the type they are stored as
+/// depends on the bidslake that created the catalog: `VARIANT` now, which duckdb-rs refuses
+/// to return and which `VARCHAR` renders in DuckDB's literal syntax; `TEXT` and `JSON`
+/// before. On every one of them the cast yields the JSON text this function parses.
 fn backfill_links(db: &BidsDb) -> Result<usize> {
     type Row = (String, Option<String>, Option<String>, Option<String>);
     let rows: Vec<Row> = {
         let mut stmt = db.conn.prepare(
-            "SELECT dataset_id, \"DatasetDOI\", \"SourceDatasets\", \
-             CAST(\"DatasetLinks\" AS VARCHAR) FROM dataset_description",
+            "SELECT dataset_id, \"DatasetDOI\", TRY_CAST(\"SourceDatasets\" AS JSON), \
+             TRY_CAST(\"DatasetLinks\" AS JSON) FROM dataset_description",
         )?;
         let mapped = stmt.query_map([], |r| {
             Ok((

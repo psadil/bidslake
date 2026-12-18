@@ -64,6 +64,38 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// The temporary table that rows for `table_name` are appended into before an `INSERT …
+/// SELECT` moves them across (see `BidsDb::stage_rows`). `table_name` is always an internal
+/// literal, never user input.
+fn stage_table(table_name: &str) -> String {
+    format!("{table_name}_upsert_stage")
+}
+
+/// Append `rows`, each shaped by [`Schema::row_values`], through `appender`. `verb` names the
+/// step in the error: `appending` into a table, or `staging` for one.
+///
+/// The row index is in the error because a bulk append fails on *one* row out of thousands,
+/// and the caller can only say how many it handed over. Without it the message is a bare
+/// "Conversion Error" for a batch, with nothing to look at.
+fn append_shaped(
+    appender: &mut duckdb::Appender<'_>,
+    schema: &Schema,
+    table_name: &str,
+    rows: &[Value],
+    verb: &str,
+) -> Result<()> {
+    for (i, row) in rows.iter().enumerate() {
+        let values = schema.row_values(table_name, row)?;
+        let refs: Vec<&dyn duckdb::ToSql> =
+            values.iter().map(|v| v as &dyn duckdb::ToSql).collect();
+        appender
+            .append_row(refs.as_slice())
+            .map_err(duck)
+            .with_context(|| format!("{verb} row {i} of {} for {table_name}", rows.len()))?;
+    }
+    Ok(())
+}
+
 /// What bidslake did with a file — the `status` column of `file_registry`. A closed set as a
 /// type, not a `&str`, so a typo cannot silently corrupt the tabular-coverage invariant this
 /// column backs.
@@ -774,8 +806,9 @@ impl BidsDb {
     /// re-binds and re-optimizes on every execution. On a 1,000-subject FreeSurfer tree the
     /// implicit-participant inserts alone were about a fifth of the run.
     ///
-    /// Rows are shaped by [`Schema::row_values`], identically to [`Self::insert`], so a batched
-    /// write and a row-at-a-time one produce the same table.
+    /// Rows are shaped by [`Schema::row_values`], identically to [`Self::insert`], and each
+    /// value is bound through the same SQL ([`Schema::bind_exprs`]), so a batched write and a
+    /// row-at-a-time one produce the same table.
     pub fn insert_many_if_absent(
         &self,
         schema: &Schema,
@@ -785,22 +818,22 @@ impl BidsDb {
         if rows.is_empty() {
             return Ok(());
         }
+        let binds = schema
+            .bind_exprs(table_name)
+            .with_context(|| format!("table {table_name} not found in schema"))?;
+        // One row's tuple, the same for every row: `row_values` returns one value per write
+        // column, in the order `bind_exprs` lists them.
+        let tuple = format!("({})", binds.join(", "));
         // Windowed so one statement's bind list stays a sane size; the row count per window is
         // whatever keeps `rows × columns` in the low tens of thousands.
-        let width = schema.row_values(table_name, &rows[0])?.len().max(1);
+        let width = binds.len().max(1);
         let per_window = (32_768 / width).clamp(1, 1_000);
         for window in rows.chunks(per_window) {
             let mut params: Vec<Option<duckdb::types::Value>> = Vec::new();
-            let mut tuples: Vec<String> = Vec::with_capacity(window.len());
+            let mut tuples: Vec<&str> = Vec::with_capacity(window.len());
             for row in window {
-                let values = schema.row_values(table_name, row)?;
-                tuples.push(format!(
-                    "({})",
-                    std::iter::repeat_n("?", values.len())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-                params.extend(values);
+                params.extend(schema.row_values(table_name, row)?);
+                tuples.push(&tuple);
             }
             let sql = format!(
                 "INSERT OR IGNORE INTO {table_name} VALUES {}",
@@ -863,15 +896,20 @@ impl BidsDb {
         Ok(())
     }
 
-    /// Bulk-insert many rows into a schema-generated table via the DuckDB **Appender**,
-    /// used for the two widest tables (`scans`, `sidecars`).
+    /// Bulk-insert many rows into a schema-generated table via the DuckDB **Appender**: the
+    /// rows a content reader produced for an adapter data table.
     ///
     /// The Appender writes physical columns directly, skipping both SQL planning and — the
     /// part that actually scales with the table — the `WHERE NOT EXISTS` primary-key probe
     /// that [`Schema::insert`] wraps every row in. That probe costs more the more rows the
     /// table already holds, so it is the row-at-a-time path's real per-row cost, and the
     /// price of dropping it is that **the caller must dedup**: the Appender enforces no
-    /// insert-if-not-exists guard (see the `seen` set in `bids::BidsParser`).
+    /// insert-if-not-exists guard.
+    ///
+    /// A table with a `VARIANT` column (an `other_data`) is filled through a stage instead, as
+    /// the upserts are: the Appender's text would be stored in a `VARIANT` as one string, so
+    /// the rows are appended to a temporary table where that column is `JSON`, and a plain
+    /// `INSERT … SELECT` parses them on the way across (see `stage_rows`).
     ///
     /// Each row's values are shaped exactly like [`Schema::insert`] via
     /// [`Schema::row_values`], so the result is identical to inserting them one at a time.
@@ -879,23 +917,25 @@ impl BidsDb {
         if rows.is_empty() {
             return Ok(());
         }
+        let fill = |appender: &mut duckdb::Appender<'_>| {
+            append_shaped(appender, schema, table_name, rows, "appending")
+        };
+        if !self.variant_columns(table_name)?.is_empty() {
+            let stage = stage_table(table_name);
+            return self
+                .stage_rows(
+                    table_name,
+                    &format!("INSERT INTO {table_name} SELECT * FROM {stage};"),
+                    fill,
+                )
+                .with_context(|| format!("appending {} rows to {table_name}", rows.len()));
+        }
         let mut appender = self
             .conn
             .appender(table_name)
             .map_err(duck)
             .with_context(|| format!("opening an appender on {table_name}"))?;
-        for (i, row) in rows.iter().enumerate() {
-            // The row index, because a bulk append fails on *one* row out of thousands and
-            // the caller can only say how many it handed over. Without this the message is
-            // a bare "Conversion Error" for a batch, with nothing to look at.
-            let values = schema.row_values(table_name, row)?;
-            let refs: Vec<&dyn duckdb::ToSql> =
-                values.iter().map(|v| v as &dyn duckdb::ToSql).collect();
-            appender
-                .append_row(refs.as_slice())
-                .map_err(duck)
-                .with_context(|| format!("appending row {i} of {} to {table_name}", rows.len()))?;
-        }
+        fill(&mut appender)?;
         appender
             .flush()
             .map_err(duck)
@@ -934,26 +974,15 @@ impl BidsDb {
             return Ok(());
         }
         self.upsert_staged(table_name, how, |appender| {
-            for (i, row) in rows.iter().enumerate() {
-                let values = schema.row_values(table_name, row)?;
-                let refs: Vec<&dyn duckdb::ToSql> =
-                    values.iter().map(|v| v as &dyn duckdb::ToSql).collect();
-                appender
-                    .append_row(refs.as_slice())
-                    .map_err(duck)
-                    .with_context(|| {
-                        format!("staging row {i} of {} for {table_name}", rows.len())
-                    })?;
-            }
-            Ok(())
+            append_shaped(appender, schema, table_name, rows, "staging")
         })
         .with_context(|| format!("upserting {} rows into {table_name}", rows.len()))
     }
 
     /// The staging machinery of [`Self::upsert_rows`], with the caller filling the stage.
     ///
-    /// `fill` appends into a temporary table shaped exactly like `table_name`. `how` then moves
-    /// those rows across and resolves conflicts there, either with one
+    /// `fill` appends into a temporary table shaped like `table_name` (see `stage_rows`). `how`
+    /// then moves those rows across and resolves conflicts there, either with one
     /// `INSERT OR REPLACE … SELECT` or with a `DELETE` of the staged keys followed by an
     /// `INSERT … SELECT` (see [`Upsert`]). Splitting it out is what lets the **static** tables share the pattern — the ones whose
     /// DDL is hand-written in [`crate::schema`] rather than generated, so they are absent from
@@ -985,6 +1014,10 @@ impl BidsDb {
     ///   appender casts a mismatched value with `DefaultTryCastAs` and *throws* when it
     ///   cannot — so a malformed id is a failed run, not a corrupted key.
     ///
+    ///   A `VARIANT` column is the one the stage does not copy as is. Appended text would be
+    ///   stored there as a `VARIANT` string, so the stage holds that column as `JSON`, and the
+    ///   move's `INSERT` parses it into the table's `VARIANT`.
+    ///
     /// Requires `table_name` to have a primary key (nothing to upsert on otherwise) and no
     /// generated columns (`SELECT *` would materialize them, and inserting into a generated
     /// column is an error).
@@ -994,8 +1027,7 @@ impl BidsDb {
         how: Upsert,
         fill: impl FnOnce(&mut duckdb::Appender<'_>) -> Result<()>,
     ) -> Result<()> {
-        // `table_name` is always an internal literal, never user input.
-        let stage = format!("{table_name}_upsert_stage");
+        let stage = stage_table(table_name);
         // Built before anything is staged, so a table with no key to upsert on fails first.
         let move_rows = match how {
             Upsert::InsertOrReplace => {
@@ -1027,13 +1059,52 @@ impl BidsDb {
                 )
             }
         };
+        self.stage_rows(table_name, &move_rows, fill)
+    }
+
+    /// Append rows into a temporary table shaped like `table_name`, run `move_rows` to carry
+    /// them across, and drop the stage. `move_rows` names the stage as [`stage_table`] does.
+    ///
+    /// The stage is `table_name`'s columns in its order, with no constraints, and with every
+    /// `VARIANT` column as `JSON`. That one difference is the reason a table with such a column
+    /// cannot take the Appender directly: the text [`Schema::row_values`] renders would be
+    /// stored as one `VARIANT` string, while a `JSON` stage column holds it as JSON and the
+    /// `INSERT … SELECT` in `move_rows` parses it into structure on the way across. The types
+    /// are read from the catalog rather than the schema, so a catalog created before these
+    /// columns were `VARIANT` stages its `JSON` and `TEXT` columns as they are.
+    ///
+    /// The stage's DDL is spelled out from those types rather than written as `CREATE … AS
+    /// SELECT * … LIMIT 0`. Binding that projection is what costs: about 5 ms for `sidecars`'
+    /// 450 columns, and twice that with a `CAST` for each of its 57 `VARIANT` columns, where
+    /// the DDL takes about 2 ms. It is paid once per staged write, and on a small dataset
+    /// that is a measurable share of the whole ingest.
+    fn stage_rows(
+        &self,
+        table_name: &str,
+        move_rows: &str,
+        fill: impl FnOnce(&mut duckdb::Appender<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let stage = stage_table(table_name);
+        let columns: Vec<String> = self
+            .stored_columns(table_name)?
+            .iter()
+            .map(|(name, sql_type)| {
+                let sql_type = if sql_type == schema::dynamic::VARIANT {
+                    "JSON"
+                } else {
+                    sql_type.as_str()
+                };
+                format!("{} {sql_type}", schema::dynamic::quote_ident(name))
+            })
+            .collect();
         // `OR REPLACE` so a previous run that died mid-flight leaves nothing to trip over.
         self.conn
             .execute_batch(&format!(
-                "CREATE OR REPLACE TEMP TABLE {stage} AS SELECT * FROM {table_name} LIMIT 0"
+                "CREATE OR REPLACE TEMP TABLE {stage} ({})",
+                columns.join(", ")
             ))
             .map_err(duck)
-            .with_context(|| format!("creating the upsert stage for {table_name}"))?;
+            .with_context(|| format!("creating the stage for {table_name}"))?;
         {
             let mut appender = self
                 .conn
@@ -1044,7 +1115,7 @@ impl BidsDb {
             appender
                 .flush()
                 .map_err(duck)
-                .with_context(|| format!("flushing the upsert stage for {table_name}"))?;
+                .with_context(|| format!("flushing the stage for {table_name}"))?;
         }
         // The one that names a real constraint: this is where a duplicate primary key or a
         // foreign key into `file_registry` is rejected, and the message otherwise says only
@@ -1054,6 +1125,40 @@ impl BidsDb {
             .map_err(duck)
             .with_context(|| format!("moving staged rows into {table_name}"))?;
         Ok(())
+    }
+
+    /// The columns this catalog stores as `VARIANT` in `table_name`, in column order.
+    ///
+    /// Read from the catalog, not from the [`Schema`]: a catalog created before these columns
+    /// were `VARIANT` keeps the `JSON` and `TEXT` columns it was created with, and the stage
+    /// must match what is there.
+    pub(crate) fn variant_columns(&self, table_name: &str) -> Result<Vec<String>> {
+        Ok(self
+            .stored_columns(table_name)?
+            .into_iter()
+            .filter(|(_, sql_type)| sql_type == schema::dynamic::VARIANT)
+            .map(|(name, _)| name)
+            .collect())
+    }
+
+    /// `table_name`'s columns as this catalog stores them, in column order: each one's name
+    /// and its type, spelled as DDL accepts it.
+    ///
+    /// From `pragma_table_info`, which reads the one table. `duckdb_columns()` filtered to it
+    /// lists every column of every table first, which on this catalog is several times slower.
+    fn stored_columns(&self, table_name: &str) -> Result<Vec<(String, String)>> {
+        let sql = format!(
+            "SELECT name, type FROM pragma_table_info({}) ORDER BY cid",
+            schema::dynamic::sql_lit(table_name)
+        );
+        self.conn
+            .prepare(&sql)
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<duckdb::Result<Vec<_>>>()
+            })
+            .map_err(duck)
+            .with_context(|| format!("reading the columns of {table_name}"))
     }
 
     /// `table_name`'s primary-key columns, in column order: the key that

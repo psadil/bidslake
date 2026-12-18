@@ -60,6 +60,20 @@ JOIN all_files f ON f.dataset_id = p.dataset_id AND f.extension = '.nii.gz'
 WHERE p.age < 30 AND f.suffix = 'T1w';
 ```
 
+Values whose shape BIDS leaves open are DuckDB `VARIANT` columns: each table's `other_data`,
+which keeps every field without a column of its own, and the metadata fields typed as an object
+or an array (`SliceTiming`, `GeneratedBy`, `DatasetLinks`, …). `participants.other_data` is the
+one exception and stays `JSON`. Read a key natively, or cast the whole value to JSON. The
+`json_*` functions do not accept a `VARIANT`.
+
+```sql
+SELECT f.file_path,
+       variant_extract(s."SliceTiming", 1)::DOUBLE                   AS first_slice,
+       variant_extract(s.other_data, 'AcquisitionMatrixPE')::INTEGER AS matrix_pe,
+       CAST(s.other_data AS JSON)                                    AS custom_fields
+FROM sidecars s JOIN all_files f USING (file_id);
+```
+
 ## Tuning for a network filesystem
 
 Indexing keeps a bounded number of filesystem operations in flight. The right number is a

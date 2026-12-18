@@ -81,7 +81,7 @@ async fn sessions_tsv_stamps_the_subject_from_its_filename() -> Result<()> {
     // `acq_time` is schema-typed TIMESTAMP here, so assert it parsed and landed rather than
     // reading it back as text.
     let (has_acq, custom): (bool, Option<String>) = db.conn.query_row(
-        "SELECT acq_time IS NOT NULL, json_extract_string(other_data, '$.some_custom') \
+        "SELECT acq_time IS NOT NULL, variant_extract_string(other_data, 'some_custom') \
          FROM sessions WHERE participant_id = 'sub-01' AND session_id = 'ses-pre'",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),

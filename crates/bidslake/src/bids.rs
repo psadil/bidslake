@@ -896,12 +896,25 @@ impl BidsParser {
     ///
     /// Compared as parsed [`Value`]s rather than as text, so that two files carrying the
     /// same `SourceDatasets` with their keys in a different order still count as equal.
-    /// The stored side is text because these are `VARCHAR` columns — `row_values` writes an
-    /// array or object into one as compact JSON — so it is parsed back before comparing.
+    ///
+    /// The stored side comes back as text in the convention [`stored_matches`] reads. A
+    /// `TEXT` column (`Name`, `BIDSVersion`) holds it already. A `VARIANT` column
+    /// (`GeneratedBy`, `SourceDatasets`) is read `AS JSON`, because duckdb-rs refuses a
+    /// `VARIANT` result, and a string in it is unwrapped to the string itself. Which columns
+    /// are `VARIANT` is asked of the catalog, not the schema: one created before these fields
+    /// were `VARIANT` stores them as `TEXT`, written in that same convention.
     fn description_mismatches(&self, db: &BidsDb, dataset_id: &str) -> Result<Vec<&'static str>> {
+        let variant = db.variant_columns("dataset_description")?;
+        let is_variant = |field: &str| variant.iter().any(|c| c == field);
         let cols = IDENTITY_FIELDS
             .iter()
-            .map(|f| quote_ident(f))
+            .map(|f| {
+                if is_variant(f) {
+                    format!("CAST({} AS JSON)", quote_ident(f))
+                } else {
+                    quote_ident(f)
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let mut stmt = db.conn.prepare(&format!(
@@ -924,6 +937,13 @@ impl BidsParser {
             .iter()
             .zip(stored)
             .filter(|(field, have)| {
+                let have = match have {
+                    Some(json) if is_variant(field) => match serde_json::from_str(json) {
+                        Ok(Value::String(s)) => Some(s),
+                        _ => Some(json.clone()),
+                    },
+                    other => other.clone(),
+                };
                 let want = incoming
                     .and_then(|d| d.get(**field))
                     .filter(|v| !v.is_null());
@@ -3505,11 +3525,12 @@ fn build_tabular_insert_sql(
         }
     }
 
-    // Everything else → other_data JSON (in file order). An empty name is dropped: it would
-    // emit `json_object('', "")`, whose zero-length delimited identifier is a parser error
-    // that drops the whole file. Under `undeclared: catalog` the table has no `other_data`
-    // column, so these are not projected — the file on disk is the record of them — but they
-    // are still computed, so the caller can record their names.
+    // Everything else → other_data, built as a JSON object that the INSERT parses into the
+    // column's VARIANT (which stores the keys sorted, not in file order). An empty name is
+    // dropped: it would emit `json_object('', "")`, whose zero-length delimited identifier is a
+    // parser error that drops the whole file. Under `undeclared: catalog` the table has no
+    // `other_data` column, so these are not projected — the file on disk is the record of
+    // them — but they are still computed, so the caller can record their names.
     let extras: Vec<&str> = colnames
         .iter()
         .map(|s| s.as_str())
@@ -3679,7 +3700,7 @@ fn build_tabular_batch_select(
         }
     }
 
-    // Everything else → other_data JSON. Identical column set across the group, so
+    // Everything else → other_data, as a JSON object. Identical column set across the group, so
     // these are exactly each file's real extras. Empty names are dropped for the same
     // reason as in `build_tabular_insert_sql`. Computed even when they will not be
     // projected, because the caller records the names in

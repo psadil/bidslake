@@ -378,7 +378,7 @@ async fn undeclared_when_scopes_sidecars_per_file() -> anyhow::Result<()> {
     // The confounds sidecar: its undeclared per-column descriptions are gone, but the
     // declared `SamplingFrequency` still reaches its typed column.
     let (other, sampling): (Option<String>, Option<f64>) = db.conn.query_row(
-        r#"SELECT other_data::VARCHAR, "SamplingFrequency" FROM sidecars
+        r#"SELECT CAST(other_data AS JSON), "SamplingFrequency" FROM sidecars
            JOIN all_files USING (file_id) WHERE file_path LIKE '%confounds_timeseries.json'"#,
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -393,7 +393,7 @@ async fn undeclared_when_scopes_sidecars_per_file() -> anyhow::Result<()> {
     // The ordinary BOLD sidecar in the same database keeps its custom field — this is
     // the assertion that proves the scope is per-file, not per-table.
     let bold: Option<String> = db.conn.query_row(
-        "SELECT other_data::VARCHAR FROM sidecars JOIN all_files USING (file_id) WHERE file_path LIKE '%preproc_bold.nii.gz'",
+        "SELECT CAST(other_data AS JSON) FROM sidecars JOIN all_files USING (file_id) WHERE file_path LIKE '%preproc_bold.nii.gz'",
         [],
         |r| r.get(0),
     )?;
@@ -440,7 +440,7 @@ async fn bundled_fmriprep_adapter_catalogs_undeclared_columns() -> anyhow::Resul
 
     // The confounds sidecar loses its per-column dictionary...
     let confounds_sidecar: Option<String> = db.conn.query_row(
-        "SELECT other_data::VARCHAR FROM sidecars JOIN all_files USING (file_id) WHERE file_path LIKE '%confounds_timeseries.json'",
+        "SELECT CAST(other_data AS JSON) FROM sidecars JOIN all_files USING (file_id) WHERE file_path LIKE '%confounds_timeseries.json'",
         [],
         |r| r.get(0),
     )?;
@@ -448,7 +448,7 @@ async fn bundled_fmriprep_adapter_catalogs_undeclared_columns() -> anyhow::Resul
 
     // ...while an ordinary sidecar in the same dataset keeps its custom fields.
     let bold_sidecar: Option<String> = db.conn.query_row(
-        "SELECT other_data::VARCHAR FROM sidecars JOIN all_files USING (file_id) WHERE file_path LIKE '%preproc_bold.nii.gz'",
+        "SELECT CAST(other_data AS JSON) FROM sidecars JOIN all_files USING (file_id) WHERE file_path LIKE '%preproc_bold.nii.gz'",
         [],
         |r| r.get(0),
     )?;

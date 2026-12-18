@@ -33,6 +33,10 @@ proptest = { workspace = true }
 name = "ingest"
 harness = false
 
+[[bench]]
+name = "semi_structured"
+harness = false
+
 [features]
 default = []
 

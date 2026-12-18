@@ -72,7 +72,7 @@ async fn a_motion_recording_is_keyed_by_its_channels_file() -> anyhow::Result<()
     let rows: Vec<(i64, String)> = {
         let mut stmt = db
             .conn
-            .prepare("SELECT row_idx, other_data::VARCHAR FROM motion ORDER BY row_idx")?;
+            .prepare("SELECT row_idx, CAST(other_data AS JSON) FROM motion ORDER BY row_idx")?;
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?
     };

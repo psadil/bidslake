@@ -135,8 +135,8 @@ async fn ds001_batched_events_and_other_data() -> anyhow::Result<()> {
         .find(|p| p.ends_with("_events.tsv"))
         .unwrap();
     let (has_extra, has_onset): (bool, bool) = db.conn.query_row(
-        "SELECT list_contains(json_keys(other_data), 'cash_demean'), \
-                list_contains(json_keys(other_data), 'onset') \
+        "SELECT list_contains(variant_keys(other_data), 'cash_demean'), \
+                list_contains(variant_keys(other_data), 'onset') \
          FROM events JOIN all_files USING (file_id) WHERE file_path = ? LIMIT 1",
         [&rel],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -194,8 +194,8 @@ async fn trailing_tab_header_still_ingests() -> anyhow::Result<()> {
 
     // The real extra column still reaches other_data; the empty name does not.
     let (has_custom, has_empty): (bool, bool) = db.conn.query_row(
-        "SELECT list_contains(json_keys(other_data), 'custom'), \
-                list_contains(json_keys(other_data), '') \
+        "SELECT list_contains(variant_keys(other_data), 'custom'), \
+                list_contains(variant_keys(other_data), '') \
          FROM events LIMIT 1",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),

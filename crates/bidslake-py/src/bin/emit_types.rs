@@ -140,6 +140,10 @@ fn class_name(table: &str) -> String {
 /// engine's type rather than the one the query layer returns, and a type checker cannot
 /// catch the difference — polars is not generic over its schema, so a column element is
 /// `Any`. `COLUMNS` still records the DuckDB type, which is where that belongs.
+///
+/// `VARIANT` (`other_data`, and the object- and array-typed metadata) falls to the default
+/// for the same reason: the query bridge returns it as JSON text, so a `str` is what a
+/// caller holds.
 fn sa_type(duckdb_type: &str) -> (&'static str, &'static str) {
     match duckdb_type {
         "BIGINT" | "INTEGER" | "HUGEINT" | "SMALLINT" | "TINYINT" | "UBIGINT" => {

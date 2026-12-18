@@ -46,11 +46,14 @@
 //!   A `*_events.tsv`'s rows key on the events file, a `.bval`'s on the `.bval`; the data
 //!   files those rows are *about* are one join away, through `file_associations`. `scans`
 //!   and `sidecars` key on the described file instead.
-//! - **`other_data JSON`** — the overflow column: any source field without a dedicated
-//!   column is preserved here, and a field that *does* have a column is not duplicated
-//!   into it. Conditional, not universal — a table whose ingestion policy declares
-//!   `undeclared: catalog` has no `other_data` column at all, its undeclared columns stay
-//!   in the file on disk, and their names go to `tabular_undeclared_columns` (ADR 0004).
+//! - **`other_data`** — the overflow column: any source field without a dedicated column is
+//!   preserved here, as one object keyed by field name, and a field that *does* have a column
+//!   is not duplicated into it. It is a `VARIANT`, except on `participants`, which keeps
+//!   `JSON`. Read it `AS JSON` or with `variant_extract_string`; [`dynamic`]'s module docs
+//!   say why, and list the other `VARIANT` columns. Conditional, not universal — a table whose
+//!   ingestion policy declares `undeclared: catalog` has no `other_data` column at all, its
+//!   undeclared columns stay in the file on disk, and their names go to
+//!   `tabular_undeclared_columns` (ADR 0004).
 //! - **Missing values** — BIDS `n/a`, and any non-numeric value in a numeric
 //!   column (a censored age `89+`, a range `35-40`, an array), are stored as `NULL`.
 //!

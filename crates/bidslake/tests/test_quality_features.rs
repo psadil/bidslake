@@ -68,7 +68,7 @@ async fn test_sidecar_deduplication() -> Result<()> {
     // in the other_data overflow column.
     let rows: Vec<Option<String>> = db
         .conn
-        .prepare("SELECT other_data::VARCHAR FROM sidecars")?
+        .prepare("SELECT CAST(other_data AS JSON) FROM sidecars")?
         .query_map([], |r| r.get::<_, Option<String>>(0))?
         .collect::<Result<_, _>>()?;
 
@@ -118,7 +118,7 @@ async fn case_variant_metadata_reaches_its_typed_column() -> Result<()> {
     let db = ingest(root).await?;
 
     let (count, other): (Option<i64>, Option<String>) = db.conn.query_row(
-        r#"SELECT "MISCChannelCount", other_data::VARCHAR FROM sidecars
+        r#"SELECT "MISCChannelCount", CAST(other_data AS JSON) FROM sidecars
            JOIN all_files USING (file_id) WHERE file_path LIKE '%_eeg.edf'"#,
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),

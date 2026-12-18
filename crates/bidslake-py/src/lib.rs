@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use anyhow::Context;
 use arrow::ipc::writer::StreamWriter;
 use duckdb::arrow::record_batch::RecordBatch;
+use duckdb::core::{LogicalTypeHandle, LogicalTypeId};
 use duckdb::types::Value as DuckValue;
 use duckdb::{AccessMode, Config, Connection, params_from_iter};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError};
@@ -248,6 +249,20 @@ impl PyLake {
         let guard = self.locked_conn();
         let conn = guard.as_ref().context("operation on closed BidsLake")?;
         let mut stmt = conn.prepare(sql).map_err(duck).context("preparing query")?;
+        // duckdb-rs refuses to return a result that holds a `VARIANT` (the catalog's
+        // `other_data`, and its object- or array-typed metadata), so a query that would return
+        // one runs rewritten to return it as JSON text.
+        let variant: Vec<bool> = (0..stmt.column_count())
+            .map(|i| holds_variant(&stmt.column_logical_type(i)))
+            .collect();
+        if variant.contains(&true) {
+            let wrapped = variant_as_json(conn, sql, values, &variant)?;
+            stmt = conn
+                .prepare(&wrapped)
+                .map_err(duck)
+                .context(VARIANT_ADVICE)
+                .context("preparing the query with its VARIANT columns read as JSON")?;
+        }
         let arrow = stmt
             .query_arrow(params_from_iter(values.iter()))
             .map_err(duck)
@@ -266,6 +281,70 @@ impl PyLake {
         }
         Ok(buf)
     }
+}
+
+/// What a failed rewrite of a `VARIANT` result suggests instead.
+const VARIANT_ADVICE: &str = "the result has a VARIANT column, which cannot be returned as is \
+     and could not be rewritten to JSON; cast it in the query instead: CAST(column AS JSON)";
+
+/// Whether a result column of type `ty` is a `VARIANT` or holds one at any depth (a
+/// `VARIANT[]`, a struct with a `VARIANT` field, …). duckdb-rs refuses all of them.
+fn holds_variant(ty: &LogicalTypeHandle) -> bool {
+    ty.id() == LogicalTypeId::Variant || (0..ty.num_children()).any(|i| holds_variant(&ty.child(i)))
+}
+
+/// `sql` rewritten so that every result column flagged in `variant` (see [`holds_variant`])
+/// comes back as `JSON` text: the same columns, in the same order, under the same names.
+///
+/// A `VARIANT` cast to `JSON` renders as JSON, nested values included, and every other column
+/// passes through untouched. The query becomes a subquery, and its columns are picked by
+/// position (`#2`), so two columns that share a name stay two columns. The names come from
+/// `DESCRIBE`, because duckdb-rs gives a statement's column names only once it has run, and
+/// this one cannot run. `values` binds both statements, since both embed `sql` whole.
+///
+/// The subquery keeps its `ORDER BY`: the projection over it does not reorder rows. The
+/// newline before the closing parenthesis keeps a trailing `--` comment from swallowing it.
+/// A statement that cannot be a subquery (one with `RETURNING`, a `PRAGMA`) fails here, with
+/// [`VARIANT_ADVICE`] saying what to do instead.
+fn variant_as_json(
+    conn: &Connection,
+    sql: &str,
+    values: &[DuckValue],
+    variant: &[bool],
+) -> anyhow::Result<String> {
+    let body = sql.trim_end().trim_end_matches(';').trim_end();
+    let names: Vec<String> = conn
+        .prepare(&format!("DESCRIBE {body}"))
+        .and_then(|mut stmt| {
+            stmt.query_map(params_from_iter(values.iter()), |r| r.get::<_, String>(0))?
+                .collect::<duckdb::Result<Vec<_>>>()
+        })
+        .map_err(duck)
+        .context(VARIANT_ADVICE)
+        .context("describing the query's result columns")?;
+    anyhow::ensure!(
+        names.len() == variant.len(),
+        "{VARIANT_ADVICE} (DESCRIBE reported {} columns, the query has {})",
+        names.len(),
+        variant.len()
+    );
+    let items: Vec<String> = names
+        .iter()
+        .zip(variant)
+        .enumerate()
+        .map(|(i, (name, &is_variant))| {
+            let alias = format!("\"{}\"", name.replace('"', "\"\""));
+            if is_variant {
+                format!("CAST(#{} AS JSON) AS {alias}", i + 1)
+            } else {
+                format!("#{} AS {alias}", i + 1)
+            }
+        })
+        .collect();
+    Ok(format!(
+        "SELECT {} FROM (\n{body}\n) AS _bidslake_variant_as_json",
+        items.join(", ")
+    ))
 }
 
 /// Resolve a dataset-relative `file_path` against a `root_uri`

@@ -52,7 +52,7 @@ fn case_colliding_undeclared_keys_both_survive() -> anyhow::Result<()> {
     )?;
 
     let other: String = db.conn.query_row(
-        "SELECT other_data FROM sidecars JOIN all_files USING (file_id) WHERE dataset_id = 'd'",
+        "SELECT CAST(other_data AS JSON) FROM sidecars JOIN all_files USING (file_id) WHERE dataset_id = 'd'",
         [],
         |r| r.get(0),
     )?;
@@ -88,7 +88,7 @@ fn a_declared_field_is_matched_case_insensitively_and_not_duplicated() -> anyhow
     )?;
 
     let (rt, other): (Option<f64>, Option<String>) = db.conn.query_row(
-        "SELECT RepetitionTime, other_data FROM sidecars JOIN all_files USING (file_id) WHERE dataset_id = 'd'",
+        "SELECT RepetitionTime, CAST(other_data AS JSON) FROM sidecars JOIN all_files USING (file_id) WHERE dataset_id = 'd'",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;

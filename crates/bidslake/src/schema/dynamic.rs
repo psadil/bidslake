@@ -21,12 +21,40 @@
 //! [`Schema::insert`] takes a `serde_json` object (one row) and, for each column,
 //! pulls the value at `json_key` (falling back to `col_name`, then to a
 //! case-insensitive match — see `table_keys_lower`). Any input key that is *not*
-//! claimed by a column lands in the table's `other_data JSON` column, so nothing is
+//! claimed by a column lands in the table's `other_data VARIANT` column, so nothing is
 //! dropped — unless the ingestion policy declares the table's undeclared columns
 //! `catalog`, in which case there is no `other_data` column and the file on disk is
 //! the record of them. The INSERT SQL is built once per table
 //! (`build_insert_statements`) and executed via `prepare_cached`, so
 //! DuckDB reuses one compiled plan across every row of that table.
+//!
+//! ### Semi-structured values are `VARIANT`
+//!
+//! A value whose shape the schema does not fix is stored as DuckDB's `VARIANT`: a table's
+//! `other_data`, and the BIDS metadata fields typed as an object or an array (`DatasetLinks`,
+//! `SliceTiming`, `SourceDatasets`, …). A `VARIANT` keeps the value's structure, so an object
+//! stays an object and a number stays a number. A key then reads without reparsing text, and
+//! in a row group of at least 30,000 rows a column of similar objects is shredded into typed
+//! sub-columns at checkpoint.
+//!
+//! The two tables that foreign keys point at keep `JSON` for theirs: the registry's
+//! `projected`, and `participants.other_data`. Why is in `semi_structured_type`.
+//!
+//! Two DuckDB rules shape every path that touches one of these columns, and breaking either
+//! fails silently:
+//!
+//! - **Writes go through `JSON`.** `JSON → VARIANT` parses text into objects and arrays, but
+//!   `VARCHAR → VARIANT` stores the whole text as one `VARIANT` *string*. That includes what
+//!   the Appender hands over, because it appends text. So [`Schema::row_values`] renders each
+//!   such value as JSON text, and every statement casts that text `AS JSON` before it reaches
+//!   the column: `bind_expr` for bound parameters, and the stage in `BidsDb::upsert_staged`
+//!   for appended rows. The last step, `JSON` to the column's own type, is the INSERT's
+//!   implicit cast. That is what lets the same statement write a catalog created before these
+//!   columns were `VARIANT`, whose `JSON` and `TEXT` columns take the same text.
+//! - **Reads go through `JSON` too.** duckdb-rs refuses any result that holds a `VARIANT`;
+//!   `VARIANT → VARCHAR` renders DuckDB's literal syntax (`{'a': 1}`), not JSON; and the JSON
+//!   functions raise an error on a `VARIANT`. A reader casts `AS JSON`, or extracts a key
+//!   natively (`variant_extract_string`, `variant_extract`), which skips rendering the rest.
 //!
 //! ## The BIDS-concept columns
 //!
@@ -65,6 +93,30 @@ use uuid::Uuid;
 /// The vendored BIDS schema, embedded at compile time. An instance of the BIDS
 /// metaschema; its `objects.*` and `rules.*` sections drive table generation.
 const SCHEMA_JSON: &str = bids_schema::SCHEMA_JSON;
+
+/// The column type of a semi-structured value: a table's `other_data`, and the metadata fields
+/// the BIDS schema types as an object or an array. How values reach and leave such a column is
+/// in the module docs, and the two tables that keep `JSON` instead are in
+/// [`semi_structured_type`].
+pub(crate) const VARIANT: &str = "VARIANT";
+
+/// The type of `table`'s semi-structured columns (`other_data`, `projected`): [`VARIANT`],
+/// except on a table that a foreign key points at, which keeps `JSON`.
+///
+/// Two tables are: `file_registry`, which `scans`, `sidecars`, `bvals` and `bvecs` reference,
+/// and `participants`, which `sessions` references. DuckDB 2.0 writes a new value into a
+/// `VARIANT` column by deleting the row and inserting it again, as for any list-backed type,
+/// and a row that another table references refuses the delete ("Violates foreign key
+/// constraint because key … is still referenced"). Both tables have their rows rewritten: a
+/// re-index replaces the registry's (`INSERT OR REPLACE`), and the row read from
+/// `participants.tsv` replaces the stub the walk wrote. So a `VARIANT` there fails as soon as
+/// a session or a sidecar points at the row.
+fn semi_structured_type(table: &str) -> &'static str {
+    match table {
+        "file_registry" | "participants" => "JSON",
+        _ => VARIANT,
+    }
+}
 
 /// One overlay applied to the base schema. Its provenance is stamped into
 /// `bidslake_overlays` (see [`crate::db::BidsDb`]).
@@ -376,6 +428,21 @@ impl Schema {
             .map(|fields| fields.iter().map(|(name, _, _)| name.clone()).collect())
     }
 
+    /// The SQL each write value of `table` is bound through, in [`Self::row_values`] order, with
+    /// `?` as the placeholder. For a statement this module does not build itself, such as
+    /// `BidsDb::insert_many_if_absent`'s multi-row `VALUES` list, so that a value reaches a
+    /// `VARIANT` column through the same cast as on the single-row path (see `bind_expr`).
+    ///
+    /// `None` for a table this schema did not generate, as for [`Self::write_columns`].
+    pub fn bind_exprs(&self, table: &str) -> Option<Vec<String>> {
+        self.table_columns.get(table).map(|fields| {
+            fields
+                .iter()
+                .map(|(_, col_type, _)| bind_expr(col_type, "?"))
+                .collect()
+        })
+    }
+
     /// Whether `table` has a dedicated column for the source field `key` — equivalently,
     /// whether a value under `key` would reach a column of its own rather than the
     /// `other_data` overflow. Matched case-insensitively, for the reason `table_keys_lower`
@@ -404,22 +471,10 @@ impl Schema {
         // Quote every column identifier: tabular headers include DuckDB reserved
         // words (`type`, `index`, `group`, `time`) and case-sensitive names (`HED`).
         let col_names: Vec<String> = fields.iter().map(|(n, _, _)| quote_ident(n)).collect();
-        // Temporal columns (`acq_time` and any datetime sidecar field) receive raw
-        // TSV strings, which are cast on insert. BIDS uses `n/a` for missing, which
-        // is not a valid timestamp — `TRY_CAST` turns it (and any unparseable value)
-        // into NULL rather than aborting the whole row/ingest. Numeric coercion is
-        // done in Rust in `insert`; here we only guard the temporal cast.
         let selects: Vec<String> = fields
             .iter()
             .enumerate()
-            .map(|(i, (_, col_type, _))| {
-                let ph = format!("${}", i + 1);
-                if is_temporal_type(col_type) {
-                    format!("TRY_CAST({} AS {})", ph, col_type)
-                } else {
-                    ph
-                }
-            })
+            .map(|(i, (_, col_type, _))| bind_expr(col_type, &format!("${}", i + 1)))
             .collect();
 
         let verb = if guard { "INSERT" } else { "INSERT OR REPLACE" };
@@ -640,10 +695,11 @@ impl Schema {
         // no `projected` column at all.
         let project = !self.projected_concepts.is_empty();
         if project {
-            columns.push("projected JSON".to_string());
+            let col_type = semi_structured_type("file_registry");
+            columns.push(format!("projected {col_type}"));
             fields.push((
                 "projected".to_string(),
-                "JSON".to_string(),
+                col_type.to_string(),
                 "projected".to_string(),
             ));
         }
@@ -793,10 +849,11 @@ impl Schema {
         // makes `row_values` drop those keys for free: it iterates `table_columns`, so
         // with no `other_data` field there is no branch to populate.
         if self.ingestion.undeclared(&spec.table) == Undeclared::Store {
-            columns.push("other_data JSON".to_string());
+            let col_type = semi_structured_type(&spec.table);
+            columns.push(format!("other_data {col_type}"));
             fields.push((
                 "other_data".to_string(),
-                "JSON".to_string(),
+                col_type.to_string(),
                 "other_data".to_string(),
             ));
         }
@@ -851,7 +908,7 @@ impl Schema {
 
         if let Some(metadata) = self.schema["objects"]["metadata"].as_object() {
             for (field_name, field_def) in metadata {
-                fields.insert(field_name.clone(), json_type_to_sql(field_def));
+                fields.insert(field_name.clone(), metadata_type_to_sql(field_def));
             }
         }
 
@@ -907,6 +964,8 @@ impl Schema {
     /// supply rather than every concept column. With no term maps configured the set is empty
     /// and the DDL is byte-identical to a plain BIDS catalog's, so BIDS-only ingests pay
     /// nothing at all.
+    ///
+    /// `projected` is `JSON`, not `VARIANT`, for the reason [`semi_structured_type`] gives.
     fn project_expr(&self, name: &str, expr: &str, project: bool) -> String {
         if !project || !self.projected_concepts.contains(name) {
             return expr.to_string();
@@ -1069,10 +1128,10 @@ impl Schema {
         }
 
         // Add other_data for custom fields in sidecars
-        sidecar_columns.push("other_data JSON".to_string());
+        sidecar_columns.push(format!("other_data {VARIANT}"));
         sidecar_fields.push((
             "other_data".to_string(),
-            "JSON".to_string(),
+            VARIANT.to_string(),
             "other_data".to_string(),
         ));
 
@@ -1134,7 +1193,7 @@ impl Schema {
         if let Some(metadata) = self.schema["objects"]["metadata"].as_object() {
             for field_name in dataset_description_field_names {
                 if let Some(field_def) = metadata.get(field_name) {
-                    let sql_type = json_type_to_sql(field_def);
+                    let sql_type = metadata_type_to_sql(field_def);
                     let lowercase_name = field_name.to_lowercase();
 
                     if !seen_lowercase_names.contains(&lowercase_name) {
@@ -1147,10 +1206,10 @@ impl Schema {
         }
 
         // Add other_data for custom fields
-        columns.push("other_data JSON".to_string());
+        columns.push(format!("other_data {VARIANT}"));
         fields.push((
             "other_data".to_string(),
-            "JSON".to_string(),
+            VARIANT.to_string(),
             "other_data".to_string(),
         ));
 
@@ -1392,7 +1451,18 @@ impl Schema {
                 })
             });
 
-            if col_type == "JSON" {
+            // A `VARIANT` column takes any JSON value as its JSON text, which the statement's
+            // `CAST … AS JSON` parses back into structure (see `bind_expr`). Every value is
+            // rendered, a string included, so that a string reads back as a JSON string and
+            // never as bare text that merely looks like JSON. A JSON `null` is stored as SQL
+            // NULL: DuckDB reports a top-level `VARIANT` null as NULL and casts it to a NULL
+            // `JSON`, so storing it distinctly would change nothing a reader sees.
+            if col_type == VARIANT {
+                match val {
+                    Some(Value::Null) | None => params.push(None),
+                    Some(v) => params.push(Some(duckdb::types::Value::Text(v.to_string()))),
+                }
+            } else if col_type == "JSON" {
                 match val.map(|v| v.to_string()) {
                     Some(s_val) => params.push(Some(duckdb::types::Value::Text(s_val))),
                     None => params.push(None),
@@ -1539,6 +1609,31 @@ fn is_temporal_type(col_type: &str) -> bool {
     matches!(col_type, "TIMESTAMP" | "DATE" | "TIME")
 }
 
+/// The SQL that binds `placeholder` (`$3`, `?`) into a column of type `col_type`, as one
+/// item of an `INSERT … SELECT` or `VALUES` list.
+///
+/// Two types need more than the bare placeholder:
+///
+/// - **`VARIANT`** takes [`Schema::row_values`]' JSON text, and the text must reach the
+///   column as `JSON`. Bound as-is it is a `VARCHAR`, which DuckDB stores in a `VARIANT` as
+///   one string, quotes and braces included. The INSERT's implicit cast does the rest,
+///   whatever the column turns out to be: `JSON → VARIANT` parses, while a catalog created
+///   before these columns were `VARIANT` has `JSON` and `TEXT` columns that keep the text.
+/// - **Temporal** columns (`acq_time` and any datetime sidecar field) receive raw TSV
+///   strings. BIDS writes `n/a` for a missing value, which is not a valid timestamp, and
+///   `TRY_CAST` turns it (and any other unparseable value) into NULL rather than aborting the
+///   row. Numeric coercion happens in Rust, in `row_values`; this guards only the temporal
+///   cast.
+fn bind_expr(col_type: &str, placeholder: &str) -> String {
+    if col_type == VARIANT {
+        format!("CAST({placeholder} AS JSON)")
+    } else if is_temporal_type(col_type) {
+        format!("TRY_CAST({placeholder} AS {col_type})")
+    } else {
+        placeholder.to_string()
+    }
+}
+
 /// Quote a SQL identifier for DuckDB (double quotes, `"` doubled). Tabular column
 /// names are BIDS TSV headers, which can be reserved words (`type`, `index`) or
 /// case-sensitive (`HED`), so they must be quoted wherever they appear in SQL.
@@ -1574,21 +1669,13 @@ pub(crate) fn sql_uuid_lit(id: Uuid) -> String {
 /// `objects.metadata`: a direct `type`, an `anyOf` union (first non-null wins),
 /// and the `definition.Format` used by phenotype/physio columns (`age`, `sex`,
 /// `cardiac`, …). Shared by [`Schema`] and [`crate::schema::tabular`].
+///
+/// This is the TSV-column mapping, where an array becomes `TEXT` and an object `JSON`. A
+/// metadata field goes through [`metadata_type_to_sql`] instead, which maps both to
+/// `VARIANT`.
 pub(crate) fn json_type_to_sql(field_def: &Value) -> String {
-    // Handle anyOf (union types) - take the first non-null type
-    if let Some(any_of) = field_def.get("anyOf").and_then(|v| v.as_array()) {
-        for type_def in any_of {
-            if let Some(t) = type_def.get("type").and_then(|v| v.as_str())
-                && t != "null"
-            {
-                return map_simple_type(t, type_def);
-            }
-        }
-    }
-
-    // Handle direct type
-    if let Some(type_str) = field_def.get("type").and_then(|v| v.as_str()) {
-        return map_simple_type(type_str, field_def);
+    if let Some((json_type, def)) = resolved_type(field_def) {
+        return map_simple_type(json_type, def);
     }
 
     // Handle BIDS "Format" field (e.g. for age)
@@ -1618,6 +1705,39 @@ pub(crate) fn json_type_to_sql(field_def: &Value) -> String {
     "TEXT".to_string()
 }
 
+/// The JSON-schema `type` a definition resolves to, with the definition that carries it: the
+/// first non-null member of an `anyOf` union, else the definition's own `type`. `None` for a
+/// definition with neither, such as one typed only by a BIDS `Format`.
+fn resolved_type(field_def: &Value) -> Option<(&str, &Value)> {
+    if let Some(any_of) = field_def.get("anyOf").and_then(|v| v.as_array()) {
+        for type_def in any_of {
+            if let Some(t) = type_def.get("type").and_then(|v| v.as_str())
+                && t != "null"
+            {
+                return Some((t, type_def));
+            }
+        }
+    }
+    field_def
+        .get("type")
+        .and_then(|v| v.as_str())
+        .map(|t| (t, field_def))
+}
+
+/// [`json_type_to_sql`] for a BIDS **metadata** field, a key of a sidecar or of
+/// `dataset_description.json`: one the schema types as an object or an array is a `VARIANT`.
+///
+/// TSV columns keep the other mapping. Their values reach the table through `read_csv`,
+/// which yields text, and text inserted into a `VARIANT` is stored as a string, so a
+/// `VARIANT` TSV column would need a parse that ingest path does not do. The base schema
+/// declares no TSV column of either type.
+fn metadata_type_to_sql(field_def: &Value) -> String {
+    match resolved_type(field_def) {
+        Some(("array" | "object", _)) => VARIANT.to_string(),
+        _ => json_type_to_sql(field_def),
+    }
+}
+
 /// Map a simple JSON-schema `type` to a DuckDB type.
 fn map_simple_type(json_type: &str, field_def: &Value) -> String {
     match json_type {
@@ -1636,6 +1756,8 @@ fn map_simple_type(json_type: &str, field_def: &Value) -> String {
         "number" => "DOUBLE",
         "integer" => "BIGINT",
         "boolean" => "BOOLEAN",
+        // TSV columns only: a metadata field of either type is a `VARIANT`
+        // (`metadata_type_to_sql`).
         "array" => "TEXT", // Store as JSON text
         "object" => "JSON",
         _ => "TEXT",
