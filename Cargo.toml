@@ -28,6 +28,17 @@ version = "0.1.0"
 debug = 1
 split-debuginfo = "unpacked"
 
+# …except for the bundled DuckDB engine, which has to be built without them to be built as a
+# release at all. Cargo tells a build script `DEBUG=true` whenever its profile carries debuginfo,
+# and `libduckdb-sys` maps that onto DuckDB's own build types: from 1.20001 (DuckDB 2.0.1) it
+# defines `DEBUG`, compiling every `D_ASSERT` and DuckDB's debug-only verification into the
+# engine; before that it merely withheld `NDEBUG`. Measured against this override, the debug
+# engine made the ingest benches 1.4-2.1x slower and long IN-lists 7-30x slower. What it costs is
+# DuckDB's C++ line tables: a profile still names engine functions, just not their lines.
+# `bench` inherits this.
+[profile.release.package.libduckdb-sys]
+debug = false
+
 # A crate does not acquire a dependency by its appearing here — this table only says which
 # version and features a crate gets *if* it opts in with `dep = { workspace = true }`. What it
 # buys is that two crates cannot silently disagree, which they had: `bids-validator-rs` pinned
@@ -46,7 +57,11 @@ anyhow = "1"
 # Shared by `bidslake` and the `bidslake-py` extension, and they must not drift: cargo builds
 # the vendored engine once only while version and features match, and the Arrow types have to
 # line up across the FFI boundary. That invariant used to live in a comment.
-duckdb = { version = "1.0", features = ["bundled"] }
+#
+# The floor is the engine pin: duckdb-rs spells the DuckDB version into its own, so 1.20001 is
+# DuckDB 2.0.1. Raising it is an engine upgrade, and it moves the Arrow major `bidslake-py`
+# must match.
+duckdb = { version = "1.20001", features = ["bundled"] }
 
 # `file_id` is a UUID (ADR 0006), so this is shared by `bidslake`, which derives it, and the
 # `bidslake-py` extension, which hands it to Python as a `uuid.UUID` — the same

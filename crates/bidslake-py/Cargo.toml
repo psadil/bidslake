@@ -25,9 +25,10 @@ pyo3 = { version = "0.26", features = ["uuid"] }
 # must stay the same crate/version/features as `bidslake`'s: cargo then builds the vendored
 # engine once, and the Arrow types line up across crates.
 duckdb = { workspace = true }
-# `ipc` augments the arrow instance duckdb already pulls (version 58); we use it
-# to serialize query results to an Arrow IPC stream for Polars on the Python side.
-arrow = { version = "58", features = ["ipc"] }
+# `ipc` augments the arrow instance duckdb already pulls (version 60, for duckdb-rs 1.20001);
+# we use it to serialize query results to an Arrow IPC stream for Polars on the Python side.
+# The major must be duckdb's own, or two arrows build and its `RecordBatch` is not ours.
+arrow = { version = "60", features = ["ipc"] }
 anyhow = { workspace = true }
 # Used by the `emit-types` bin to reuse the exact schema/DDL model (no Python
 # port of the naming/type logic). `default-features = false` so no CLI default
