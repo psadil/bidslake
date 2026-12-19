@@ -2538,8 +2538,7 @@ impl BidsParser {
     /// `(table, header signature)` so each group is one `read_csv([f1,…,fN])` INSERT
     /// instead of N. Grouping by exact header keeps `other_data` precise (no
     /// `union_by_name` NULL fillers); `row_idx` reproduces TSV line order for positional
-    /// tables and is an arbitrary unique key for order-insensitive ones (see
-    /// [`build_tabular_batch_select`]).
+    /// tables, and order-insensitive ones have none (see [`build_tabular_batch_select`]).
     ///
     /// Malformed rows can't poison the ingest transaction: `read_csv` uses the
     /// non-erroring relaxations in [`HEADER_READ_OPTS`] (`ignore_errors` /
@@ -2757,7 +2756,10 @@ impl BidsParser {
             for window in idxs.chunks(BATCH_WINDOW_FILES) {
                 let members: Vec<&PendingMatrix> = window.iter().map(|&i| &pending[i]).collect();
                 let read_from = matrix_read_from(&members, preserve_order);
-                // One preflight for the window rather than one per file.
+                // One preflight for the window rather than one per file. An ordered window's
+                // preflight reads every file in full, because its materialized CTE completes
+                // before `LIMIT 1` can stop it: a second, parallel read of the window, which
+                // also catches an unreadable file wherever it sits.
                 if !self.read_csv_ok(&read_from) {
                     for m in &members {
                         self.ingest_matrix_file(db, m, spec).await?;
@@ -3089,9 +3091,10 @@ impl BidsParser {
         let source = pending.source.clone();
         let file_key = sql_uuid_lit(pending.file_key);
 
-        // An order-preserving read needs a sequential scan, for the same reason the batched
-        // tabular path does: `row_number()` is assigned in physical read order, and only a
-        // sequential read makes that line order.
+        // An order-preserving read of one file stays sequential: `row_number()` is assigned in
+        // physical read order, and a sequential read makes that line order. The batched path
+        // reads in parallel and numbers afterwards to overlap its files' opens; a single file
+        // has nothing to overlap.
         let preserve_order = self.schema.ingestion().ordered(&spec.table);
         let read_opts = format!(
             "header=false, auto_detect=false, columns={{'line': 'VARCHAR'}}, {}{}",
@@ -3543,6 +3546,17 @@ fn build_tabular_insert_sql(
     (sql, extras.into_iter().map(str::to_string).collect())
 }
 
+/// The `row_idx` select of an ordered batch, in [`build_tabular_batch_select`] and
+/// [`matrix_batch_sql`]: each file's rows numbered from 0 in `__grn` order.
+///
+/// `__grn` is a global `row_number()` over the batch's materialized read, which keeps each
+/// file's lines in line order but may interleave the files. Numbering within each file by
+/// `__grn` is line order however they interleave. Rebasing `__grn` to each file's first instead
+/// (`__grn - MIN(__grn)`) would need every file's rows contiguous, which only a sequential read
+/// guarantees; and a partition with no `ORDER BY` may number its rows in any order.
+const ORDERED_ROW_IDX: &str =
+    "(row_number() OVER (PARTITION BY raw.__src ORDER BY raw.__grn) - 1)::BIGINT AS row_idx";
+
 /// Build the batched `SELECT` for a group of per-row tabular files that share a
 /// table and header (Lever 1b) — one `read_csv([f1,…,fN])` in place of N. The
 /// caller prefixes it with `INSERT INTO … BY NAME` for the real write. `files` is
@@ -3553,13 +3567,13 @@ fn build_tabular_insert_sql(
 /// - `file_path` comes from `read_csv`'s emitted `filename` column, joined back to
 ///   the dataset-relative path through a `VALUES` map (the abs path is unique per
 ///   file, so the join is 1:1 and never changes row multiplicity);
-/// - `row_idx`: when `preserve_order`, a **global** `row_number()` (assigned in
-///   physical read order — `parallel=false` makes that TSV line order) minus each
-///   file's first, so it is the same 0-based per-file line index the single-file
-///   path produces. When not (order-insensitive tables — see the ingestion
-///   schema `ordered` policy), a per-file `row_number()` under the default
-///   parallel read: still a unique 0-based key, but in arbitrary order, which lets
-///   DuckDB read the batch's files concurrently (a network-FS win).
+/// - `row_idx`: when `preserve_order`, each file's rows numbered from 0 in line
+///   order ([`ORDERED_ROW_IDX`]), the same per-file line index the single-file path
+///   produces. The batch is read in parallel into a `MATERIALIZED` CTE and numbered
+///   from there, so DuckDB still reads its files concurrently (a network-FS win).
+///   When not (order-insensitive tables — see the ingestion schema `ordered`
+///   policy), the table has no `row_idx` and the rows stream straight from
+///   `read_csv`.
 /// - data columns `TRY_CAST` to their declared type; every remaining header column
 ///   folds into `other_data`. Because the group shares one header, `other_data`
 ///   carries exactly each file's real columns — no `union_by_name` NULL fillers.
@@ -3582,10 +3596,9 @@ fn build_tabular_batch_select(
 ) -> (String, Vec<String>) {
     // Only a per-row table has a `row_idx` for an order to be recorded in, so only a per-row
     // table can want an order-preserving read. That matters rather than being tidy: preserving
-    // order costs a sequential scan *and* an unpartitioned `row_number()` window that buffers
-    // the whole input, and `Ingestion::ordered` defaults to true — so without this the keyed
-    // tables (`scans`, `sessions`, `participants`) would pay both to compute a `__grn` their
-    // arms never select.
+    // order costs holding the whole read in a materialized CTE *and* two window passes over it,
+    // and `Ingestion::ordered` defaults to true — so without this the keyed tables (`scans`,
+    // `sessions`, `participants`) would pay both to compute a `__grn` their arms never select.
     let preserve_order = preserve_order && matches!(spec.identity, RowIdentity::PerRow);
 
     let present: HashSet<&str> = columns.iter().map(|s| s.as_str()).collect();
@@ -3645,14 +3658,11 @@ fn build_tabular_batch_select(
         RowIdentity::PerRow => {
             selects.push("m.fid AS file_id".to_string());
             // `row_idx` only when the table has the column, which is only when its order is
-            // load-bearing — the same condition, so the two cannot disagree. The global
-            // `__grn` minus each file's first gives the per-file line index; the sequential
-            // read below is what makes it line order rather than arrival order.
+            // load-bearing — the same condition, so the two cannot disagree. The read below
+            // keeps each file's lines in line order, so numbering a file's rows by `__grn`
+            // gives its per-file line index.
             if preserve_order {
-                selects.push(
-                    "(raw.__grn - MIN(raw.__grn) OVER (PARTITION BY raw.__src))::BIGINT AS row_idx"
-                        .to_string(),
-                );
+                selects.push(ORDERED_ROW_IDX.to_string());
             }
         }
     }
@@ -3747,24 +3757,27 @@ fn build_tabular_batch_select(
         .collect::<Vec<_>>()
         .join(", ");
 
-    // Order-preserving read needs a sequential scan (`parallel=false`) plus the
-    // global row number; the order-insensitive read drops both so DuckDB can read
-    // files concurrently.
+    // Both reads are DuckDB's default parallel scan, which overlaps the batch's files, one per
+    // worker thread, instead of paying each file's open latency in turn. The ordered read
+    // lands in a `MATERIALIZED` CTE and is numbered from there, because a `row_number()`
+    // window directly over `read_csv` serializes the scan beneath it to one file at a time,
+    // with or without `parallel=false`. The CTE keeps each file's lines in line order, even
+    // where DuckDB splits one large file across threads, which is all `ORDERED_ROW_IDX` needs
+    // (psadil/bidslake#39).
     let from = if preserve_order {
-        // Project inside the subquery rather than `SELECT *`. The window has no
-        // `PARTITION BY` — a global row number is the whole point — so the operator buffers
-        // its entire input, and `*` makes that every column of every row where the outer
-        // select reads a handful. On a table hundreds of columns wide that is the difference
-        // between buffering what the insert needs and buffering the whole file. The unordered
-        // branch needs no such care: with no subquery, DuckDB pushes the outer projection
-        // into `read_csv`.
+        // Project inside the CTE rather than `SELECT *`. The CTE holds its entire input, and
+        // `*` makes that every column of every row where the outer select reads a handful. On
+        // a table hundreds of columns wide that is the difference between holding what the
+        // insert needs and holding the whole file. The unordered branch needs no such care:
+        // with no subquery, DuckDB pushes the outer projection into `read_csv`.
         let mut projected: Vec<String> = vec!["__src".to_string()];
         projected.extend(referenced.iter().map(|c| quote_ident(c)));
         projected.dedup();
         let projected = projected.join(", ");
         format!(
-            "(SELECT {projected}, row_number() OVER () AS __grn \
-             FROM read_csv([{locals}], {read_opts}, filename='__src', parallel=false)) AS raw"
+            "(WITH __read AS MATERIALIZED \
+             (SELECT {projected} FROM read_csv([{locals}], {read_opts}, filename='__src')) \
+             SELECT {projected}, row_number() OVER () AS __grn FROM __read) AS raw"
         )
     } else {
         format!("read_csv([{locals}], {read_opts}, filename='__src') AS raw")
@@ -3796,8 +3809,13 @@ fn build_tabular_batch_select(
 /// The `FROM` clause for a batched matrix read: every member file in one `read_csv`, with the
 /// source path emitted as `__src` so the join map can attach each row's identity.
 ///
-/// Blank lines are filtered inside this subquery, before `__grn` numbers the survivors, so a
-/// trailing newline contributes no phantom row — the same ordering the per-file path relies on.
+/// Blank lines are filtered before `__grn` numbers the survivors, so a trailing newline
+/// contributes no phantom row — the same ordering the per-file path relies on.
+///
+/// An ordered read is the batched tabular path's construction (see
+/// [`build_tabular_batch_select`]): a parallel read into a `MATERIALIZED` CTE, numbered from
+/// there, so the files are read concurrently and each keeps its lines in line order for
+/// [`ORDERED_ROW_IDX`].
 fn matrix_read_from(members: &[&PendingMatrix], preserve_order: bool) -> String {
     let locals = members
         .iter()
@@ -3805,28 +3823,24 @@ fn matrix_read_from(members: &[&PendingMatrix], preserve_order: bool) -> String 
         .collect::<Vec<_>>()
         .join(", ");
     let read_opts = format!(
-        "header=false, auto_detect=false, columns={{'line': 'VARCHAR'}}, {}{}",
+        "header=false, auto_detect=false, columns={{'line': 'VARCHAR'}}, {}",
         non_poisoning_read_flags_lines!(),
-        if preserve_order {
-            ", parallel=false"
-        } else {
-            ""
-        }
     );
-    // `__grn` is a *global* row number rebased per file below, not a partitioned one: a window
-    // with `PARTITION BY` and no `ORDER BY` is free to number within a partition in any order,
-    // whereas a global number under `parallel=false` is assigned in physical read order, which
-    // is line order. This is the same construction the batched tabular path uses.
-    let grn = if preserve_order {
-        ", row_number() OVER () AS __grn"
+    if preserve_order {
+        format!(
+            "(WITH __read AS MATERIALIZED \
+              (SELECT line, __src FROM read_csv([{locals}], {read_opts}, filename='__src')) \
+              SELECT str_split_regex(trim(line), '\\s+') AS f, __src, \
+              row_number() OVER () AS __grn FROM __read \
+              WHERE trim(line) <> '') AS raw"
+        )
     } else {
-        ""
-    };
-    format!(
-        "(SELECT str_split_regex(trim(line), '\\s+') AS f, __src{grn} \
-          FROM read_csv([{locals}], {read_opts}, filename='__src') \
-          WHERE trim(line) <> '') AS raw"
-    )
+        format!(
+            "(SELECT str_split_regex(trim(line), '\\s+') AS f, __src \
+              FROM read_csv([{locals}], {read_opts}, filename='__src') \
+              WHERE trim(line) <> '') AS raw"
+        )
+    }
 }
 
 /// The batched `INSERT` for one window of matrix files.
@@ -3844,10 +3858,7 @@ fn matrix_batch_sql(
     let mut selects: Vec<String> = vec!["m.fid AS file_id".to_string()];
     if preserve_order {
         // Each file's first row becomes index 0.
-        selects.push(
-            "(raw.__grn - MIN(raw.__grn) OVER (PARTITION BY raw.__src))::BIGINT AS row_idx"
-                .to_string(),
-        );
+        selects.push(ORDERED_ROW_IDX.to_string());
     }
     // Field *i* is column *i*; DuckDB lists are 1-based.
     for (i, c) in spec.columns.iter().enumerate() {
@@ -4125,13 +4136,19 @@ mod tests {
         assert!(!ignored(content, "sub-01/keep.tsv"));
     }
 
-    /// Both writers must force `parallel=false` when order matters, so `row_idx` reproduces
-    /// file line order — the gap positional `*timeseries.tsv` and recordings would otherwise
-    /// hit. See bids-standard/bids-2-devel#98.
+    /// Every writer must record file line order in `row_idx` when order matters — the gap
+    /// positional `*timeseries.tsv` and recordings would otherwise hit (see
+    /// bids-standard/bids-2-devel#98) — but the batched writers must not buy it by reading
+    /// their files one at a time. They read in parallel into a `MATERIALIZED` CTE and number
+    /// each file's rows from there (psadil/bidslake#39). The single-file recording writer
+    /// keeps its sequential read: one file has nothing to overlap.
     #[test]
-    fn order_sensitive_per_row_reads_sequentially() {
-        use super::{HEADER_READ_OPTS, build_tabular_batch_select, build_tabular_insert_sql};
-        use crate::schema::tabular::{RowIdentity, TableSpec};
+    fn order_sensitive_per_row_reads_keep_line_order() {
+        use super::{
+            HEADER_READ_OPTS, ORDERED_ROW_IDX, PendingMatrix, build_tabular_batch_select,
+            build_tabular_insert_sql, matrix_batch_sql, matrix_read_from,
+        };
+        use crate::schema::tabular::{ColumnSpec, RowIdentity, TableSpec};
 
         let spec = |table: &str, identity| TableSpec {
             table: table.to_string(),
@@ -4141,7 +4158,20 @@ mod tests {
             rule_ids: Vec::new(),
         };
 
-        // The single-file (headerless recording) writer.
+        // An ordered batch: the default parallel scan into a materialized CTE, each file's rows
+        // numbered by the global row number taken over that CTE. Not `parallel=false`, and not
+        // the global number rebased to each file's first, which needs the files contiguous.
+        let assert_parallel_ordered = |sql: &str| {
+            assert!(!sql.contains("parallel=false"), "{sql}");
+            assert!(sql.contains("WITH __read AS MATERIALIZED"), "{sql}");
+            assert!(
+                sql.contains("row_number() OVER () AS __grn FROM __read"),
+                "{sql}"
+            );
+            assert!(sql.contains(ORDERED_ROW_IDX), "{sql}");
+        };
+
+        // The single-file (headerless recording) writer, which keeps its sequential read.
         let single = |spec: &TableSpec, preserve| {
             build_tabular_insert_sql(
                 spec,
@@ -4176,17 +4206,44 @@ mod tests {
             .0
         };
         let ordered = batched(&spec("fmriprep_confounds", RowIdentity::PerRow), true);
-        assert!(ordered.contains("parallel=false"), "{ordered}");
-        assert!(ordered.contains("AS row_idx"), "{ordered}");
+        assert_parallel_ordered(&ordered);
 
-        // Order-insensitive per-row (e.g. events) → no forced sequential read.
+        // Order-insensitive per-row (e.g. events) → streamed from `read_csv`, unnumbered.
         let unordered = batched(&spec("events", RowIdentity::PerRow), false);
         assert!(!unordered.contains("parallel=false"), "{unordered}");
+        assert!(!unordered.contains("MATERIALIZED"), "{unordered}");
+        assert!(!unordered.contains("row_idx"), "{unordered}");
 
-        // Keyed tables carry no row_idx → never forced sequential, even with preserve_order.
+        // Keyed tables carry no row_idx → never numbered, even with preserve_order.
         let pk = batched(&spec("participants", RowIdentity::PerEntity), true);
         assert!(!pk.contains("parallel=false"), "{pk}");
+        assert!(!pk.contains("MATERIALIZED"), "{pk}");
         assert!(!pk.contains("row_idx"), "{pk}");
+
+        // The batched matrix writer: the same construction, over whole lines.
+        let mut motion = spec("feat_motion", RowIdentity::PerRow);
+        motion.columns = vec![ColumnSpec {
+            key: "rot_x".to_string(),
+            name: "rot_x".to_string(),
+            sql_type: "DOUBLE".to_string(),
+        }];
+        let par = "run-1.feat/mc/prefiltered_func_data_mcf.par";
+        let pending = PendingMatrix {
+            table: "feat_motion".to_string(),
+            rel_path: par.to_string(),
+            source: format!("/t/{par}"),
+            file_key: file_id("ds", "file:///r", par),
+            concepts: Vec::new(),
+        };
+        let matrix = |preserve| {
+            let read_from = matrix_read_from(&[&pending], preserve);
+            matrix_batch_sql(&motion, &[&pending], &[], preserve, &read_from)
+        };
+        assert_parallel_ordered(&matrix(true));
+        let unordered = matrix(false);
+        assert!(!unordered.contains("parallel=false"), "{unordered}");
+        assert!(!unordered.contains("MATERIALIZED"), "{unordered}");
+        assert!(!unordered.contains("row_idx"), "{unordered}");
     }
 
     /// `store_undeclared` gates the `other_data` projection in *both* builders. The

@@ -9,11 +9,11 @@
 //! 1. **No rows dropped.** Each file's DB row count equals its raw data-line count
 //!    (a `filename`↔path join that failed to match would silently drop rows).
 //! 2. **`row_idx` order policy.** A table has the column only when its line order is
-//!    load-bearing. Positional tables (`*_channels`/…) are read `parallel=false`, so
-//!    their `row_idx` must reproduce TSV line order — consumers reconstruct channel
-//!    order via `ORDER BY row_idx`. `events` is declared order-insensitive and read in
-//!    parallel, so it has **no** `row_idx` at all: its rows must still match as a
-//!    multiset, and are addressed by `onset`.
+//!    load-bearing. Positional tables (`*_channels`/…) are declared ordered, so their
+//!    `row_idx` must reproduce TSV line order although the batch is read in parallel —
+//!    consumers reconstruct channel order via `ORDER BY row_idx`. `events` is declared
+//!    order-insensitive, so it has **no** `row_idx` at all: its rows must still match as
+//!    a multiset, and are addressed by `onset`.
 //! 3. **`other_data` is exact.** Grouping by header (not `union_by_name`) folds in
 //!    exactly each file's non-schema columns — no NULL fillers from siblings.
 //!
@@ -207,9 +207,9 @@ async fn trailing_tab_header_still_ingests() -> anyhow::Result<()> {
 
 /// Positional tables (`*_channels`/`*_electrodes`/`*_optodes`) must keep TSV line
 /// order in `row_idx` — the channel/sensor order maps to a recording's columns, so
-/// these are read with `parallel=false` (unlike events). `eeg_matchingpennies` has
-/// a `_channels.tsv` per subject; each `name` column, read back `ORDER BY row_idx`,
-/// must equal the file's physical line order.
+/// each file's rows are numbered in line order (unlike events), although the batch is
+/// read in parallel. `eeg_matchingpennies` has a `_channels.tsv` per subject; each
+/// `name` column, read back `ORDER BY row_idx`, must equal the file's physical line order.
 #[tokio::test]
 async fn channels_preserve_line_order() -> anyhow::Result<()> {
     let root = bids_example("eeg_matchingpennies");
