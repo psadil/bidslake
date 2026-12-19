@@ -88,6 +88,7 @@ fn suffix_of(file_path: &str) -> String {
 async fn all_tabular_data_is_in_the_database() {
     let mut dropped: Vec<String> = Vec::new();
     let mut wrongly_skipped: Vec<String> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
 
     for (name, path) in all_datasets() {
         let db = ingest(&path)
@@ -140,6 +141,16 @@ async fn all_tabular_data_is_in_the_database() {
             }
             wrongly_skipped.push(format!("{name}: {f} (suffix `{suffix}`)"));
         }
+
+        // (3) No batched insert failed. A failed insert costs every file in its batch its rows,
+        // and records them `failed`: ds002's and ds009's headers, which repeat a name in another
+        // case, once did that on every index.
+        let mut stmt = db
+            .conn
+            .prepare("SELECT file_path FROM file_registry WHERE status = 'failed'")
+            .unwrap();
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+        failed.extend(rows.filter_map(|r| r.ok()).map(|f| format!("{name}: {f}")));
     }
 
     assert!(
@@ -151,5 +162,10 @@ async fn all_tabular_data_is_in_the_database() {
         wrongly_skipped.is_empty(),
         "schema-known tabular files were skipped instead of ingested:\n{}",
         wrongly_skipped.join("\n")
+    );
+    assert!(
+        failed.is_empty(),
+        "tabular files recorded `failed`, their rows lost:\n{}",
+        failed.join("\n")
     );
 }

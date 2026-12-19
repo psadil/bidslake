@@ -2592,6 +2592,18 @@ impl BidsParser {
         // by `__src`, so it is already per file, and the DELETE and the count-back are both
         // scoped to the window's own paths.
         for idxs in groups.values() {
+            // A name the header repeats in exactly the same spelling is read once (see
+            // `ReadColumns`). Said once per header, not once per window.
+            let head = &pending[idxs[0]];
+            let repeated = ReadColumns::new(&head.columns).exact_repeats();
+            if !repeated.is_empty() {
+                eprintln!(
+                    "Warning: the header of {} repeats column(s) {repeated:?} ({} file(s) share \
+                     it); only the first column of each name is ingested",
+                    head.rel_path,
+                    idxs.len()
+                );
+            }
             for window in idxs.chunks(BATCH_WINDOW_FILES) {
                 let members: Vec<&PendingTabular> = window.iter().map(|&i| &pending[i]).collect();
                 let spec = &members[0].spec;
@@ -2970,17 +2982,26 @@ impl BidsParser {
         // dialect sniffer — it trusts our explicit spec, and (crucially) an empty
         // or truncated file then yields zero rows instead of a sniff error that
         // would poison the whole ingest transaction.
-        let cols_spec: Vec<String> = colnames
-            .iter()
-            .map(|c| format!("{}: 'VARCHAR'", sql_lit(c)))
-            .collect();
+        //
+        // Each column is declared under the name `ReadColumns` gives it, because DuckDB refuses
+        // an empty name there or two that differ only in case; `build_tabular_insert_sql`
+        // derives the same names from `colnames` to refer to them.
+        let cols = ReadColumns::new(&colnames);
+        let repeated = cols.exact_repeats();
+        if !repeated.is_empty() {
+            eprintln!(
+                "Warning: the column names given for {} repeat {repeated:?}; only the first \
+                 column of each name is ingested",
+                rec.rel_path
+            );
+        }
         // Same non-poisoning relaxations as `HEADER_READ_OPTS`, from the shared
         // `non_poisoning_read_flags!` fragment, plus the headerless-recording
         // specifics (`header=false`, `auto_detect=false`, explicit `columns`).
         let read_opts = format!(
             "header=false, auto_detect=false, {}, columns={{{}}}",
             non_poisoning_read_flags!(),
-            cols_spec.join(", ")
+            cols.struct_fields()
         );
 
         // Pre-flight on the validator connection: many recordings are non-gzip
@@ -3476,6 +3497,120 @@ fn needs_try_cast(sql_type: &str) -> bool {
     )
 }
 
+/// One tabular read's columns: the file's own names, in file order, each paired with the name
+/// `read_csv` reads that column under.
+///
+/// The two differ only where DuckDB will not take the file's own name. A read declares its
+/// columns as a struct (`columns={'onset': 'VARCHAR', …}`), and DuckDB rejects an empty key
+/// there, or two keys that differ only in case: its identifiers are case-insensitive, so the
+/// struct sees a duplicate named argument. bids-examples ds002 has `feedback` and `Feedback` in
+/// 68 of its 102 events headers, and ds009 has `NumTRs` and `numTRs` in every scans header.
+/// That binder error used to cost the whole batch its rows, with its files recorded `failed`.
+/// So such a column is read under an alias, and the SQL reaches every column through
+/// [`Self::alias_of`] or [`Self::stored`].
+///
+/// The alias stays inside the read. Every name the catalog keeps is the file's own: a declared
+/// column still matches its header name exactly, and an undeclared column's `other_data` key and
+/// `tabular_undeclared_columns` name are case-sensitive strings. So `feedback` and `Feedback` are
+/// stored side by side, as two sidecar keys that differ only in case already are
+/// (`tests/test_other_data_case.rs`).
+///
+/// A name the header repeats *exactly* would leave its copies nothing to tell them apart by once
+/// stored, so only its first column is read; [`Self::exact_repeats`] names the others, for the
+/// caller to warn about.
+struct ReadColumns<'a> {
+    /// The file's own names.
+    names: &'a [String],
+    /// `aliases[i]` is the name column `i` is read under: `names[i]`, unless that is empty or
+    /// repeats an earlier name in some case.
+    aliases: Vec<String>,
+    /// Each distinct name's first column.
+    first: HashMap<&'a str, usize>,
+}
+
+impl<'a> ReadColumns<'a> {
+    /// Deterministic in `names`, so a read's declared columns and the SQL that refers to them can
+    /// each derive it from the same header.
+    fn new(names: &'a [String]) -> Self {
+        // ASCII folding, because it is DuckDB's: `columns={'É': …, 'é': …}` binds two columns,
+        // where `'K'` and `'k'` are a duplicate.
+        fn fold(s: &str) -> String {
+            s.to_ascii_lowercase()
+        }
+        // Every name in the header, so that an alias never takes a later column's own name.
+        let in_header: HashSet<String> = names.iter().map(|n| fold(n)).collect();
+        let mut taken: HashSet<String> = HashSet::new();
+        let aliases = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                if !name.is_empty() && taken.insert(fold(name)) {
+                    return name.clone();
+                }
+                let mut alias = format!("{name}__{i}");
+                while in_header.contains(&fold(&alias)) || !taken.insert(fold(&alias)) {
+                    alias.push('_');
+                }
+                alias
+            })
+            .collect();
+        let mut first = HashMap::new();
+        for (i, name) in names.iter().enumerate() {
+            first.entry(name.as_str()).or_insert(i);
+        }
+        Self {
+            names,
+            aliases,
+            first,
+        }
+    }
+
+    /// The name the first column called exactly `name` is read under, if the file has one.
+    fn alias_of(&self, name: &str) -> Option<&str> {
+        self.first.get(name).map(|&i| self.aliases[i].as_str())
+    }
+
+    /// `(name, alias)` for the first column of each distinct non-empty name, in file order: the
+    /// columns that can be stored under their own name.
+    fn stored(&self) -> impl Iterator<Item = (&'a str, &str)> {
+        self.names
+            .iter()
+            .enumerate()
+            .filter(|&(i, name)| !name.is_empty() && self.first[name.as_str()] == i)
+            .map(|(i, name)| (name.as_str(), self.aliases[i].as_str()))
+    }
+
+    /// Whether a non-empty name is read under an alias, which is to say the header repeats a
+    /// name, in the same case or another.
+    fn has_repeats(&self) -> bool {
+        self.names
+            .iter()
+            .zip(&self.aliases)
+            .any(|(name, alias)| !name.is_empty() && name != alias)
+    }
+
+    /// Each non-empty name the header holds more than once in exactly the same spelling, in the
+    /// order of its first repeat. Only its first column is read.
+    fn exact_repeats(&self) -> Vec<&'a str> {
+        let mut out: Vec<&'a str> = Vec::new();
+        for (i, name) in self.names.iter().enumerate() {
+            if !name.is_empty() && self.first[name.as_str()] != i && !out.contains(&name.as_str()) {
+                out.push(name.as_str());
+            }
+        }
+        out
+    }
+
+    /// The fields of `read_csv`'s `columns={…}` struct: every column, all `VARCHAR`.
+    fn struct_fields(&self) -> String {
+        self.aliases
+            .iter()
+            .map(|a| format!("{}: 'VARCHAR'", sql_lit(a)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
 /// Build the `INSERT … SELECT … FROM read_csv(…)` that ingests **one** tabular file into its
 /// table. DuckDB does the parsing (gzip, `n/a`→NULL, typing); we shape the SELECT so that:
 /// - structural columns are filled from the file's location (`dataset_id` constant,
@@ -3492,7 +3627,8 @@ fn needs_try_cast(sql_type: &str) -> bool {
 /// `colnames` is the file's column names, from the sidecar `Columns` or the associated
 /// channels table (a headerless file has no header to read them from). Columns the schema
 /// declares but the file lacks are simply omitted — `INSERT … BY NAME` leaves them NULL.
-/// `read_opts` is the `read_csv` argument list after the path.
+/// `read_opts` is the `read_csv` argument list after the path. It must declare each column
+/// under the name [`ReadColumns`] gives it, which this derives from `colnames` too.
 // A SQL builder with many distinct inputs; grouping them into a struct would add
 // indirection without clarity, and `preserve_order` mirrors `build_tabular_batch_select`.
 #[allow(clippy::too_many_arguments)]
@@ -3510,7 +3646,7 @@ fn build_tabular_insert_sql(
         "only the headerless-recording path reaches here, and a recording is per-row; \
          a keyed table must go through build_tabular_batch_select"
     );
-    let present: HashSet<&str> = colnames.iter().map(|s| s.as_str()).collect();
+    let cols = ReadColumns::new(colnames);
     let mut selects: Vec<String> = Vec::new();
 
     selects.push(format!("{} AS file_id", sql_uuid_lit(file_id)));
@@ -3526,34 +3662,30 @@ fn build_tabular_insert_sql(
     let mut known: HashSet<&str> = HashSet::new();
     for c in &spec.columns {
         known.insert(c.name.as_str());
-        if !present.contains(c.name.as_str()) {
+        let Some(alias) = cols.alias_of(&c.name) else {
             continue; // omitted → BY NAME leaves it NULL
-        }
-        let q = quote_ident(&c.name);
+        };
+        let (col, q) = (quote_ident(alias), quote_ident(&c.name));
         if needs_try_cast(&c.sql_type) {
-            selects.push(format!("TRY_CAST({q} AS {}) AS {q}", c.sql_type));
+            selects.push(format!("TRY_CAST({col} AS {}) AS {q}", c.sql_type));
         } else {
-            selects.push(format!("{q} AS {q}"));
+            selects.push(format!("{col} AS {q}"));
         }
     }
 
-    // Everything else → other_data JSON (in file order). An empty name is dropped: it would
-    // emit `json_object('', "")`, whose zero-length delimited identifier is a parser error
-    // that drops the whole file. Under `undeclared: catalog` the table has no `other_data`
-    // column, so these are not projected — the file on disk is the record of them — but they
-    // are still computed, so the caller can record their names.
-    let extras: Vec<&str> = colnames
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|c| !c.is_empty() && !known.contains(c))
-        .collect();
-    if store_undeclared && !extras.is_empty() {
-        let pairs: Vec<String> = extras
+    // Everything else → other_data JSON (in file order), keyed by the file's own names. An
+    // empty name is not stored: it names nothing. Under `undeclared: catalog` the table has no
+    // `other_data` column, so these are not projected — the file on disk is the record of
+    // them — but they are still computed, so the caller can record their names.
+    let stored: Vec<(&str, &str)> = cols.stored().filter(|(c, _)| !known.contains(c)).collect();
+    if store_undeclared && !stored.is_empty() {
+        let pairs: Vec<String> = stored
             .iter()
-            .map(|c| format!("{}, {}", sql_lit(c), quote_ident(c)))
+            .map(|&(c, alias)| format!("{}, {}", sql_lit(c), quote_ident(alias)))
             .collect();
         selects.push(format!("json_object({}) AS other_data", pairs.join(", ")));
     }
+    let extras: Vec<&str> = stored.iter().map(|&(c, _)| c).collect();
 
     // Re-index dedup for these tables is a DELETE by `file_path` in the caller, so the insert
     // itself needs no conflict clause.
@@ -3630,14 +3762,17 @@ fn build_tabular_batch_select(
     // `sessions`, `participants`) would pay both to compute a `__grn` their arms never select.
     let preserve_order = preserve_order && matches!(spec.identity, RowIdentity::PerRow);
 
-    let present: HashSet<&str> = columns.iter().map(|s| s.as_str()).collect();
+    // The file's columns under the names the read gives them (see [`ReadColumns`]), and how the
+    // select reaches one.
+    let cols = ReadColumns::new(columns);
+    let raw = |alias: &str| format!("raw.{}", quote_ident(alias));
 
     let mut selects: Vec<String> = Vec::new();
     // Which of the file's own columns the identity consumes structurally rather than
     // storing as data.
     let mut structural: HashSet<&str> = HashSet::new();
-    // The file's own columns this select reads. Collected so the order-preserving
-    // subquery below can project just these — see the comment there.
+    // The file's own columns this select reads, by the names the read gives them. Collected so
+    // the order-preserving subquery below can project just these — see the comment there.
     let mut referenced: Vec<&str> = Vec::new();
 
     match spec.identity {
@@ -3645,8 +3780,8 @@ fn build_tabular_batch_select(
         // to the directory the `scans.tsv` sits in — which is `m.aux`.
         RowIdentity::PerFile => {
             structural.insert("filename");
-            if present.contains("filename") {
-                referenced.push("filename");
+            if let Some(alias) = cols.alias_of("filename") {
+                referenced.push(alias);
                 // Unlike every other arm, the key cannot come from the map: a `scans.tsv`
                 // lists *other* files, one per row, so the row's own `filename` decides which
                 // registry entry it is about. Resolved by joining the registry on the path
@@ -3663,23 +3798,23 @@ fn build_tabular_batch_select(
             // the dataset, and lives on whether or not any one file mentions them.
             selects.push(format!("{} AS dataset_id", sql_lit(dataset_id)));
             structural.insert("participant_id");
-            if present.contains("participant_id") {
-                referenced.push("participant_id");
-                selects.push(
-                    "CASE WHEN raw.participant_id LIKE 'sub-%' THEN raw.participant_id                      ELSE 'sub-' || raw.participant_id END AS participant_id"
-                        .to_string(),
-                );
+            if let Some(alias) = cols.alias_of("participant_id") {
+                referenced.push(alias);
+                let id = raw(alias);
+                selects.push(format!(
+                    "CASE WHEN {id} LIKE 'sub-%' THEN {id} ELSE 'sub-' || {id} END AS participant_id"
+                ));
             }
         }
         RowIdentity::PerEntity => {
             selects.push(format!("{} AS dataset_id", sql_lit(dataset_id)));
             structural.insert("session_id");
-            if present.contains("session_id") {
-                referenced.push("session_id");
-                selects.push(
-                    "CASE WHEN raw.session_id LIKE 'ses-%' THEN raw.session_id                      ELSE 'ses-' || raw.session_id END AS session_id"
-                        .to_string(),
-                );
+            if let Some(alias) = cols.alias_of("session_id") {
+                referenced.push(alias);
+                let id = raw(alias);
+                selects.push(format!(
+                    "CASE WHEN {id} LIKE 'ses-%' THEN {id} ELSE 'ses-' || {id} END AS session_id"
+                ));
             }
             // The subject the sessions file belongs to, from its filename.
             selects.push("NULLIF(m.aux, '') AS participant_id".to_string());
@@ -3706,37 +3841,37 @@ fn build_tabular_batch_select(
             continue;
         }
         known.insert(c.name.as_str());
-        if !present.contains(c.name.as_str()) {
+        let Some(alias) = cols.alias_of(&c.name) else {
             continue; // omitted → BY NAME leaves it NULL
-        }
-        referenced.push(c.name.as_str());
-        let q = quote_ident(&c.name);
+        };
+        referenced.push(alias);
+        let (col, q) = (raw(alias), quote_ident(&c.name));
         if needs_try_cast(&c.sql_type) {
-            selects.push(format!("TRY_CAST(raw.{q} AS {}) AS {q}", c.sql_type));
+            selects.push(format!("TRY_CAST({col} AS {}) AS {q}", c.sql_type));
         } else {
-            selects.push(format!("raw.{q} AS {q}"));
+            selects.push(format!("{col} AS {q}"));
         }
     }
 
-    // Everything else → other_data JSON. Identical column set across the group, so
-    // these are exactly each file's real extras. Empty names are dropped for the same
-    // reason as in `build_tabular_insert_sql`. Computed even when they will not be
+    // Everything else → other_data JSON, keyed by the file's own names. Identical column set
+    // across the group, so these are exactly each file's real extras. Empty names are not
+    // stored, as in `build_tabular_insert_sql`. Computed even when they will not be
     // projected, because the caller records the names in
     // `tabular_undeclared_columns` — deriving both from this one list is what keeps
     // "what we dropped" and "what we recorded dropping" in agreement.
-    let extras: Vec<&str> = columns
-        .iter()
-        .map(|s| s.as_str())
-        .filter(|c| !c.is_empty() && !known.contains(c) && !structural.contains(c))
+    let stored: Vec<(&str, &str)> = cols
+        .stored()
+        .filter(|(c, _)| !known.contains(c) && !structural.contains(c))
         .collect();
-    if store_undeclared && !extras.is_empty() {
-        let pairs: Vec<String> = extras
+    if store_undeclared && !stored.is_empty() {
+        let pairs: Vec<String> = stored
             .iter()
-            .map(|c| format!("{}, raw.{}", sql_lit(c), quote_ident(c)))
+            .map(|&(c, alias)| format!("{}, {}", sql_lit(c), raw(alias)))
             .collect();
         selects.push(format!("json_object({}) AS other_data", pairs.join(", ")));
-        referenced.extend(extras.iter().copied());
+        referenced.extend(stored.iter().map(|&(_, alias)| alias));
     }
+    let extras: Vec<&str> = stored.iter().map(|&(c, _)| c).collect();
 
     // Hand DuckDB the schema instead of letting it sniff one. The header is already known
     // here — it is what the group was formed by, and every member shares it byte-for-byte —
@@ -3746,18 +3881,19 @@ fn build_tabular_batch_select(
     // confounds tree (1,852 columns, ~451 rows, ~4.1 GB), 0.67 s per file sniffing against
     // 0.03 s with the columns declared.
     //
-    // Every physical column must be listed, so a file whose header carries an empty
-    // name (a trailing tab) falls back to sniffing rather than being described wrongly.
-    let read_opts = if columns.iter().any(|c| c.is_empty()) {
+    // Every physical column must be listed, each under a name DuckDB accepts, which
+    // `ReadColumns` supplies. A header carrying an empty name (a trailing tab) keeps the
+    // sniffed read it has always had, unless it also repeats a name: the sniffer renames a
+    // repeat itself (`Feedback_1`), so `raw."Feedback"` would read the first spelling's column.
+    // Handing the sniffer the aliases as `names=` is no fix: wherever it finds fewer columns
+    // than the header split does, that fails the read with an invalid-input error, which,
+    // unlike a binder error, aborts the ingest transaction.
+    let read_opts = if columns.iter().any(|c| c.is_empty()) && !cols.has_repeats() {
         HEADER_READ_OPTS.to_string()
     } else {
-        let spec = columns
-            .iter()
-            .map(|c| format!("{}: 'VARCHAR'", sql_lit(c)))
-            .collect::<Vec<_>>()
-            .join(", ");
         format!(
-            "header=true, auto_detect=false, columns={{{spec}}}, {}",
+            "header=true, auto_detect=false, columns={{{}}}, {}",
+            cols.struct_fields(),
             non_poisoning_read_flags_typed!()
         )
     };
@@ -3816,10 +3952,13 @@ fn build_tabular_batch_select(
     // registry by the path the row builds rather than carried in the map. Every other identity
     // is about the source file itself, whose key `m.fid` already holds.
     let registry_join = if spec.identity == RowIdentity::PerFile {
+        // A `scans.tsv` with no `filename` column still names one here, and fails to bind, as
+        // it always has.
+        let filename = raw(cols.alias_of("filename").unwrap_or("filename"));
         format!(
             " JOIN file_registry fr ON fr.dataset_id = {ds} AND fr.root_uri = {root} \
-             AND fr.file_path = CASE WHEN m.aux = '' THEN raw.filename \
-             ELSE m.aux || '/' || raw.filename END",
+             AND fr.file_path = CASE WHEN m.aux = '' THEN {filename} \
+             ELSE m.aux || '/' || {filename} END",
             ds = sql_lit(dataset_id),
             root = sql_lit(root_uri),
         )
@@ -3970,9 +4109,8 @@ fn tsv_header_from_line(line: &str) -> Option<(String, Vec<String>)> {
 
 /// The `read_csv` options for a header-bearing tabular file whose columns are *not* declared
 /// to `read_csv` — so the dialect is sniffed. The batched read declares its columns instead
-/// and uses [`non_poisoning_read_flags_typed`]; this remains the fallback for a header that
-/// cannot be declared, namely one carrying an empty column name (see
-/// [`build_tabular_batch_select`]).
+/// and uses [`non_poisoning_read_flags_typed`]; this remains the read for a header carrying an
+/// empty column name, unless it also repeats a name (see [`build_tabular_batch_select`]).
 ///
 /// Three relaxations make `read_csv` **non-erroring** on real-world-but-imperfect
 /// TSVs, so a bad file can never abort (poison) the ingest transaction:
@@ -4412,6 +4550,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn header(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A column keeps its own name unless DuckDB would refuse it as a `columns={…}` key: an
+    /// empty name, or one an earlier column already holds in some case.
+    #[rstest]
+    #[case::plain(&["onset", "duration"], &["onset", "duration"])]
+    #[case::case_repeat(&["onset", "feedback", "Feedback"], &["onset", "feedback", "Feedback__2"])]
+    #[case::exact_repeat(&["foo", "foo"], &["foo", "foo__1"])]
+    #[case::empty(&["onset", "", ""], &["onset", "__1", "__2"])]
+    // An alias never takes a name a later column holds in any case.
+    #[case::alias_avoids_the_header(&["a", "A", "a__1"], &["a", "A__1_", "a__1"])]
+    // DuckDB folds ASCII only, so `É` and `é` are two names to it as well.
+    #[case::non_ascii(&["É", "é"], &["É", "é"])]
+    fn read_columns_aliases_only_what_duckdb_refuses(
+        #[case] names: &[&str],
+        #[case] aliases: &[&str],
+    ) {
+        let names = header(names);
+        let cols = super::ReadColumns::new(&names);
+        assert_eq!(cols.aliases, aliases);
+        let folded: std::collections::HashSet<String> = cols
+            .aliases
+            .iter()
+            .map(|a| a.to_ascii_lowercase())
+            .collect();
+        assert_eq!(
+            folded.len(),
+            names.len(),
+            "aliases unique as DuckDB compares them"
+        );
+    }
+
+    /// The names a header stores: each distinct non-empty spelling once, at its first column.
+    /// Only an exact repeat is dropped, and it is reported.
+    #[test]
+    fn read_columns_stores_every_spelling_once() {
+        let names = header(&["onset", "feedback", "", "Feedback", "feedback"]);
+        let cols = super::ReadColumns::new(&names);
+
+        let stored: Vec<(&str, &str)> = cols.stored().collect();
+        assert_eq!(
+            stored,
+            vec![
+                ("onset", "onset"),
+                ("feedback", "feedback"),
+                ("Feedback", "Feedback__3")
+            ]
+        );
+        assert_eq!(
+            cols.alias_of("feedback"),
+            Some("feedback"),
+            "its first column"
+        );
+        assert_eq!(cols.alias_of("Feedback"), Some("Feedback__3"));
+        assert_eq!(
+            cols.alias_of("FEEDBACK"),
+            None,
+            "matched exactly, as before"
+        );
+        assert_eq!(cols.exact_repeats(), vec!["feedback"]);
+        assert!(cols.has_repeats());
+
+        // An empty name alone is not a repeat: such a header keeps its sniffed read.
+        let names = header(&["onset", ""]);
+        assert!(!super::ReadColumns::new(&names).has_repeats());
     }
 
     // `is_datafile_agrees_with_find_datatype` lived here, pinning this crate's own copy of the

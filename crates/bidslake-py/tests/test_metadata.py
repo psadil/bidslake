@@ -84,8 +84,19 @@ def test_metadata_requires_lake():
 
 @pytest.fixture(scope="module")
 def ds001_bold(lake):
-    """ds001 has populated events; inheritance is resolved at ingest."""
-    return next(lake.get(suffix="bold", dataset_id="ds001"))
+    """One ds001 BOLD image. ds001 has populated events; inheritance is resolved at ingest.
+
+    Pinned to the extension because `get()` yields sidecars too, and ds001's inherited
+    `task-balloonanalogrisktask_bold.json` is a bold that no events file describes and
+    nothing cross-references. Sorted because `get()` follows catalog order, which is not
+    the same from one build to the next: DuckDB's `INSERT OR REPLACE` writes the registry
+    in hash-partition order, and which partition lands first depends on thread timing. Taken
+    first-come, the sidecar came first often enough to fail CI.
+    """
+    return min(
+        lake.get(suffix="bold", extension=".nii.gz", dataset_id="ds001"),
+        key=lambda f: f.file_path,
+    )
 
 
 @pytest.fixture(scope="module")
