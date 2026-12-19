@@ -477,7 +477,7 @@ The spike-only knobs, none of them for merge:
 
 ## Recommended follow-ups
 
-Status on 2026-12-19: follow-up 1 is merged as #42, and follow-up 2 is #43, in review.
+Status on 2026-12-19: follow-ups 1 and 2 are merged, as #42 and #43.
 
 1. **Land the materialized ordered read.** It is a small, local change to
    `build_tabular_batch_select` and `matrix_read_from`. Catalogs are identical, and it is
