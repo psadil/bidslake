@@ -54,9 +54,12 @@ The spike did find where the latency goes, and two changes that remove it:
 - **`union_by_name` instead of the Rust header grouping is ruled out.** A column a file lacks
   comes back as NULL, indistinguishable from a real `n/a`. DuckDB would also sniff every file
   (0.67 s per wide confounds file).
-- **The AWS SDK can go.** The DuckDB backend needs no 2.0-only feature, works in the default
-  build, and is faster. Removing `aws-sdk-s3` and `aws-config` drops:
-  - 25 `aws-*` crates, including the cmake-built `aws-lc-sys`;
+- **The AWS SDK can go.** The DuckDB backend works in the default build and is faster.
+  Removing `aws-sdk-s3` and `aws-config` (done in #43) drops:
+  - the 23 SDK crates and 55 more that only they used: `Cargo.lock` goes from 504 to 426
+    packages. `aws-lc-rs` and its cmake-built `aws-lc-sys` stay in the workspace, because
+    `bids-validator-rs` and `hed-validator-rs` reach them through `rustls`; an S3-capable
+    `bidslake` build no longer compiles them;
   - 21.5 MB of binary;
   - the `s3` feature itself.
 
@@ -278,7 +281,7 @@ so network drift lands on every config alike. Median of 5 (min–max). Phases ar
 ## Experiment 4: an S3 backend built on DuckDB alone
 
 Today S3 ingest needs the `s3` feature. That feature pulls in `aws-sdk-s3` and `aws-config`,
-which is 25 `aws-*` crates including the cmake-built `aws-lc-sys`. The SDK lists the bucket and
+which bring 25 `aws-*` crates into bidslake's build, including the cmake-built `aws-lc-sys`. The SDK lists the bucket and
 reads JSON and TSV headers; httpfs reads the TSV bodies. The question is whether httpfs can do
 all of it.
 
@@ -420,8 +423,8 @@ most of all. That is the signature of a new TLS connection per file. 2.0.1 with
 | default | 2.76 s | 125 ms | 126 ms |
 | `httpfs_connection_caching=false` | 6.74 s | 329 ms | 332 ms |
 
-With caching off, 2.0.1 pays 1.5.5's latency. 2.0's S3 gain is httpfs reusing connections
-across files, which works the same with the async pool off.
+With caching off, 2.0.1's requests slow to about 330 ms, as slow as 1.5.5's HEADs. 2.0's S3
+gain is httpfs reusing connections across files, which works the same with the async pool off.
 
 ## Is the materialized ordered read correct?
 
@@ -442,7 +445,7 @@ file. Checks:
 | FreeSurfer and FEAT synthetic trees (matrix and reader paths, which bids-examples cannot reach), 3 materialized runs each | byte-identical to shipped; every file's `row_idx` starts at 0 and is contiguous (`freesurfer_aparc`, `_aseg`, `_labels`, `_measures`, `feat_icstats`, `feat_motion`) |
 | S3 catalogs (ds000001, ds000117) | byte-identical |
 | `cargo test -p bidslake`, shipped | 360 passed, 0 failed |
-| `cargo test -p bidslake --no-fail-fast`, materialized | 359 passed, 1 failed: `order_sensitive_per_row_reads_sequentially`, which asserts that the ordered batch SQL contains `parallel=false`. That assertion is exactly what the change removes; a real PR would assert the new shape. `channels_preserve_line_order`, `xeeg_mixed_line_endings_batch_correctly`, the recording and the adapter tests all pass |
+| `cargo test -p bidslake --no-fail-fast`, materialized | 359 passed, 1 failed: `order_sensitive_per_row_reads_sequentially`, which asserts that the ordered batch SQL contains `parallel=false`. That assertion is exactly what the change removes; #42 replaced it with one that asserts the new shape. `channels_preserve_line_order`, `xeeg_mixed_line_endings_batch_correctly`, the recording and the adapter tests all pass |
 
 ## Reproducing
 
@@ -473,6 +476,8 @@ The spike-only knobs, none of them for merge:
 | `BIDSLAKE_S3_DUCKDB_METACACHE=0` | That backend without the HTTP metadata cache |
 
 ## Recommended follow-ups
+
+Status on 2026-12-19: follow-up 1 is merged as #42, and follow-up 2 is #43, in review.
 
 1. **Land the materialized ordered read.** It is a small, local change to
    `build_tabular_batch_select` and `matrix_read_from`. Catalogs are identical, and it is
