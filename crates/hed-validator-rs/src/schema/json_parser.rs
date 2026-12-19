@@ -406,7 +406,7 @@ impl Schema {
                 "https://raw.githubusercontent.com/hed-standard/hed-schemas/main/standard_schema/hedjson/{}",
                 file_name
             );
-            let resp = reqwest::blocking::get(&url)
+            let resp = crate::http::get(&url)
                 .map_err(|e| SchemaError::Load(format!("Failed to fetch schema: {}", e)))?;
 
             if !resp.status().is_success() {
