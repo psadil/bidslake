@@ -361,7 +361,7 @@ its data file is the schema's statement, not something to re-derive from filenam
   re-keying. Held back so that rewiring `channel_columns`'s positional `SELECT name FROM
   motion_channels … ORDER BY row_idx` — the one place row order is load-bearing inside bidslake —
   is a deliberate change. `*_electrodes`/`coordsystem` are the multi-association case.
-- **Pseudo-files cannot be association sources on S3.** `S3Client::walk` ignores `pseudo_exts`, so
+- **Pseudo-files cannot be association sources on S3.** `S3FileSystem::walk` ignores `pseudo_exts`, so
   a `.ds`/`.ome.zarr` pseudo-file arrives as many object keys rather than one file.
 - **Per-row tables reference `file_registry` by convention.** `bvals`/`bvecs` declare a real
   foreign key; the other per-row tables and `file_associations` do not (see

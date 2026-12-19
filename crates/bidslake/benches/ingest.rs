@@ -27,14 +27,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
+use bidslake::s3;
 use bidslake::{
     bids::BidsParser,
     db::BidsDb,
     fs::{BidsFileSystem, LocalFileSystem},
     schema::Schema,
 };
-#[cfg(feature = "s3")]
-use bidslake::{bids::S3Httpfs, s3};
 use criterion::{Criterion, criterion_group, criterion_main};
 use futures::future::BoxFuture;
 use futures::stream::StreamExt as _;
@@ -95,26 +94,27 @@ fn bench_ingest(c: &mut Criterion) {
 
 /// Ingest one OpenNeuro dataset from S3 (anonymous), with httpfs on both the
 /// write and preflight connections — mirrors `main`'s S3 path.
-#[cfg(feature = "s3")]
 fn ingest_s3_once(dataset: &str) {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     rt.block_on(async {
         let db = BidsDb::new(":memory:").expect("open db");
         let schema = Schema::load(None).expect("load schema");
         db.create_tables(&schema).expect("create tables");
-        let client = s3::S3Client::new("openneuro.org", dataset, s3::SigningMode::Anonymous)
-            .await
-            .expect("s3 client");
-        let region = client.region().to_string();
-        s3::configure_httpfs(&db.conn, &region, true).expect("httpfs");
+        let fs = s3::S3FileSystem::new(
+            &db.conn,
+            "openneuro.org",
+            dataset,
+            s3::SigningMode::Anonymous,
+        )
+        .await
+        .expect("open the S3 root");
+        let httpfs = fs.httpfs();
+        s3::configure_httpfs(&db.conn, &httpfs).expect("httpfs");
         let mut parser = BidsParser::new(
-            Box::new(client),
+            Box::new(fs),
             Some(dataset.to_string()),
             schema,
-            Some(S3Httpfs {
-                region: region.clone(),
-                anonymous: true,
-            }),
+            Some(httpfs),
             true,
             true,
         );
@@ -124,7 +124,6 @@ fn ingest_s3_once(dataset: &str) {
 
 /// Opt-in network benchmark: ingest a dataset from S3. Skipped unless
 /// `BIDSLAKE_S3_BENCH` is set, since it hits the network and installs httpfs.
-#[cfg(feature = "s3")]
 fn bench_ingest_s3(c: &mut Criterion) {
     if std::env::var_os("BIDSLAKE_S3_BENCH").is_none() {
         return;
@@ -136,12 +135,6 @@ fn bench_ingest_s3(c: &mut Criterion) {
     group.bench_function(&dataset, |b| b.iter(|| ingest_s3_once(&dataset)));
     group.finish();
 }
-
-/// Without the `s3` feature there is no S3 backend to benchmark. A stand-in keeps
-/// the `criterion_group!` list below one plain declaration rather than two
-/// conditional ones.
-#[cfg(not(feature = "s3"))]
-fn bench_ingest_s3(_c: &mut Criterion) {}
 
 /// A [`LocalFileSystem`] that sleeps `delay` before each Rust-side read
 /// (`read_to_string` / `read_head` — the reads the prefetch parallelizes) and before each

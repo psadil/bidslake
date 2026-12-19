@@ -73,9 +73,10 @@ rewrite transiently needs twice the disk, and a first index has nothing to recla
 
 ## S3
 
-Ingesting a dataset straight from S3 works end-to-end: object listing and JSON metadata via the AWS
-SDK, `.tsv` contents streamed into DuckDB via the `httpfs` extension (`read_csv` opens `s3://`
-directly), and Rust-side reads (JSON sidecars, `.bval`/`.bvec`) issued concurrently to overlap
-network latency. Remaining gaps are minor: dataset-embedded overlay auto-discovery
+Ingesting a dataset straight from S3 works end-to-end, all of it through DuckDB's `httpfs`
+extension and in the default build: one flat listing for the keys, sizes and modification times;
+Rust-side reads (JSON sidecars, `.bval`/`.bvec`, TSV headers) issued concurrently on pooled
+connections to overlap network latency; and `read_csv` opening `s3://` directly, served from the
+bytes the header read already fetched. Remaining gaps are minor: dataset-embedded overlay auto-discovery
 (`.bidslake/overlay.json`) is skipped for remote inputs, and the S3 integration tests are
 network-gated (`#[ignore]`, run with `cargo test --test s3_ingest -- --ignored`).

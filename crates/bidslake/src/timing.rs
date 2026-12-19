@@ -16,8 +16,8 @@
 //! counting them as serial over-predicts by that factor.
 //!
 //! One gap worth knowing: [`Counter::Dirs`] is only emitted when the backend can report a
-//! directory count, which the S3 client cannot — so the directory term is missing on the one
-//! backend that is always latency-bound.
+//! directory count, which the S3 backend cannot (its listing is flat). The directory term is
+//! therefore missing on the one backend that is always latency-bound.
 //!
 //! State is process-global. The alternative — threading a handle through `parse` and its
 //! callees — cannot reach the phases that live in `main` (schema load, DDL, and the commit,
@@ -40,6 +40,10 @@ pub enum Phase {
     /// `CREATE TABLE` plus the provenance stamps (which serialize the whole
     /// effective schema).
     Ddl,
+    /// Opening the dataset's backend. Nothing for a local root. For an `s3://` root it is
+    /// loading httpfs, asking the bucket for its region and creating the secrets: work that
+    /// used to land outside every phase.
+    Connect,
     /// The directory walk and the categorize loop over its result.
     Walk,
     /// Recording size and mtime for every walked path (`stat_many`). Separate from
@@ -81,6 +85,7 @@ pub enum Phase {
 const PHASES: &[Phase] = &[
     Phase::SchemaLoad,
     Phase::Ddl,
+    Phase::Connect,
     Phase::Walk,
     Phase::Stat,
     Phase::Prefetch,
@@ -101,6 +106,7 @@ impl Phase {
         match self {
             Phase::SchemaLoad => "schema",
             Phase::Ddl => "ddl",
+            Phase::Connect => "connect",
             Phase::Walk => "walk",
             Phase::Stat => "stat",
             Phase::Prefetch => "prefetch",
@@ -354,6 +360,7 @@ mod tests {
         let all_phases = [
             Phase::SchemaLoad,
             Phase::Ddl,
+            Phase::Connect,
             Phase::Walk,
             Phase::Stat,
             Phase::Prefetch,

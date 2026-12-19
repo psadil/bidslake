@@ -171,9 +171,6 @@ pub mod db;
 pub mod fs;
 pub mod links;
 pub mod readers;
-/// S3-backed ingestion. Requires the `s3` feature (opt-in: `--features s3`),
-/// which is what carries the AWS SDK.
-#[cfg(feature = "s3")]
 pub mod s3;
 pub mod schema;
 pub mod timing;

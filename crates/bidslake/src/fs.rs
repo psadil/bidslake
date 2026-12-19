@@ -1,10 +1,9 @@
 //! Filesystem abstraction for ingestion.
 //!
 //! [`BidsFileSystem`] lets the parser walk and read a dataset without caring
-//! whether it lives on local disk ([`LocalFileSystem`]) or in S3 (`s3::S3Client`, present
-//! only with the `s3` feature — hence a plain span rather than a link, which would dangle in
-//! the default build). All paths returned by `walk` are relative to the
-//! dataset root.
+//! whether it lives on local disk ([`LocalFileSystem`]) or in S3
+//! ([`S3FileSystem`](crate::s3::S3FileSystem)). All paths returned by `walk` are relative to
+//! the dataset root.
 
 use anyhow::{Context as _, Result};
 use futures::future::BoxFuture;
@@ -116,12 +115,14 @@ pub trait BidsFileSystem: Send + Sync {
     /// Read file content as string
     fn read_to_string(&self, path: &Path) -> BoxFuture<'_, Result<String>>;
 
-    /// Read up to `max_bytes` from the start of a file — enough for a header line
-    /// without downloading the whole thing. The default reads the entire file
-    /// (fine for local disk); remote backends override it with a ranged fetch so
-    /// sniffing a header over the network is a small request, not a full download.
-    /// The returned prefix may end mid-line and, for byte-ranged reads, mid-UTF-8;
-    /// callers must only rely on complete leading lines.
+    /// Read up to `max_bytes` from the start of a file: enough for a header line. The
+    /// default reads the entire file. [`LocalFileSystem`] stops at `max_bytes`, or earlier
+    /// once it has a whole line. The S3 backend fetches the whole object and returns its
+    /// first `max_bytes`: DuckDB's external file cache then answers that TSV's `read_csv`,
+    /// so the full fetch saves a second request rather than costing one.
+    ///
+    /// The returned prefix may end mid-line and, when it is cut at `max_bytes`, mid-UTF-8.
+    /// Callers must only rely on complete leading lines.
     fn read_head(&self, path: &Path, _max_bytes: usize) -> BoxFuture<'_, Result<String>> {
         self.read_to_string(path)
     }
@@ -138,8 +139,8 @@ pub trait BidsFileSystem: Send + Sync {
     fn root(&self) -> String;
 }
 
-/// The [`BidsFileSystem`] for a dataset on this machine — every input that is not an
-/// `s3://` URI, and the only backend a build without the `s3` feature has.
+/// The [`BidsFileSystem`] for a dataset on this machine: every input that is not an
+/// `s3://` URI.
 ///
 /// One thing it does that the trait does not promise: the root it *reports* is canonicalized
 /// while the root it *reads through* is the path as given. `read_to_string` and `stat_many`
@@ -312,8 +313,8 @@ impl BidsFileSystem for LocalFileSystem {
         use tokio::io::AsyncReadExt;
         let full_path = self.root.join(path);
         Box::pin(async move {
-            // Read at most `max_bytes` — a header line fits easily — rather than the
-            // whole file, matching the S3 ranged read.
+            // Read at most `max_bytes` (a header line fits easily) rather than the whole
+            // file, which is the same prefix the S3 backend returns.
             //
             // Looped, because `read` is permitted to return fewer bytes than asked for
             // whenever it likes and does so routinely on a network filesystem. A single call
