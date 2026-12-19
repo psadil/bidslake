@@ -16,6 +16,8 @@ read_ahead_depth=0` on both DuckDB instances. That changed nothing measurable an
 - 1 ms and 10 ms of latency per file open;
 - real S3 (ds000117: 36.98 s with it, 36.80 s without).
 
+The same holds on main's read paths after #42 and #43; see "Re-check on main's read paths".
+
 The reason is the shape of bidslake's reads. bidslake hands DuckDB many small files. DuckDB
 overlaps them with its worker threads, one file per thread, so the number of files in flight
 equals `threads` in every measurement, whatever `async_threads` is.
@@ -448,6 +450,39 @@ file. Checks:
 | `cargo test -p bidslake`, shipped | 360 passed, 0 failed |
 | `cargo test -p bidslake --no-fail-fast`, materialized | 359 passed, 1 failed: `order_sensitive_per_row_reads_sequentially`, which asserts that the ordered batch SQL contains `parallel=false`. That assertion is exactly what the change removes; #42 replaced it with one that asserts the new shape. `channels_preserve_line_order`, `xeeg_mixed_line_endings_batch_correctly`, the recording and the adapter tests all pass |
 
+## Re-check on main's read paths (2026-12-19)
+
+After #42 and #43 merged, main reads ordered batches through the materialized CTE and does all
+of its S3 I/O through httpfs with the metadata cache. main has no switch for DuckDB settings,
+so this re-check uses the spike build (`bidslake-v2-nos3-meta`, built without the `s3`
+feature) with both paths turned on (`BIDSLAKE_SPIKE_ORDERED_READ=materialize`,
+`BIDSLAKE_S3_BACKEND=duckdb`). It compares the defaults against `async_threads=0,
+read_ahead_depth=0`. Driver: `mainlike_runs.sh`.
+
+**Under the shim** (fastest of 3; wall / `tabular read_csv`, in ms)
+
+| Fixture | Latency per open | async on | async off |
+|---|---|---|---|
+| fMRIPrep | 0 ms | 508 / 259 | 514 / 262 |
+| fMRIPrep | 10 ms | 1,219 / 492 | 1,230 / 496 |
+| raw | 0 ms | 513 / 178 | 516 / 178 |
+| raw | 10 ms | 3,954 / 1,902 | 3,967 / 1,930 |
+
+**OpenNeuro S3** (5 rounds, round-robin; median wall (min–max), median `tabular read_csv`)
+
+| Dataset | async on | async off |
+|---|---|---|
+| ds000117 | 5.57 s (5.45–5.73), tabular 0.18 s | 5.48 s (5.45–5.55), tabular 0.18 s |
+| ds000001 | 1.54 s (1.50–1.69), tabular 0.13 s | 1.53 s (1.50–1.61), tabular 0.13 s |
+
+All 20 S3 runs exited 0.
+
+**Threads** in a running local ingest (raw fixture at 10 ms per open; peak of `ps -M` over the
+run, 3 runs each): 234–241 with the async pools, 91–94 with `async_threads=0`.
+
+Async I/O still buys nothing. Over S3 the tabular phase makes no request at all, and the reads
+that remain are per-file `read_blob` calls, which async I/O does not cover.
+
 ## Reproducing
 
 Everything here is driven by the scripts in this directory:
@@ -464,6 +499,7 @@ Everything here is driven by the scripts in this directory:
 | `http_log_summary.py` | Summarizes DuckDB's HTTP log from stdout (requests, peak in flight) |
 | `dump_catalog.sh`, `corpus_dump.sh` | Catalog dumps for `diff -r` |
 | `adapter_order_check.sh` | Shipped vs materialized on FreeSurfer and FEAT synthetic trees |
+| `mainlike_runs.sh` | Re-check: async on vs off with main's read paths turned on |
 
 The spike-only knobs, none of them for merge:
 
