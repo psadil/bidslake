@@ -719,11 +719,38 @@ impl BidsParser {
     /// [`Self::validator`] connection so a parse error can't poison the main ingest
     /// transaction. A readable-but-empty file returns `true` (it just yields no
     /// rows); an unreadable one (bad gzip, malformed) returns `false`.
+    ///
+    /// `LIMIT 1` lets a streaming read stop at its first row, so this vouches for one file's
+    /// opening, not for every file in a list: see [`Self::preflight_whole_read`].
     fn read_csv_ok(&self, read_csv_from: &str) -> bool {
         let sql = format!("SELECT 1 FROM {read_csv_from} LIMIT 1");
         self.validator
             .prepare(&sql)
             .is_ok_and(|mut stmt| stmt.query([]).is_ok())
+    }
+
+    /// Read every row of this `read_csv(...)` call on the throwaway [`Self::validator`]
+    /// connection, and return DuckDB's error if it cannot. This is the `matrix` engine's
+    /// preflight, for its batched windows and its per-file fallback alike; the error is what
+    /// the fallback's warning reports.
+    ///
+    /// `count(*)` has to consume every row, so every file in the read is opened and read to its
+    /// end. [`Self::read_csv_ok`]'s `LIMIT 1` can stop at the first row, and a multi-file read
+    /// yields rows from whichever files it opens first. The ordered read's `MATERIALIZED` CTE
+    /// does not change that: DuckDB 2.0.1 streams it rather than finishing it before `LIMIT`
+    /// applies. Measured on `.par` files, with the 50th of 60 unreadable, a `LIMIT 1` probe of
+    /// the ordered read passed on every run with DuckDB on 2 or 4 threads, and one of the
+    /// unordered read (which no matrix table uses yet) passed on every run on 18. With the
+    /// unreadable file past the 200th of 512, the ordered probe passed on every run on 18 threads
+    /// too. The batched insert then fails on that file with an IO error, which aborts the whole
+    /// ingest transaction under any invalidation policy.
+    ///
+    /// Pass the bare `read_csv(...)` call, not a read shaped on top of it. Counting the ordered
+    /// read costs as much as the insert does: about 190 ms for a window of 512 `.par` files of
+    /// 450 lines each, where the bare call takes about 25 ms.
+    fn preflight_whole_read(&self, read_csv: &str) -> duckdb::Result<()> {
+        let sql = format!("SELECT count(*) FROM {read_csv}");
+        self.validator.query_row(&sql, [], |_| Ok(()))
     }
 
     /// This run's registry key for a dataset-relative path — the value every satellite table
@@ -943,10 +970,11 @@ impl BidsParser {
     /// Per-file trouble is a warning on stderr, never an error: an unparseable
     /// `dataset_description.json`, a TSV that `read_csv` cannot open, a content reader that
     /// fails, a file that disappeared between the walk and the read. Where the catalog can say
-    /// so it does — a failed tabular batch leaves `status = 'failed'` on those rows — and the
-    /// run carries on. What *does* return `Err` is the small set of writes every other table
-    /// depends on: the file registry, the file associations, the gradient payloads, plus a
-    /// dataset id that cannot be resolved unambiguously (see [`Self::new`]).
+    /// so it does — a failed tabular batch, or a `matrix` file DuckDB cannot read, leaves
+    /// `status = 'failed'` on those rows — and the run carries on. What *does* return `Err` is
+    /// the small set of writes every other table depends on: the file registry, the file
+    /// associations, the gradient payloads, plus a dataset id that cannot be resolved
+    /// unambiguously (see [`Self::new`]).
     ///
     /// The ordering is load-bearing rather than incidental. The root is registered as soon as
     /// the id is settled, before any per-file pass, so a refused id costs no writes; the
@@ -2094,6 +2122,8 @@ impl BidsParser {
             };
             self.ingest_matrix(dataset_id, rel_path, spec, &facts)
                 .await?;
+            // Recorded before the read, which `flush_matrix` defers. A file it then cannot read
+            // is downgraded to `failed` there.
             self.walk_status
                 .insert(rel_path.to_string(), TabularStatus::Ingested);
             return Ok(());
@@ -2734,6 +2764,10 @@ impl BidsParser {
     /// A window whose batched read fails falls back to the per-file path rather than dropping
     /// every file in it: `read_csv` over a list opens all of them, so one unreadable file would
     /// otherwise cost its neighbours their rows.
+    ///
+    /// A file the fallback cannot ingest, and every file of a window whose batched insert fails,
+    /// is recorded `failed`, so its missing rows show in the registry instead of passing for an
+    /// empty file that was read.
     async fn flush_matrix(&mut self, db: &BidsDb) -> Result<()> {
         if self.pending_matrix.is_empty() {
             return Ok(());
@@ -2746,6 +2780,13 @@ impl BidsParser {
             groups.entry(p.table.as_str()).or_default().push(i);
         }
 
+        // Failure is the only outcome written here. The walk already marked every deferred
+        // matrix file `ingested`, and its registry row carries that status. The failures are
+        // written in one statement after the loop, for the reason `record_file_statuses`
+        // documents: the update scans `file_registry`, so one per file would cost
+        // `files × registry_rows`.
+        let mut failed: Vec<Uuid> = Vec::new();
+
         for (table, idxs) in groups {
             let Some(spec) = specs.get(table) else {
                 continue;
@@ -2755,14 +2796,17 @@ impl BidsParser {
 
             for window in idxs.chunks(BATCH_WINDOW_FILES) {
                 let members: Vec<&PendingMatrix> = window.iter().map(|&i| &pending[i]).collect();
-                let read_from = matrix_read_from(&members, preserve_order);
-                // One preflight for the window rather than one per file. An ordered window's
-                // preflight reads every file in full, because its materialized CTE completes
-                // before `LIMIT 1` can stop it: a second, parallel read of the window, which
-                // also catches an unreadable file wherever it sits.
-                if !self.read_csv_ok(&read_from) {
+                let read_csv = matrix_read_csv(&members);
+                // One preflight for the window rather than one per file. It reads every file to
+                // its end, a second, parallel read of the window, so it catches an unreadable file
+                // wherever it sits. It reads the bare call, not the ordered shape the insert
+                // builds on it, which would cost as much as the insert does (see
+                // `preflight_whole_read`).
+                if self.preflight_whole_read(&read_csv).is_err() {
                     for m in &members {
-                        self.ingest_matrix_file(db, m, spec).await?;
+                        if self.ingest_matrix_file(db, m, spec).await? == TabularStatus::Failed {
+                            failed.push(m.file_key);
+                        }
                     }
                     continue;
                 }
@@ -2770,15 +2814,23 @@ impl BidsParser {
                 let ids: Vec<Uuid> = members.iter().map(|m| m.file_key).collect();
                 db.clear_file_rows_many(table, &ids)?;
 
+                let read_from = matrix_read_from(&read_csv, preserve_order);
                 let sql = matrix_batch_sql(spec, &members, concepts, preserve_order, &read_from);
+                // The window's old rows were cleared above and no new ones landed, so every
+                // member is `failed`, as `flush_tabular` records a failed batch. That status
+                // reaches the catalog only after an error the transaction survives, such as a
+                // binder error (see `TRANSACTION_INVALIDATION_POLICY`). An error that poisons
+                // the transaction fails the whole run at its next statement anyway.
                 if let Err(e) = db.conn.execute(&sql, []) {
                     eprintln!(
                         "Warning: batched matrix insert into {table} failed ({} files): {e}",
                         members.len()
                     );
+                    failed.extend(ids);
                 }
             }
         }
+        db.record_file_statuses(&failed, TabularStatus::Failed)?;
         Ok(())
     }
 
@@ -3080,16 +3132,29 @@ impl BidsParser {
 
     /// The per-file matrix ingest, kept as the fallback for a window whose batched read
     /// DuckDB cannot open — one bad file would otherwise take its whole window's files with it,
-    /// where the per-file path skipped only the offender.
+    /// where the per-file path skips only the offender.
+    ///
+    /// Returns the file's outcome for the caller to record, which batches the status writes:
+    /// `Failed` when DuckDB cannot read the file or its insert fails, each with a warning that
+    /// names it, and `Ingested` otherwise.
     async fn ingest_matrix_file(
         &self,
         db: &BidsDb,
         pending: &PendingMatrix,
         spec: &TableSpec,
-    ) -> Result<()> {
+    ) -> Result<TabularStatus> {
         let rel_path = &pending.rel_path;
         let source = pending.source.clone();
         let file_key = sql_uuid_lit(pending.file_key);
+
+        // Re-index idempotency. A per-row table has no primary key, so a second ingest does not
+        // conflict — it doubles the table, and a third triples it. Cleared before the preflight,
+        // not after it, so a file that can no longer be read is left with no rows under its
+        // `failed` status, not with the rows an earlier index read from it.
+        db.conn.execute(
+            &format!("DELETE FROM {} WHERE file_id = {file_key}", spec.table),
+            [],
+        )?;
 
         // An order-preserving read of one file stays sequential: `row_number()` is assigned in
         // physical read order, and a sequential read makes that line order. The batched path
@@ -3108,8 +3173,9 @@ impl BidsParser {
         let read_from = format!("read_csv({}, {read_opts})", sql_lit(&source));
         // Pre-flight on the throwaway connection, as the recording path does: a file DuckDB
         // cannot open would otherwise poison the whole ingest transaction.
-        if !self.read_csv_ok(&read_from) {
-            return Ok(());
+        if let Err(e) = self.preflight_whole_read(&read_from) {
+            eprintln!("Warning: cannot read matrix {rel_path}: {e}");
+            return Ok(TabularStatus::Failed);
         }
 
         let mut selects: Vec<String> = vec![format!("{file_key} AS file_id")];
@@ -3140,13 +3206,6 @@ impl BidsParser {
             selects.push(format!("{lit} AS {}", quote_ident(concept)));
         }
 
-        // Re-index idempotency. A per-row table has no primary key, so a second ingest does not
-        // conflict — it doubles the table, and a third triples it.
-        db.conn.execute(
-            &format!("DELETE FROM {} WHERE file_id = {file_key}", spec.table),
-            [],
-        )?;
-
         // Blank lines are filtered *before* the row number, so a trailing newline contributes no
         // phantom row; `comment='#'` has already dropped comment lines inside the reader.
         let sql = format!(
@@ -3158,8 +3217,9 @@ impl BidsParser {
         );
         if let Err(e) = db.conn.execute(&sql, []) {
             eprintln!("Warning: failed to ingest matrix {rel_path}: {e}");
+            return Ok(TabularStatus::Failed);
         }
-        Ok(())
+        Ok(TabularStatus::Ingested)
     }
 
     /// The schema-declared columns of a recording table (`physio`, `physio_events`),
@@ -3806,8 +3866,25 @@ fn build_tabular_batch_select(
     (sql, extras.into_iter().map(str::to_string).collect())
 }
 
-/// The `FROM` clause for a batched matrix read: every member file in one `read_csv`, with the
+/// The `read_csv(...)` call for a batched matrix read: every member file in one read, with the
 /// source path emitted as `__src` so the join map can attach each row's identity.
+///
+/// The window's preflight reads this call bare, and [`matrix_read_from`] shapes it for the
+/// insert, so the check reads exactly the files and options the insert does.
+fn matrix_read_csv(members: &[&PendingMatrix]) -> String {
+    let locals = members
+        .iter()
+        .map(|m| sql_lit(&m.source))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "read_csv([{locals}], header=false, auto_detect=false, columns={{'line': 'VARCHAR'}}, \
+         {}, filename='__src')",
+        non_poisoning_read_flags_lines!(),
+    )
+}
+
+/// The `FROM` clause for a batched matrix read, over a [`matrix_read_csv`] call.
 ///
 /// Blank lines are filtered before `__grn` numbers the survivors, so a trailing newline
 /// contributes no phantom row — the same ordering the per-file path relies on.
@@ -3816,20 +3893,11 @@ fn build_tabular_batch_select(
 /// [`build_tabular_batch_select`]): a parallel read into a `MATERIALIZED` CTE, numbered from
 /// there, so the files are read concurrently and each keeps its lines in line order for
 /// [`ORDERED_ROW_IDX`].
-fn matrix_read_from(members: &[&PendingMatrix], preserve_order: bool) -> String {
-    let locals = members
-        .iter()
-        .map(|m| sql_lit(&m.source))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let read_opts = format!(
-        "header=false, auto_detect=false, columns={{'line': 'VARCHAR'}}, {}",
-        non_poisoning_read_flags_lines!(),
-    );
+fn matrix_read_from(read_csv: &str, preserve_order: bool) -> String {
     if preserve_order {
         format!(
             "(WITH __read AS MATERIALIZED \
-              (SELECT line, __src FROM read_csv([{locals}], {read_opts}, filename='__src')) \
+              (SELECT line, __src FROM {read_csv}) \
               SELECT str_split_regex(trim(line), '\\s+') AS f, __src, \
               row_number() OVER () AS __grn FROM __read \
               WHERE trim(line) <> '') AS raw"
@@ -3837,7 +3905,7 @@ fn matrix_read_from(members: &[&PendingMatrix], preserve_order: bool) -> String 
     } else {
         format!(
             "(SELECT str_split_regex(trim(line), '\\s+') AS f, __src \
-              FROM read_csv([{locals}], {read_opts}, filename='__src') \
+              FROM {read_csv} \
               WHERE trim(line) <> '') AS raw"
         )
     }
@@ -4146,7 +4214,7 @@ mod tests {
     fn order_sensitive_per_row_reads_keep_line_order() {
         use super::{
             HEADER_READ_OPTS, ORDERED_ROW_IDX, PendingMatrix, build_tabular_batch_select,
-            build_tabular_insert_sql, matrix_batch_sql, matrix_read_from,
+            build_tabular_insert_sql, matrix_batch_sql, matrix_read_csv, matrix_read_from,
         };
         use crate::schema::tabular::{ColumnSpec, RowIdentity, TableSpec};
 
@@ -4236,7 +4304,7 @@ mod tests {
             concepts: Vec::new(),
         };
         let matrix = |preserve| {
-            let read_from = matrix_read_from(&[&pending], preserve);
+            let read_from = matrix_read_from(&matrix_read_csv(&[&pending]), preserve);
             matrix_batch_sql(&motion, &[&pending], &[], preserve, &read_from)
         };
         assert_parallel_ordered(&matrix(true));
@@ -4244,6 +4312,58 @@ mod tests {
         assert!(!unordered.contains("parallel=false"), "{unordered}");
         assert!(!unordered.contains("MATERIALIZED"), "{unordered}");
         assert!(!unordered.contains("row_idx"), "{unordered}");
+    }
+
+    /// The `matrix` preflight reads to the last file of a full window. An unreadable file there
+    /// is the case a check that stops at the first row missed on every run measured, at up to 64
+    /// threads (see `BidsParser::preflight_whole_read`). The batched insert would then fail on it
+    /// and abort the whole ingest. Checked on the probe alone, because ingesting a full window
+    /// that falls back to per-file writes is too slow for a test.
+    #[cfg(unix)]
+    #[test]
+    fn the_matrix_preflight_reaches_the_last_file_of_a_window() -> anyhow::Result<()> {
+        use super::{BATCH_WINDOW_FILES, PendingMatrix, matrix_read_csv};
+        use crate::{fs::LocalFileSystem, schema::Schema};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let window = (0..BATCH_WINDOW_FILES)
+            .map(|i| {
+                let rel_path = format!("p{i:03}.par");
+                let source = dir.path().join(&rel_path);
+                std::fs::write(&source, "0  0  0  0  0  0  \n1  1  1  1  1  1  \n")?;
+                Ok(PendingMatrix {
+                    table: "feat_motion".to_string(),
+                    source: source.to_string_lossy().into_owned(),
+                    file_key: file_id("ds", "file:///r", &rel_path),
+                    rel_path,
+                    concepts: Vec::new(),
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let last = Path::new(&window[BATCH_WINDOW_FILES - 1].source);
+        std::fs::set_permissions(last, std::fs::Permissions::from_mode(0o000))?;
+        if std::fs::File::open(last).is_ok() {
+            // Permissions do not bind this user (root), so the file is not unreadable after all.
+            return Ok(());
+        }
+        let parser = BidsParser::new(
+            Box::new(LocalFileSystem::new(dir.path().to_path_buf())),
+            None,
+            Schema::load(None)?,
+            None,
+            true,
+            true,
+        );
+        let members: Vec<&PendingMatrix> = window.iter().collect();
+
+        let err = parser
+            .preflight_whole_read(&matrix_read_csv(&members))
+            .expect_err("the window's last file is unreadable");
+
+        let name = format!("p{:03}.par", BATCH_WINDOW_FILES - 1);
+        assert!(err.to_string().contains(&name), "{err}");
+        Ok(())
     }
 
     /// `store_undeclared` gates the `other_data` projection in *both* builders. The
