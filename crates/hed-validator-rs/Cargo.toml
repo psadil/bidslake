@@ -7,7 +7,15 @@ edition.workspace = true
 clap = { workspace = true }
 directories = "6.0.0"
 regex = { workspace = true }
-reqwest = { version = "0.13.4", features = ["blocking"] }
+# TLS is rustls on the ring crypto provider. reqwest's `rustls` feature (in `default`) hard-wires
+# AWS-LC, a C library (`aws-lc-sys`), and reqwest 0.13 has no ring feature. So this takes
+# `rustls-no-provider`, and `src/http.rs` installs ring before any client is built. `charset`,
+# `http2` and `system-proxy` restate the rest of reqwest's defaults.
+reqwest = { version = "0.13.4", default-features = false, features = ["blocking", "charset", "http2", "rustls-no-provider", "system-proxy"] }
+# Only for that install. It must be the rustls that reqwest links (0.23): the process-default
+# provider is a static in that crate, so a second rustls would take the install and reqwest
+# would still find none.
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

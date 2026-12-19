@@ -71,6 +71,7 @@
 // deleting this line is a task of its own; see the workspace `[workspace.lints]` note.
 pub mod data;
 pub mod errors;
+mod http;
 pub mod models;
 pub mod parser;
 pub mod reserved;

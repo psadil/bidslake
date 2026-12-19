@@ -204,7 +204,7 @@ fn read_schema_source(spec: &str, schema_dir: Option<&Path>) -> Result<String, S
         "https://raw.githubusercontent.com/hed-standard/hed-schemas/main/{}",
         relative.to_string_lossy()
     );
-    let resp = reqwest::blocking::get(&url).map_err(|e| {
+    let resp = crate::http::get(&url).map_err(|e| {
         SchemaLoadError::single(
             codes::SCHEMA_LOAD_FAILED,
             &format!(
