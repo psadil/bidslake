@@ -1,25 +1,21 @@
-//! Integration tests for the S3 backend against OpenNeuro's public bucket
-//! (`s3://openneuro.org`), the formalized successor to the old
-//! `ingest_50_datasets.sh` script.
+//! Integration tests for the S3 backend against public buckets: OpenNeuro's
+//! (`s3://openneuro.org`, in us-east-1), the formalized successor to the old
+//! `ingest_50_datasets.sh` script, and DANDI's (`s3://dandiarchive`, in us-east-2) for
+//! region discovery.
 //!
 //! These hit the network and the DuckDB httpfs extension (installed on first
 //! use), so they are `#[ignore]` — run explicitly:
-//!   `cargo test -p bidslake --features s3 --test s3_ingest -- --ignored`
+//!   `cargo test -p bidslake --test s3_ingest -- --ignored`
 //! Anonymous/unsigned access is used, so no AWS credentials are required.
-//!
-//! The whole file is behind the `s3` feature: without it there is no S3 backend to
-//! test, and the alternative — a test that silently compiles to nothing — would look
-//! like coverage that isn't there.
-#![cfg(feature = "s3")]
 
 use bidslake::{
-    bids::{BidsParser, S3Httpfs},
+    bids::BidsParser,
     db::BidsDb,
     fs::BidsFileSystem,
-    s3::{self, S3Client},
+    s3::{self, S3FileSystem, SigningMode},
     schema::Schema,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const BUCKET: &str = "openneuro.org";
 
@@ -30,18 +26,15 @@ async fn ingest_s3(dataset: &str) -> anyhow::Result<BidsDb> {
     let schema = Schema::load(None).unwrap();
     db.create_tables(&schema)?;
 
-    let client = S3Client::new(BUCKET, dataset, s3::SigningMode::Anonymous).await?;
-    let region = client.region().to_string();
-    s3::configure_httpfs(&db.conn, &region, true)?;
+    let fs = S3FileSystem::new(&db.conn, BUCKET, dataset, SigningMode::Anonymous).await?;
+    let httpfs = fs.httpfs();
+    s3::configure_httpfs(&db.conn, &httpfs)?;
 
     let mut parser = BidsParser::new(
-        Box::new(client),
+        Box::new(fs),
         Some(dataset.to_string()),
         schema,
-        Some(S3Httpfs {
-            region: region.clone(),
-            anonymous: true,
-        }),
+        Some(httpfs),
         true,
         true,
     );
@@ -52,20 +45,28 @@ async fn ingest_s3(dataset: &str) -> anyhow::Result<BidsDb> {
     Ok(db)
 }
 
+/// An anonymous backend for `s3://bucket/prefix`, on a catalog of its own. The catalog is
+/// returned too, though the backend's connections would keep its instance alive anyway.
+async fn open(bucket: &str, prefix: &str) -> anyhow::Result<(BidsDb, S3FileSystem)> {
+    let db = BidsDb::new(":memory:")?;
+    let fs = S3FileSystem::new(&db.conn, bucket, prefix, SigningMode::Anonymous).await?;
+    Ok((db, fs))
+}
+
 fn count(db: &BidsDb, table: &str) -> i64 {
     db.conn
         .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
         .unwrap_or(-1)
 }
 
-/// The low-level S3 methods: `walk` lists dataset-relative keys, and
-/// `read_to_string` returns real file contents.
+/// The low-level S3 methods: `walk` lists dataset-relative keys and fills the stat cache,
+/// and `read_to_string` returns real file contents.
 #[tokio::test]
 #[ignore = "network: hits s3://openneuro.org"]
 async fn s3_methods_walk_and_read() -> anyhow::Result<()> {
-    let client = S3Client::new(BUCKET, "ds000001", s3::SigningMode::Anonymous).await?;
+    let (_db, fs) = open(BUCKET, "ds000001").await?;
 
-    let files = client.walk(&[], true).await?;
+    let files = fs.walk(&[], true).await?;
     assert!(
         files
             .iter()
@@ -84,11 +85,60 @@ async fn s3_methods_walk_and_read() -> anyhow::Result<()> {
         "walk keys must be dataset-relative"
     );
 
-    let desc = client
+    // Every listed object has its size and mtime from the listing itself.
+    let stats = fs.stat_many(&files).await?;
+    assert!(
+        stats.iter().all(|s| s.is_some_and(|s| s.mtime_ns > 0)),
+        "every listed key must carry the listing's size and mtime"
+    );
+
+    let desc = fs
         .read_to_string(Path::new("dataset_description.json"))
         .await?;
     let json: serde_json::Value = serde_json::from_str(&desc)?;
     assert!(json.get("Name").is_some(), "dataset_description has a Name");
+    Ok(())
+}
+
+/// `read_head` returns exactly the leading bytes a ranged GET did, and the whole object
+/// when it is shorter than the limit.
+#[tokio::test]
+#[ignore = "network: hits s3://openneuro.org"]
+async fn read_head_is_the_leading_bytes() -> anyhow::Result<()> {
+    let (_db, fs) = open(BUCKET, "ds000001").await?;
+    fs.walk(&[], true).await?;
+    let path = Path::new("participants.tsv");
+    let whole = fs.read_to_string(path).await?;
+    assert_eq!(fs.read_head(path, 10).await?, whole[..10]);
+    assert_eq!(fs.read_head(path, 64 * 1024).await?, whole);
+    Ok(())
+}
+
+/// A key is read as the object it names, never as a glob pattern. ds000001's root holds
+/// two `.json` files, which `*.json` would match if it were expanded.
+#[tokio::test]
+#[ignore = "network: hits s3://openneuro.org"]
+async fn keys_are_read_literally() -> anyhow::Result<()> {
+    let (_db, fs) = open(BUCKET, "ds000001").await?;
+    fs.walk(&[], true).await?;
+    for pattern in ["*.json", "[dt]*.json"] {
+        assert!(
+            fs.read_to_string(Path::new(pattern)).await.is_err(),
+            "{pattern} must be read as a key, and no object has that key"
+        );
+    }
+    Ok(())
+}
+
+/// The region is the bucket's own, whatever the environment guessed: one probe finds
+/// DANDI's us-east-2 and OpenNeuro's us-east-1.
+#[tokio::test]
+#[ignore = "network: hits s3://dandiarchive and s3://openneuro.org"]
+async fn region_is_the_buckets_own() -> anyhow::Result<()> {
+    let (_db, dandi) = open("dandiarchive", "dandisets").await?;
+    assert_eq!(dandi.region(), "us-east-2");
+    let (_db, openneuro) = open(BUCKET, "ds000001").await?;
+    assert_eq!(openneuro.region(), "us-east-1");
     Ok(())
 }
 
@@ -120,7 +170,7 @@ async fn s3_full_ingest_ds000001() -> anyhow::Result<()> {
     assert_eq!(skipped, 0, "no tabular file should be skipped over S3");
 
     // No rows dropped: compare a sample events file's DB count to its raw S3 lines.
-    let client = S3Client::new(BUCKET, "ds000001", s3::SigningMode::Anonymous).await?;
+    let (_raw_db, fs) = open(BUCKET, "ds000001").await?;
     // The per-row tables key on `file_id`; the path lives once, on the registry.
     let sample: String = db.conn.query_row(
         "SELECT any_value(f.file_path) FROM events e JOIN all_files f USING (file_id) \
@@ -128,7 +178,7 @@ async fn s3_full_ingest_ds000001() -> anyhow::Result<()> {
         [],
         |r| r.get(0),
     )?;
-    let raw = client.read_to_string(Path::new(&sample)).await?;
+    let raw = fs.read_to_string(&PathBuf::from(&sample)).await?;
     let raw_rows = raw.lines().filter(|l| !l.is_empty()).count() as i64 - 1; // minus header
     let db_rows: i64 = db.conn.query_row(
         "SELECT count(*) FROM events JOIN all_files USING (file_id) WHERE file_path = ?",

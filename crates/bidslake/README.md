@@ -32,20 +32,6 @@ If you cloned without `--recurse-submodules`, fetch the test corpus with:
 git submodule update --init
 ```
 
-### Building with S3
-
-Reading datasets from `s3://` is the `s3` feature, off by default: the AWS SDK behind
-it is most of the dependency tree, and none of it runs on the local path. Opt in to
-index straight from S3:
-
-```bash
-cargo build --release --features s3
-```
-
-DuckDB's httpfs extension, which is what actually reads `s3://` tabular files, is part
-of the bundled engine either way. Without the feature, an `s3://` input is refused with
-an explanation rather than mistaken for a directory name.
-
 ## Quickstart
 
 Index a dataset into a DuckDB file:
@@ -56,7 +42,7 @@ cargo run --release -- index \
     --output dataset.duckdb
 ```
 
-With the `s3` feature (see above), the input may also be an S3 URI (`s3://bucket/prefix`); pass `--no-sign-request` for anonymous access to public buckets like OpenNeuro. S3 ingest is full-fidelity: object listing and JSON metadata go through the AWS SDK, and `.tsv` contents stream straight into DuckDB via its `httpfs` extension — so working with a dataset on S3 is the same as one on local disk. (The first S3 ingest runs `INSTALL httpfs`, which needs network; the region comes from `AWS_REGION`, default `us-east-1`.)
+The input may also be an S3 URI (`s3://bucket/prefix`). Pass `--no-sign-request` for anonymous access to public buckets like OpenNeuro; otherwise requests are signed with credentials from the standard AWS chain (environment, `~/.aws` profiles, SSO, instance role). S3 ingest is full-fidelity, so working with a dataset on S3 is the same as one on local disk. All of it goes through DuckDB's `httpfs` extension: one flat listing for the keys, sizes and modification times, then one GET per file bidslake reads (a `.tsv`'s `read_csv` is served from the copy its header read already fetched). The first S3 ingest installs `httpfs`, plus `aws` for signed access, which needs network. The region is the bucket's own, asked of S3 up front; `AWS_REGION` is only the first guess.
 
 Then open it and query:
 
