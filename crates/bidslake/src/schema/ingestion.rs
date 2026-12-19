@@ -329,14 +329,15 @@ impl Ingestion {
     }
 
     /// Whether a table's source row order is load-bearing (default `true` — order matters and
-    /// rows are read sequentially). `events` is the one BIDS table declared order-insensitive
-    /// (rows carry `onset`); see bids-standard/bids-2-devel#98.
+    /// each file's rows are numbered in line order). `events` is the one BIDS table declared
+    /// order-insensitive (rows carry `onset`); see bids-standard/bids-2-devel#98.
     ///
     /// This is what decides whether the table **has** a `row_idx` column at all
-    /// (`schema::dynamic`'s `PerRow` arm). Declaring a table unordered buys a concurrent read
-    /// of its files, which fixes no row order — so there is nothing to record, and recording an
-    /// arbitrary label anyway would only invite `ORDER BY row_idx`. Only declare a table
-    /// unordered when its rows are addressed by their own content rather than by position.
+    /// (`schema::dynamic`'s `PerRow` arm). Declaring a table unordered buys a read that streams
+    /// straight into the table with nothing held back to number, which fixes no row order — so
+    /// there is nothing to record, and recording an arbitrary label anyway would only invite
+    /// `ORDER BY row_idx`. Only declare a table unordered when its rows are addressed by their
+    /// own content rather than by position.
     pub fn ordered(&self, table: &str) -> bool {
         self.tables
             .get(table)

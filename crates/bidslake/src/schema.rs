@@ -119,7 +119,8 @@
 //!   else: a `*_channels.tsv`'s order maps onto the columns of the binary recording
 //!   beside it, a recording's rows *are* its time axis, a derivative `*timeseries.tsv`
 //!   aligns row N with volume N of its 4D image. A table declared *un*ordered has **no
-//!   `row_idx` column at all**, its files being read concurrently.
+//!   `row_idx` column at all**: its rows are not numbered as they are read, so there is no
+//!   order to record.
 //!
 //!   What that order *means* is the `describes.axis` a table may declare, and the
 //!   generated view then exposes the same column as `<axis>_idx` — `volume_idx` on

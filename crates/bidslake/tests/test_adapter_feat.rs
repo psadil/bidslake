@@ -470,6 +470,46 @@ async fn reindexing_does_not_duplicate_motion_rows() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One unreadable motion file must cost only its own rows, not the ingest. A window of `.par`
+/// files is checked as one read before its batched insert, and a window whose read will not open
+/// falls back to the per-file path — because the batched insert, failing on a file DuckDB cannot
+/// open, would abort the whole ingest transaction. So the check has to reach every file, and a
+/// check that stopped after the first rows let an unreadable file further down through. Here it
+/// sits 50th of 60. Unix-only: the file is made unreadable through its permissions.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_par_costs_only_its_own_rows() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let units: Vec<String> = (1..=60)
+        .map(|i| format!("sub-{i:02}_task-rest_desc-preproc_bold"))
+        .collect();
+    for unit in &units {
+        write(dir.path(), &format!("{unit}/{MCF_PAR_PATH}"), MCF_PAR);
+    }
+    let unreadable = dir.path().join(&units[49]).join(MCF_PAR_PATH);
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000))?;
+    if std::fs::File::open(&unreadable).is_ok() {
+        // Permissions do not bind this user (root), so the file is not unreadable after all.
+        return Ok(());
+    }
+
+    let db = ingest_with_adapters(dir.path(), &["feat"]).await?;
+
+    let (rows, files): (i64, i64) = db.conn.query_row(
+        "SELECT COUNT(*), COUNT(DISTINCT file_id) FROM feat_motion",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(
+        (rows, files),
+        (59 * 3, 59),
+        "every readable .par keeps its rows"
+    );
+    Ok(())
+}
+
 /// The per-component variance table is a table too: `melodic_ICstats` is read by the same
 /// `matrix` engine as the motion parameters, one row per component.
 #[tokio::test]
