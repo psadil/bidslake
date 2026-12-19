@@ -1074,6 +1074,9 @@ async fn open_backend(
         println!("Using local filesystem backend");
         return Ok((Box::new(LocalFileSystem::new(PathBuf::from(input))), None));
     }
+    if spike_duckdb_s3() {
+        return open_duckdb_s3_backend(input, no_sign_request, db);
+    }
 
     // Parse bucket and prefix from s3://bucket/prefix
     let parts: Vec<&str> = input.trim_start_matches("s3://").splitn(2, '/').collect();
@@ -1104,11 +1107,43 @@ async fn open_backend(
 #[cfg(not(feature = "s3"))]
 async fn open_backend(
     input: &str,
-    _no_sign_request: bool,
-    _db: &BidsDb,
+    no_sign_request: bool,
+    db: &BidsDb,
 ) -> Result<(Box<dyn BidsFileSystem>, Option<bids::S3Httpfs>)> {
+    if input.starts_with("s3://") && spike_duckdb_s3() {
+        return open_duckdb_s3_backend(input, no_sign_request, db);
+    }
     println!("Using local filesystem backend");
     Ok((Box::new(LocalFileSystem::new(PathBuf::from(input))), None))
+}
+
+/// SPIKE (#39), not for merge: `BIDSLAKE_S3_BACKEND=duckdb` selects the S3 backend that
+/// does its listing and reads through DuckDB's httpfs and needs no AWS SDK.
+fn spike_duckdb_s3() -> bool {
+    std::env::var("BIDSLAKE_S3_BACKEND").is_ok_and(|v| v == "duckdb")
+}
+
+/// SPIKE (#39): open `bidslake::s3_duckdb::S3DuckDb` for an `s3://` input.
+fn open_duckdb_s3_backend(
+    input: &str,
+    no_sign_request: bool,
+    db: &BidsDb,
+) -> Result<(Box<dyn BidsFileSystem>, Option<bids::S3Httpfs>)> {
+    let parts: Vec<&str> = input.trim_start_matches("s3://").splitn(2, '/').collect();
+    let bucket = parts[0];
+    let prefix = if parts.len() > 1 { parts[1] } else { "" };
+    let region = bidslake::s3_duckdb::region_from_env();
+    println!("Using DuckDB S3 backend (spike): bucket={bucket}, prefix={prefix}, region={region}");
+    bidslake::s3_duckdb::configure_httpfs(&db.conn, "bidslake_s3", None, &region, no_sign_request)?;
+    let fs =
+        bidslake::s3_duckdb::S3DuckDb::new(&db.conn, bucket, prefix, &region, no_sign_request)?;
+    Ok((
+        Box::new(fs),
+        Some(bids::S3Httpfs {
+            region,
+            anonymous: no_sign_request,
+        }),
+    ))
 }
 
 /// Every input location is openable when the `s3` feature is on.
@@ -1125,7 +1160,7 @@ fn check_input_supported(_input: &str) -> Result<()> {
 /// missing path — hiding the real answer, that this binary cannot talk to S3 at all.
 #[cfg(not(feature = "s3"))]
 fn check_input_supported(input: &str) -> Result<()> {
-    if input.starts_with("s3://") {
+    if input.starts_with("s3://") && !spike_duckdb_s3() {
         anyhow::bail!(
             "cannot index {input}: this bidslake was built without the `s3` feature. \
              Rebuild with `--features s3`, or pass a local directory."

@@ -175,6 +175,8 @@ pub mod readers;
 /// which is what carries the AWS SDK.
 #[cfg(feature = "s3")]
 pub mod s3;
+/// SPIKE (#39), not for merge: an S3 backend built on DuckDB's httpfs alone.
+pub mod s3_duckdb;
 pub mod schema;
 pub mod timing;
 pub mod verify;

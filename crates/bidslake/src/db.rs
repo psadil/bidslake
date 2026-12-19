@@ -57,6 +57,40 @@ pub(crate) fn duck(e: duckdb::Error) -> anyhow::Error {
 /// did, which is why each `read_csv` is pre-flighted on a separate connection.
 const TRANSACTION_INVALIDATION_POLICY: &str = "SYNTACTIC_ERRORS_DO_NOT_INVALIDATE";
 
+/// SPIKE (#39), not for merge: SQL from `BIDSLAKE_SPIKE_INIT_SQL`, run on each DuckDB instance
+/// right after it opens, for settings DuckDB refuses at creation time (its logger, for one:
+/// `CALL enable_logging('HTTP', storage = 'stdout')`).
+pub fn spike_init_sql(conn: &Connection) -> Result<()> {
+    if let Ok(sql) = std::env::var("BIDSLAKE_SPIKE_INIT_SQL") {
+        conn.execute_batch(&sql)
+            .map_err(duck)
+            .context("BIDSLAKE_SPIKE_INIT_SQL")?;
+    }
+    Ok(())
+}
+
+/// SPIKE (#39), not for merge: DuckDB settings from `BIDSLAKE_DUCKDB_SETTINGS`, a
+/// comma-separated `name=value` list (`read_ahead_depth=0,async_threads=16`), applied when
+/// an instance is created so global settings such as `threads` and `async_threads` take
+/// effect before any pool exists. Used by both instances an ingest opens: the catalog
+/// ([`BidsDb::open_with_temp_dir`]) and the parser's read-preflight connection.
+pub fn spike_duckdb_config() -> Result<duckdb::Config> {
+    let mut config = duckdb::Config::default();
+    let Ok(spec) = std::env::var("BIDSLAKE_DUCKDB_SETTINGS") else {
+        return Ok(config);
+    };
+    for pair in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, value) = pair
+            .split_once('=')
+            .with_context(|| format!("BIDSLAKE_DUCKDB_SETTINGS: `{pair}` is not name=value"))?;
+        config = config
+            .with(name.trim(), value.trim())
+            .map_err(duck)
+            .with_context(|| format!("BIDSLAKE_DUCKDB_SETTINGS: setting `{pair}`"))?;
+    }
+    Ok(config)
+}
+
 /// Lowercase-hex SHA-256 of `bytes` (overlay provenance digests in `stamp_schema`).
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -198,7 +232,7 @@ impl BidsDb {
     /// It also restores DuckDB 1.5's rule for which errors abort a transaction, which the
     /// single-transaction ingest depends on — see `TRANSACTION_INVALIDATION_POLICY`.
     pub fn open_with_temp_dir(path: &str, temp_dir: Option<&std::path::Path>) -> Result<Self> {
-        let conn = Connection::open(path)?;
+        let conn = Connection::open_with_flags(path, spike_duckdb_config()?)?;
         let temp_dir = temp_dir
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(std::env::temp_dir);
@@ -215,6 +249,7 @@ impl BidsDb {
             ),
             [],
         )?;
+        spike_init_sql(&conn)?;
         Ok(Self { conn })
     }
 

@@ -648,7 +648,14 @@ impl BidsParser {
             matrix_specs: HashMap::new(),
             pending_participants: Vec::new(),
             pending_sessions: Vec::new(),
-            validator: Connection::open_in_memory().expect("open in-memory validator connection"),
+            validator: {
+                let v = Connection::open_in_memory_with_flags(
+                    crate::db::spike_duckdb_config().expect("BIDSLAKE_DUCKDB_SETTINGS"),
+                )
+                .expect("open in-memory validator connection");
+                crate::db::spike_init_sql(&v).expect("BIDSLAKE_SPIKE_INIT_SQL");
+                v
+            },
             seen_participants: HashSet::new(),
             seen_sessions: HashSet::new(),
             content_cache: HashMap::new(),
@@ -693,7 +700,17 @@ impl BidsParser {
     #[cfg(feature = "s3")]
     fn configure_s3_httpfs(&self) -> Result<()> {
         if let Some(cfg) = &self.s3_httpfs {
-            crate::s3::configure_httpfs(&self.validator, &cfg.region, cfg.anonymous)?;
+            if spike_duckdb_s3() {
+                crate::s3_duckdb::configure_httpfs(
+                    &self.validator,
+                    "bidslake_s3",
+                    None,
+                    &cfg.region,
+                    cfg.anonymous,
+                )?;
+            } else {
+                crate::s3::configure_httpfs(&self.validator, &cfg.region, cfg.anonymous)?;
+            }
         }
         Ok(())
     }
@@ -706,6 +723,17 @@ impl BidsParser {
     /// `read_csv` failure on the first `s3://` tabular file.
     #[cfg(not(feature = "s3"))]
     fn configure_s3_httpfs(&self) -> Result<()> {
+        if let Some(cfg) = &self.s3_httpfs
+            && spike_duckdb_s3()
+        {
+            return crate::s3_duckdb::configure_httpfs(
+                &self.validator,
+                "bidslake_s3",
+                None,
+                &cfg.region,
+                cfg.anonymous,
+            );
+        }
         if self.s3_httpfs.is_some() {
             anyhow::bail!(
                 "an S3 configuration was supplied, but this bidslake was built without \
@@ -2669,6 +2697,7 @@ impl BidsParser {
                     _ => "INSERT OR REPLACE",
                 };
                 let sql = format!("{verb} INTO {} BY NAME {select}", spec.table);
+                spike_trace_sql(&spec.table, &select);
                 // A batch-INSERT execution failure (e.g. an IO/read error) drops this
                 // group's rows for the run — record its members as `failed` so the
                 // registry can distinguish that from an empty-but-successful ingest,
@@ -2769,6 +2798,7 @@ impl BidsParser {
                 db.clear_file_rows_many(table, &ids)?;
 
                 let sql = matrix_batch_sql(spec, &members, concepts, preserve_order, &read_from);
+                spike_trace_sql(table, &sql);
                 if let Err(e) = db.conn.execute(&sql, []) {
                     eprintln!(
                         "Warning: batched matrix insert into {table} failed ({} files): {e}",
@@ -3396,6 +3426,41 @@ impl BidsParser {
     }
 }
 
+/// SPIKE (#39), not for merge: `BIDSLAKE_SPIKE_ORDERED_READ=materialize` reads an ordered
+/// batch with the parallel multi-file scan into a materialized CTE and numbers each file's
+/// rows from that CTE's order, instead of reading with `parallel=false` under a global
+/// `row_number()`. The shipped shape reads strictly one file at a time, because the streaming
+/// window serializes the scan beneath it, so per-file open latency is paid in full. Measured
+/// in `tools/spike-async-io/`.
+fn spike_materialize_ordered() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("BIDSLAKE_SPIKE_ORDERED_READ").as_deref() == Ok("materialize"))
+}
+
+/// The per-file `row_idx` for an ordered batch. Shipped: the global `__grn` rebased to each
+/// file's first, which needs every file's rows contiguous. Under the spike's materialized read
+/// it numbers within each file by `__grn` instead, which holds even if files interleave.
+fn spike_row_idx_expr() -> &'static str {
+    if spike_materialize_ordered() {
+        "(row_number() OVER (PARTITION BY raw.__src ORDER BY raw.__grn) - 1)::BIGINT AS row_idx"
+    } else {
+        "(raw.__grn - MIN(raw.__grn) OVER (PARTITION BY raw.__src))::BIGINT AS row_idx"
+    }
+}
+
+/// SPIKE (#39): whether `BIDSLAKE_S3_BACKEND=duckdb` selected the DuckDB-only S3 backend.
+fn spike_duckdb_s3() -> bool {
+    std::env::var("BIDSLAKE_S3_BACKEND").is_ok_and(|v| v == "duckdb")
+}
+
+/// SPIKE (#39), not for merge: with `BIDSLAKE_TRACE_SQL` set, print each batched statement to
+/// stderr on one line, so the experiments can replay exactly what an ingest sends.
+fn spike_trace_sql(table: &str, sql: &str) {
+    if std::env::var_os("BIDSLAKE_TRACE_SQL").is_some() {
+        eprintln!("BIDSLAKE_TRACE_SQL\t{table}\t{sql}");
+    }
+}
+
 /// Files per batched-tabular window (see the loop in [`BidsParser::flush_tabular`]).
 ///
 /// Not calibrated: the window exists to bound the length of the generated SQL, and any value
@@ -3649,10 +3714,7 @@ fn build_tabular_batch_select(
             // `__grn` minus each file's first gives the per-file line index; the sequential
             // read below is what makes it line order rather than arrival order.
             if preserve_order {
-                selects.push(
-                    "(raw.__grn - MIN(raw.__grn) OVER (PARTITION BY raw.__src))::BIGINT AS row_idx"
-                        .to_string(),
-                );
+                selects.push(spike_row_idx_expr().to_string());
             }
         }
     }
@@ -3762,10 +3824,18 @@ fn build_tabular_batch_select(
         projected.extend(referenced.iter().map(|c| quote_ident(c)));
         projected.dedup();
         let projected = projected.join(", ");
-        format!(
-            "(SELECT {projected}, row_number() OVER () AS __grn \
-             FROM read_csv([{locals}], {read_opts}, filename='__src', parallel=false)) AS raw"
-        )
+        if spike_materialize_ordered() {
+            format!(
+                "(WITH __read AS MATERIALIZED \
+                 (SELECT {projected} FROM read_csv([{locals}], {read_opts}, filename='__src')) \
+                 SELECT {projected}, row_number() OVER () AS __grn FROM __read) AS raw"
+            )
+        } else {
+            format!(
+                "(SELECT {projected}, row_number() OVER () AS __grn \
+                 FROM read_csv([{locals}], {read_opts}, filename='__src', parallel=false)) AS raw"
+            )
+        }
     } else {
         format!("read_csv([{locals}], {read_opts}, filename='__src') AS raw")
     };
@@ -3807,7 +3877,7 @@ fn matrix_read_from(members: &[&PendingMatrix], preserve_order: bool) -> String 
     let read_opts = format!(
         "header=false, auto_detect=false, columns={{'line': 'VARCHAR'}}, {}{}",
         non_poisoning_read_flags_lines!(),
-        if preserve_order {
+        if preserve_order && !spike_materialize_ordered() {
             ", parallel=false"
         } else {
             ""
@@ -3822,6 +3892,14 @@ fn matrix_read_from(members: &[&PendingMatrix], preserve_order: bool) -> String 
     } else {
         ""
     };
+    if preserve_order && spike_materialize_ordered() {
+        return format!(
+            "(WITH __read AS MATERIALIZED \
+              (SELECT line, __src FROM read_csv([{locals}], {read_opts}, filename='__src')) \
+              SELECT str_split_regex(trim(line), '\\s+') AS f, __src{grn} \
+              FROM __read WHERE trim(line) <> '') AS raw"
+        );
+    }
     format!(
         "(SELECT str_split_regex(trim(line), '\\s+') AS f, __src{grn} \
           FROM read_csv([{locals}], {read_opts}, filename='__src') \
@@ -3844,10 +3922,7 @@ fn matrix_batch_sql(
     let mut selects: Vec<String> = vec!["m.fid AS file_id".to_string()];
     if preserve_order {
         // Each file's first row becomes index 0.
-        selects.push(
-            "(raw.__grn - MIN(raw.__grn) OVER (PARTITION BY raw.__src))::BIGINT AS row_idx"
-                .to_string(),
-        );
+        selects.push(spike_row_idx_expr().to_string());
     }
     // Field *i* is column *i*; DuckDB lists are 1-based.
     for (i, c) in spec.columns.iter().enumerate() {
