@@ -57,9 +57,10 @@ The spike did find where the latency goes, and two changes that remove it:
 - **The AWS SDK can go.** The DuckDB backend works in the default build and is faster.
   Removing `aws-sdk-s3` and `aws-config` (done in #43) drops:
   - the 23 SDK crates and 55 more that only they used: `Cargo.lock` goes from 504 to 426
-    packages. `aws-lc-rs` and its cmake-built `aws-lc-sys` stay in the workspace, because
-    `bids-validator-rs` and `hed-validator-rs` reach them through `rustls`; an S3-capable
-    `bidslake` build no longer compiles them;
+    packages. `aws-lc-rs` and its cmake-built `aws-lc-sys` stayed, because
+    `bids-validator-rs` and `hed-validator-rs` reached them through `rustls`, until #46 moved
+    the validators onto rustls's `ring` provider. `main` now has no `aws-*` crate (409
+    packages);
   - 21.5 MB of binary;
   - the `s3` feature itself.
 
