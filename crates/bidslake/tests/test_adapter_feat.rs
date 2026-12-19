@@ -12,7 +12,9 @@
 mod common;
 
 use bidslake::db::BidsDb;
-use common::{ingest_with_adapters, ingest_with_adapters_into, write};
+use common::{
+    ingest_with_adapters, ingest_with_adapters_and_ingestion_into, ingest_with_adapters_into, write,
+};
 use rstest::rstest;
 use std::path::Path;
 
@@ -25,6 +27,14 @@ const MCF_PAR_PATH: &str = "mc/prefiltered_func_data_mcf.par";
 
 /// Where the per-component variance table sits inside a unit.
 const ICSTATS_PATH: &str = "filtered_func_data.ica/melodic_ICstats";
+
+/// An ingestion fragment that makes `feat_motion` unordered, which no bundled matrix table is.
+/// Merged after the adapter's own, it overrides that one field.
+const UNORDERED_MOTION: &str = r#"{
+  "IngestionSchemaVersion": "0.1.0",
+  "rules": [],
+  "tables": { "feat_motion": { "ordered": false } }
+}"#;
 
 /// Two components of ICstats in `melodic`'s own output format (double-space separated,
 /// trailing pair before the newline), columns in the order its report prints them:
@@ -475,10 +485,24 @@ async fn reindexing_does_not_duplicate_motion_rows() -> anyhow::Result<()> {
 /// falls back to the per-file path — because the batched insert, failing on a file DuckDB cannot
 /// open, would abort the whole ingest transaction. So the check has to reach every file, and a
 /// check that stopped after the first rows let an unreadable file further down through. Here it
-/// sits 50th of 60. Unix-only: the file is made unreadable through its permissions.
+/// sits 50th of 60, for both read shapes. A check that stopped early missed it in the unordered
+/// read on every run with DuckDB on 18 threads, and in the ordered read on every run on 2 or 4.
+/// No bundled matrix table is unordered, so a fragment makes `feat_motion` one. A full window,
+/// where an early stop missed the last file at every thread count tried up to 64, is too slow to
+/// ingest here; the check's reach across one is pinned in
+/// `the_matrix_preflight_reaches_the_last_file_of_a_window`.
+///
+/// The registry has to name the file that lost its rows: it used to stay `ingested`, with nothing
+/// on stderr, so the loss looked like an empty file that was read. Unix-only: the file is made
+/// unreadable through its permissions.
 #[cfg(unix)]
+#[rstest]
+#[case::ordered(&[])]
+#[case::unordered(&[UNORDERED_MOTION])]
 #[tokio::test]
-async fn an_unreadable_par_costs_only_its_own_rows() -> anyhow::Result<()> {
+async fn an_unreadable_par_costs_only_its_own_rows(
+    #[case] ingestion: &[&str],
+) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir()?;
@@ -495,7 +519,8 @@ async fn an_unreadable_par_costs_only_its_own_rows() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let db = ingest_with_adapters(dir.path(), &["feat"]).await?;
+    let db = BidsDb::new(":memory:")?;
+    ingest_with_adapters_and_ingestion_into(&db, dir.path(), &["feat"], None, ingestion).await?;
 
     let (rows, files): (i64, i64) = db.conn.query_row(
         "SELECT COUNT(*), COUNT(DISTINCT file_id) FROM feat_motion",
@@ -506,6 +531,87 @@ async fn an_unreadable_par_costs_only_its_own_rows() -> anyhow::Result<()> {
         (rows, files),
         (59 * 3, 59),
         "every readable .par keeps its rows"
+    );
+
+    let failed: Vec<String> = db
+        .conn
+        .prepare("SELECT file_path FROM file_registry WHERE status = 'failed'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        failed,
+        [format!("{}/{MCF_PAR_PATH}", units[49])],
+        "the unreadable .par is recorded failed, and nothing else is"
+    );
+    let ingested: i64 = db.conn.query_row(
+        "SELECT COUNT(*) FROM file_registry WHERE status = 'ingested' AND file_path LIKE ?",
+        duckdb::params![format!("%/{MCF_PAR_PATH}")],
+        |r| r.get(0),
+    )?;
+    assert_eq!(ingested, 59, "every readable .par is recorded ingested");
+    Ok(())
+}
+
+/// A `.par` that turns unreadable before a re-index keeps none of the rows the earlier index read
+/// from it. Its status now says `failed`, and old rows under that status would pass for what
+/// this run read. Unix-only, as above.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_par_unreadable_on_reindex_keeps_no_stale_rows() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    write_feat_tree(dir.path());
+    let db = BidsDb::new(":memory:")?;
+    ingest_with_adapters_into(&db, dir.path(), &["feat"], None).await?;
+    let par = dir.path().join(UNIT).join(MCF_PAR_PATH);
+    std::fs::set_permissions(&par, std::fs::Permissions::from_mode(0o000))?;
+    if std::fs::File::open(&par).is_ok() {
+        // Permissions do not bind this user (root), so the file is not unreadable after all.
+        return Ok(());
+    }
+
+    ingest_with_adapters_into(&db, dir.path(), &["feat"], None).await?;
+
+    let (status, rows): (String, i64) = db.conn.query_row(
+        "SELECT r.status, COUNT(m.file_id) FROM file_registry r \
+         LEFT JOIN feat_motion m USING (file_id) WHERE r.file_path = ? GROUP BY r.status",
+        duckdb::params![format!("{UNIT}/{MCF_PAR_PATH}")],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!((status.as_str(), rows), ("failed", 0));
+    Ok(())
+}
+
+/// A window whose batched insert fails records all of its files `failed`, as a failed tabular
+/// batch does. Here the catalog has lost a column of `feat_motion` since its first index, as one
+/// built under an older schema could lack it. Both files read fine, so the window's preflight
+/// passes, and DuckDB then refuses the insert at bind time. A binder error leaves the ingest
+/// transaction usable, so the run can still record the loss.
+#[tokio::test]
+async fn a_failed_batched_insert_records_its_window_failed() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_feat_tree(dir.path());
+    write(dir.path(), &format!("{BARE}/{MCF_PAR_PATH}"), MCF_PAR);
+    let db = BidsDb::new(":memory:")?;
+    ingest_with_adapters_into(&db, dir.path(), &["feat"], None).await?;
+    db.conn
+        .execute_batch("ALTER TABLE feat_motion DROP COLUMN trans_x")?;
+
+    ingest_with_adapters_into(&db, dir.path(), &["feat"], None).await?;
+
+    let statuses: Vec<String> = db
+        .conn
+        .prepare("SELECT status FROM file_registry WHERE file_path LIKE ? ORDER BY file_path")?
+        .query_map(duckdb::params![format!("%/{MCF_PAR_PATH}")], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(statuses, ["failed", "failed"]);
+    let rows: i64 = db
+        .conn
+        .query_row("SELECT COUNT(*) FROM feat_motion", [], |r| r.get(0))?;
+    assert_eq!(
+        rows, 0,
+        "the window's earlier rows are cleared, and no new ones land"
     );
     Ok(())
 }

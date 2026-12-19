@@ -75,7 +75,9 @@ pub enum TabularStatus {
     OnDisk,
     /// A tabular file the BIDS schema does not describe, so nothing routed it.
     Skipped,
-    /// A batch `INSERT` execution failure dropped this file's rows for the run.
+    /// A failure dropped this file's rows for the run: its batch `INSERT` failed, or — for a
+    /// `matrix` file, which is read on a separate connection before it is written — DuckDB
+    /// could not read it.
     Failed,
 }
 

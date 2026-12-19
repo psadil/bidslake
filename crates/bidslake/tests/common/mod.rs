@@ -119,6 +119,19 @@ pub async fn ingest_with_adapters_into(
     adapter_names: &[&str],
     dataset_id: Option<&str>,
 ) -> Result<()> {
+    ingest_with_adapters_and_ingestion_into(db, dataset_path, adapter_names, dataset_id, &[]).await
+}
+
+/// [`ingest_with_adapters_into`] with extra ingestion fragments merged after the adapters' own,
+/// as `--ingestion` merges them — for a policy no bundled adapter sets, such as an unordered
+/// `matrix` table.
+pub async fn ingest_with_adapters_and_ingestion_into(
+    db: &BidsDb,
+    dataset_path: impl AsRef<Path>,
+    adapter_names: &[&str],
+    dataset_id: Option<&str>,
+    extra_ingestion: &[&str],
+) -> Result<()> {
     let mut overlays: Vec<AppliedOverlay> = Vec::new();
     let mut term_maps: Vec<TermMap> = Vec::new();
     let mut ingestion_sources: Vec<String> = vec![
@@ -149,6 +162,7 @@ pub async fn ingest_with_adapters_into(
             ingestion_prov.push((name.to_string(), serde_json::from_str(ing).unwrap()));
         }
     }
+    ingestion_sources.extend(extra_ingestion.iter().map(|s| s.to_string()));
     let ingestion = Ingestion::from_sources(
         &ingestion_sources
             .iter()
