@@ -300,13 +300,14 @@ fn merge_at(base: &mut Value, overlay: &Value, path: &mut Vec<String>) -> Result
 /// Check that merging the overlay did not make the schema violate the BIDS
 /// metaschema.
 ///
-/// The vendored base schema itself carries a small, known set of metaschema
-/// deviations — the bundled metaschema lags the schema version slightly (e.g. it
-/// predates `rules.dataset_metadata`). Validating the merged schema outright would
-/// therefore reject even a no-op overlay. So this checks the **delta**: it reports
-/// only violations the overlay *introduces* — error signatures present when
-/// validating `effective` but absent when validating `pre_overlay`. Pre-existing base
-/// deviations are tolerated; anything new the overlay causes is an error.
+/// The metaschema is [`METASCHEMA_JSON`], the bundled schema's own release's, which the
+/// bundled schema satisfies outright. A caller's base need not: bidslake applies overlays
+/// onto a `--schema` of any BIDS release, and a 2.x render, for one, lacks the
+/// `rules.dataset_metadata` that 1.11.1's metaschema requires. Validating the merged schema
+/// outright would then reject even a no-op overlay. So this checks the **delta**: it reports
+/// only violations the overlay *introduces* — error signatures present when validating
+/// `effective` but absent when validating `pre_overlay`. Pre-existing base deviations are
+/// tolerated; anything new the overlay causes is an error.
 pub fn validate_effective(pre_overlay: &Value, effective: &Value) -> Result<(), OverlayError> {
     let metaschema: Value =
         serde_json::from_str(METASCHEMA_JSON).expect("embedded metaschema.json must parse");
@@ -444,8 +445,7 @@ mod tests {
 
     #[test]
     fn no_op_overlay_is_metaschema_valid() {
-        // The base schema has known metaschema deviations; validating base-vs-base
-        // must still pass, because the delta is empty.
+        // Whatever the base already violates, a no-op overlay adds nothing to it.
         let base = base_schema();
         validate_effective(&base, &base).unwrap();
     }

@@ -67,8 +67,9 @@ not BEP-011's — it was merged to `bids-specification` `master` separately, aft
 `third_party/bids-schema` pin at 1.11.1. So the fix is a vendored-schema bump
 (`tools/vendor-schema.sh`), not another overlay entry, and the bump wants doing on its own: it
 moves `schema_version`, regenerates `crates/bidslake-py/python/bidslake/schema/_generated.py` under
-the `codegen-drift` job, and re-runs `overlay::validate_effective`'s base/effective delta against a
-render whose pre-existing metaschema deviations may differ.
+the `codegen-drift` job, and needs the new release's metaschema vendored under
+`third_party/bids-specification/versions/` (the build refuses a bundled release without one), which
+the new render must satisfy outright.
 
 Note the interaction with `crates/bids-schema/data/overlays/bep011.json` when the bump eventually
 crosses BEP-011 itself: the merge is additive, so an upstream render carrying these terms verbatim

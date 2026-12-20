@@ -1,5 +1,6 @@
 use bids_validator_rs::issues::DatasetIssues;
 use bids_validator_rs::schema::BidsSchema;
+use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
@@ -78,10 +79,73 @@ pub fn create_minimal_dataset(root: &Path) {
 }
 
 pub async fn validate_dataset(root: &Path) -> DatasetIssues {
-    let schema = BidsSchema::bundled().unwrap();
-    bids_validator_rs::validator::validate(root, &schema, None)
+    validate_dataset_with(root, &BidsSchema::bundled().unwrap()).await
+}
+
+/// [`validate_dataset`] against a schema of the test's choosing.
+pub async fn validate_dataset_with(root: &Path, schema: &BidsSchema) -> DatasetIssues {
+    bids_validator_rs::validator::validate(root, schema, None)
         .await
         .unwrap()
+}
+
+/// The bundled schema, rearranged into the schema 2.x layout.
+///
+/// The only change schema 2.0.0 made to the layout of the rules this validator reads was
+/// bids-standard/bids-specification#2348. It moved the six `rules.dataset_metadata` rules,
+/// unchanged, into `rules.json.dataset`, `rules.json.genetics` and `rules.json.atlas`. Making the
+/// same move here, rather than vendoring a 2.x schema, needs no network and keeps every rule
+/// identical, so the move is the only difference between the two layouts. The result is stamped
+/// `schema_version` 2.0.0, which is what lets it load: the 2.x metaschema, unlike the 1.x one, does
+/// not require `rules.dataset_metadata`.
+pub fn schema_2_layout() -> BidsSchema {
+    const MOVES: [(&str, &[&str]); 3] = [
+        (
+            "dataset",
+            &[
+                "dataset_description",
+                "dataset_authors",
+                "derivative_description",
+            ],
+        ),
+        (
+            "genetics",
+            &["genetic_info", "dataset_description_with_genetics"],
+        ),
+        ("atlas", &["atlas_description"]),
+    ];
+
+    let mut raw = BidsSchema::bundled().unwrap().raw;
+    let removed = raw["rules"]
+        .as_object_mut()
+        .unwrap()
+        .remove("dataset_metadata");
+    let Some(Value::Object(mut dataset_metadata)) = removed else {
+        panic!(
+            "the bundled schema's rules.dataset_metadata is {removed:?}, so it is no longer the \
+             1.x layout this rearranges"
+        );
+    };
+    for (category, names) in MOVES {
+        let rules = names
+            .iter()
+            .map(|name| {
+                let rule = dataset_metadata
+                    .remove(*name)
+                    .unwrap_or_else(|| panic!("rules.dataset_metadata.{name} is missing"));
+                (name.to_string(), rule)
+            })
+            .collect();
+        raw["rules"]["json"][category] = Value::Object(rules);
+    }
+    assert!(
+        dataset_metadata.is_empty(),
+        "rules.dataset_metadata has rules the 2.0.0 move does not place: {:?}",
+        dataset_metadata.keys().collect::<Vec<_>>()
+    );
+    raw["schema_version"] = "2.0.0".into();
+
+    BidsSchema::from_json_str(&raw.to_string()).unwrap()
 }
 
 pub fn create_nifti1_header(

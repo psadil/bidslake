@@ -6,14 +6,14 @@ use crate::expression::{EvalContext, do_selectors_select};
 use crate::issues::{BidsIssue, DatasetIssues, Severity};
 use crate::schema::BidsSchema;
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Clone)]
 pub struct FilesRules {
     pub common: CommonFileRules,
     pub deriv: HashMap<String, HashMap<String, SuffixRule>>,
     pub raw: HashMap<String, HashMap<String, SuffixRule>>,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Clone)]
 pub struct CommonFileRules {
     pub core: HashMap<String, PathOrStemRule>,
     #[serde(rename = "tables")]
