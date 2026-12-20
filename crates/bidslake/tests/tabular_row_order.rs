@@ -1,10 +1,10 @@
 //! Regression coverage for the batched tabular ingest (Lever 1b).
 //!
-//! Per-row tables are ingested by grouping same-header files into a single
-//! `read_csv([...])`. Three properties that batching could silently break — and
-//! that the per-file path guaranteed for free — are checked here against the raw
-//! TSVs, because [`tabular_coverage`](../tabular_coverage.rs) only checks *that* a
-//! file was ingested, not that its rows are right:
+//! Per-row tables are ingested by grouping files whose headers name the same columns
+//! into a single `read_csv([...])`. Three properties that batching could silently
+//! break — and that the per-file path guaranteed for free — are checked here against
+//! the raw TSVs, because [`tabular_coverage`](../tabular_coverage.rs) only checks
+//! *that* a file was ingested, not that its rows are right:
 //!
 //! 1. **No rows dropped.** Each file's DB row count equals its raw data-line count
 //!    (a `filename`↔path join that failed to match would silently drop rows).
@@ -18,9 +18,10 @@
 //!    exactly each file's non-schema columns — no NULL fillers from siblings.
 //!
 //! Datasets: `ds001` (many same-header events → real batches) and
-//! `xeeg_hed_score`, which mixes CRLF and LF line endings across events files —
-//! the case that broke while a batch was read in the dialect sniffed from its
-//! first file.
+//! `xeeg_hed_score`, whose events files mix CRLF and LF line endings under one
+//! header — the case that broke while a batch was read in the dialect sniffed from
+//! its first file, and that shares a batch now. A generated dataset adds files that
+//! start with a BOM.
 
 mod common;
 
@@ -245,15 +246,56 @@ async fn channels_preserve_line_order() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `xeeg_hed_score` mixes CRLF and LF events files. While a batch was read in the
-/// dialect sniffed from its first file, grouping them together failed the whole
-/// dataset's ingest. Batches still keep them apart, and every file must read right.
+/// `xeeg_hed_score` mixes CRLF and LF events files under one header, in both orders: its
+/// `annotation_type` events list two LF files and then a CRLF one, and its `seizure_info`
+/// events a CRLF file and then three LF ones. While a batch was read in the dialect sniffed
+/// from its first file, grouping them together failed the whole dataset's ingest, so batches
+/// were keyed on the raw header line. They are keyed on the column names now
+/// (psadil/bidslake#56), so each header's files share one declared read, and every file must
+/// still read right.
 #[tokio::test]
 async fn xeeg_mixed_line_endings_batch_correctly() -> anyhow::Result<()> {
     let root = bids_example("xeeg_hed_score");
     let db = ingest(&root).await?;
     let n = check_events(&db, &root)?;
     assert!(n > 0, "expected xeeg_hed_score events files");
+
+    // `check_events` compares `onset`, the first column, but a CRLF file read under an LF
+    // file's line ending would keep its `\r` in the last one. Both headers whose files mix
+    // line endings end in `channel`, a declared text column, so compare that too.
+    let mut checked = 0;
+    for rel in walk_tabular(&root)
+        .into_iter()
+        .filter(|p| p.ends_with("_events.tsv"))
+    {
+        let (header, rows) = read_tsv(&root.join(&rel));
+        if header.last().map(String::as_str) != Some("channel") {
+            continue;
+        }
+        let last = header.len() - 1;
+        let mut raw: Vec<Option<String>> = rows
+            .iter()
+            .map(|r| match r[last].as_str() {
+                "n/a" => None,
+                v => Some(v.to_string()),
+            })
+            .collect();
+        let mut stored: Vec<Option<String>> = db
+            .conn
+            .prepare(
+                "SELECT channel FROM events JOIN all_files USING (file_id) WHERE file_path = ?",
+            )?
+            .query_map([&rel], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        raw.sort();
+        stored.sort();
+        assert_eq!(stored, raw, "channel values must match raw for {rel}");
+        checked += 1;
+    }
+    assert_eq!(
+        checked, 7,
+        "expected the seven events files ending in `channel`, CRLF and LF"
+    );
 
     // sub-ieegModulator's electrodes.tsv has mixed line endings *within* the file
     // (166 CRLF rows + a final bare-LF row) — valid per bids-validator-rs, but
@@ -269,5 +311,108 @@ async fn xeeg_mixed_line_endings_batch_correctly() -> anyhow::Result<()> {
         electrodes, 166,
         "mixed-line-ending electrodes.tsv must ingest under strict_mode=false"
     );
+    Ok(())
+}
+
+/// Files whose headers name the same columns share one batch whatever their line endings, and
+/// whether or not they start with a BOM (psadil/bidslake#56), so one `read_csv` reads CRLF, LF
+/// and BOM-prefixed files together. Each must read as it would alone: every row once, the
+/// header never a row, and no `\r` left in its last column, where a file read under another
+/// file's line ending would keep it.
+///
+/// Two headers, so that one batch opens with a CRLF file and the other with an LF one (files
+/// are listed in path order). One header ends in a declared text column, read back as itself,
+/// and the other in an undeclared one, read back from `other_data`.
+#[tokio::test]
+async fn a_batch_reads_crlf_lf_and_bom_files_alike() -> anyhow::Result<()> {
+    // Line endings for (header, first row, second row).
+    const CRLF: [&str; 3] = ["\r\n"; 3];
+    const LF: [&str; 3] = ["\n"; 3];
+    // CRLF lines and then a bare LF, as in `xeeg_hed_score`'s electrodes file.
+    const MIXED: [&str; 3] = ["\r\n", "\r\n", "\n"];
+    // (task, last column, how to read it back, files in run order as (BOM?, line endings)).
+    let batches = [
+        (
+            "a",
+            "trial_type",
+            "trial_type",
+            [
+                (false, CRLF),
+                (false, LF),
+                (true, CRLF),
+                (true, LF),
+                (false, MIXED),
+            ],
+        ),
+        (
+            "b",
+            "note",
+            "other_data->>'note'",
+            [
+                (false, LF),
+                (false, CRLF),
+                (true, LF),
+                (true, CRLF),
+                (false, MIXED),
+            ],
+        ),
+    ];
+
+    let dir = tempfile::TempDir::new()?;
+    let root = dir.path();
+    std::fs::write(
+        root.join("dataset_description.json"),
+        r#"{"Name": "line endings", "BIDSVersion": "1.8.0"}"#,
+    )?;
+    let func = root.join("sub-01/func");
+    std::fs::create_dir_all(&func)?;
+    for (task, last, _, files) in &batches {
+        for (run, (bom, nl)) in (1..).zip(files) {
+            let stem = format!("sub-01_task-{task}_run-{run}");
+            std::fs::write(func.join(format!("{stem}_bold.nii.gz")), b"fake")?;
+            let bom = if *bom { "\u{feff}" } else { "" };
+            let [header_nl, x_nl, y_nl] = nl;
+            std::fs::write(
+                func.join(format!("{stem}_events.tsv")),
+                format!(
+                    "{bom}onset\tduration\t{last}{header_nl}\
+                     1.0\t0.5\t{task}{run}x{x_nl}\
+                     2.0\t0.5\t{task}{run}y{y_nl}"
+                ),
+            )?;
+        }
+    }
+
+    let db = ingest(root).await?;
+
+    let (n, failed): (i64, i64) = db.conn.query_row(
+        "SELECT count(*), count(*) FILTER (WHERE status = 'failed') FROM file_registry \
+         WHERE file_path LIKE '%_events.tsv'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(n, 10, "every events file must be recorded");
+    assert_eq!(failed, 0, "mixed line endings must not fail the batch");
+    for (task, _, read_back, files) in &batches {
+        for run in 1..=files.len() {
+            let rel = format!("sub-01/func/sub-01_task-{task}_run-{run}_events.tsv");
+            let rows: Vec<(f64, Option<String>)> = db
+                .conn
+                .prepare(&format!(
+                    "SELECT onset, {read_back} FROM events JOIN all_files USING (file_id) \
+                     WHERE file_path = ? ORDER BY onset"
+                ))?
+                .query_map([&rel], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            assert_eq!(
+                rows,
+                [
+                    (1.0, Some(format!("{task}{run}x"))),
+                    (2.0, Some(format!("{task}{run}y")))
+                ],
+                "{rel} must read as it would alone"
+            );
+        }
+    }
     Ok(())
 }
