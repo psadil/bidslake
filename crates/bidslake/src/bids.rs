@@ -260,8 +260,8 @@ pub struct BidsParser {
     /// network filesystem. (TSV bodies are read by DuckDB, not here — only their
     /// headers are prefetched, into `tabular_header`.)
     content_cache: HashMap<String, String>,
-    /// Prefetched TSV headers (rel path → parsed header), same rationale.
-    tabular_header: HashMap<String, Option<(String, Vec<String>)>>,
+    /// Prefetched TSV headers (rel path → the header's column names), same rationale.
+    tabular_header: HashMap<String, Option<Vec<String>>>,
     /// Term maps (FreeSurfer, …) that recognize standardized non-BIDS files. Empty for an
     /// ordinary BIDS ingest, so `process_file` pays only one `is_empty()` check per file.
     term_maps: Vec<TermMap>,
@@ -510,15 +510,6 @@ struct PendingRecording {
     entities: HashMap<String, String>,
 }
 
-/// A header-bearing tabular file deferred so it can be ingested in a **batch** with its
-/// siblings (Lever 1b). Files sharing a table and an identical header signature go into one
-/// `read_csv([f1,…,fN])` INSERT rather than N, which amortizes the fixed per-file `read_csv`
-/// setup — open, plan, state-machine build and teardown — over the whole group.
-///
-/// **Every** routed tabular file is deferred, whatever its [`RowIdentity`]. The keyed tables
-/// (`participants`/`sessions`/`scans`) need a per-file value the batch cannot derive from the
-/// rows themselves, so it travels with the file in [`Self::aux`]; and because batching moves
-/// their reads to after the walk has synthesized its stub rows, they insert with
 /// A matrix-engine file deferred for batched ingestion.
 ///
 /// The per-file path issued three statements each — a preflight, a `DELETE` and an `INSERT` —
@@ -563,6 +554,15 @@ struct PendingReaderRows {
 /// end. Sized so a wide FreeSurfer tree holds tens of MB, not the whole dataset.
 const READER_ROW_WINDOW: usize = 20_000;
 
+/// A header-bearing tabular file deferred so it can be ingested in a **batch** with its
+/// siblings (Lever 1b). Files of one table whose headers name the same columns go into one
+/// `read_csv([f1,…,fN])` INSERT rather than N, which amortizes the fixed per-file `read_csv`
+/// setup — open, plan, state-machine build and teardown — over the whole group.
+///
+/// **Every** routed tabular file is deferred, whatever its [`RowIdentity`]. The keyed tables
+/// (`participants`/`sessions`/`scans`) need a per-file value the batch cannot derive from the
+/// rows themselves, so it travels with the file in [`Self::aux`]; and because batching moves
+/// their reads to after the walk has synthesized its stub rows, they insert with
 /// `INSERT OR REPLACE` so the file's own row wins (see [`BidsParser::flush_tabular`]).
 struct PendingTabular {
     spec: TableSpec,
@@ -573,17 +573,14 @@ struct PendingTabular {
     /// that rather than taking `filename=true`'s default because `scans.tsv` has a literal
     /// `filename` column of its own (see [`build_tabular_batch_select`]).
     source: String,
-    /// Raw header line (see [`read_tsv_header`]). The batch key is
-    /// `(table, group_key)`, so every file in a group has byte-identical header
-    /// bytes — one `read_csv` dialect, and `other_data` stays exact (no
-    /// `union_by_name` NULL fillers).
-    group_key: String,
     /// The per-file value this table's row identity needs, carried into the batch's
     /// path map: the containing directory for a `PerFile` table (whose `file_path` is
     /// built from its `filename` column), or the `sub-…` label for a session table.
     /// Empty when the identity needs neither.
     aux: String,
-    /// Normalized header column names, used to build the batch SQL.
+    /// The file's own column names, in file order (see [`tsv_header_from_line`]). With the
+    /// table they are the batch key, so every file in a group declares the same columns to
+    /// one `read_csv`, and `other_data` stays exact (no `union_by_name` NULL fillers).
     columns: Vec<String>,
 }
 
@@ -2468,10 +2465,10 @@ impl BidsParser {
         let table = self.schema.tabular().route(&ctx).cloned();
         match table {
             Some(spec) => {
-                // Defer every tabular file, whatever its identity, so siblings sharing a
-                // header are ingested in one batched `read_csv`. The header is read here in
-                // Rust purely to group by signature; the batch declares it to `read_csv`
-                // outright, so no file pays for a dialect sniff.
+                // Defer every tabular file, whatever its identity, so siblings whose headers
+                // name the same columns are ingested in one batched `read_csv`. The header is
+                // read here in Rust to group by those names, and the batch declares them to
+                // `read_csv` outright, so no file pays for a dialect sniff.
                 //
                 // Statement-per-file is what this replaces, and the cost it avoided grows
                 // with the width of the target table: a keyed table like `scans` carries a
@@ -2506,7 +2503,7 @@ impl BidsParser {
                         self.walk_status
                             .insert(rel_path.to_string(), TabularStatus::Ingested);
                     }
-                    Some((group_key, columns)) => {
+                    Some(columns) => {
                         // `scans.tsv` builds its `file_path` from its own `filename`
                         // column relative to the directory it sits in; a session table
                         // stamps the subject it belongs to. Both vary per file, so they
@@ -2528,7 +2525,6 @@ impl BidsParser {
                             spec,
                             rel_path: rel_path.to_string(),
                             source,
-                            group_key,
                             columns,
                         });
                     }
@@ -2547,10 +2543,13 @@ impl BidsParser {
     }
 
     /// Ingest every deferred tabular file (Lever 1b), grouped by
-    /// `(table, header signature)` so each group is one `read_csv([f1,…,fN])` INSERT
-    /// instead of N. Grouping by exact header keeps `other_data` precise (no
+    /// `(table, column names)` so each group is one `read_csv([f1,…,fN])` INSERT
+    /// instead of N. Grouping by the exact column list keeps `other_data` precise (no
     /// `union_by_name` NULL fillers); `row_idx` reproduces TSV line order for positional
     /// tables, and order-insensitive ones have none (see [`build_tabular_batch_select`]).
+    ///
+    /// The key is the header's names, not its bytes, so neither a file's line ending nor a
+    /// BOM keeps it out of a group (see [`tsv_header_from_line`]).
     ///
     /// Malformed rows can't poison the ingest transaction: `read_csv` uses the
     /// non-erroring relaxations in `non_poisoning_read_flags!` (`ignore_errors` /
@@ -2572,13 +2571,13 @@ impl BidsParser {
         // Move the pending list out so the group loop can borrow `&self`.
         let pending = std::mem::take(&mut self.pending_tabular);
 
-        // Group by (table, raw header). Files in a group have byte-identical header
-        // bytes, so `read_csv` reads them under one dialect and every column
-        // resolves identically.
-        let mut groups: HashMap<(String, String), Vec<usize>> = HashMap::new();
+        // Group by (table, column names). The batch declares the key's columns to one
+        // `read_csv`, so every column resolves identically in every member. Borrowed from
+        // `pending`, so a wide header is not copied once per file to key it.
+        let mut groups: HashMap<(&str, &[String]), Vec<usize>> = HashMap::new();
         for (i, p) in pending.iter().enumerate() {
             groups
-                .entry((p.spec.table.clone(), p.group_key.clone()))
+                .entry((p.spec.table.as_str(), p.columns.as_slice()))
                 .or_default()
                 .push(i);
         }
@@ -2604,11 +2603,11 @@ impl BidsParser {
         // Safe to split because nothing in the body is group-wide: `row_idx` is partitioned
         // by `__src`, so it is already per file, and the DELETE and the count-back are both
         // scoped to the window's own paths.
-        for idxs in groups.values() {
+        for (&(_, columns), idxs) in &groups {
             // A name the header repeats in exactly the same spelling is read once (see
             // `ReadColumns`). Said once per header, not once per window.
             let head = &pending[idxs[0]];
-            let repeated = ReadColumns::new(&head.columns).exact_repeats();
+            let repeated = ReadColumns::new(columns).exact_repeats();
             if !repeated.is_empty() {
                 eprintln!(
                     "Warning: the header of {} repeats column(s) {repeated:?} ({} file(s) share \
@@ -2620,7 +2619,6 @@ impl BidsParser {
             for window in idxs.chunks(BATCH_WINDOW_FILES) {
                 let members: Vec<&PendingTabular> = window.iter().map(|&i| &pending[i]).collect();
                 let spec = &members[0].spec;
-                let columns = &members[0].columns;
                 let files: Vec<(&str, &str, &str)> = members
                     .iter()
                     .map(|m| (m.source.as_str(), m.rel_path.as_str(), m.aux.as_str()))
@@ -3723,7 +3721,7 @@ const ORDERED_ROW_IDX: &str =
     "(row_number() OVER (PARTITION BY raw.__src ORDER BY raw.__grn) - 1)::BIGINT AS row_idx";
 
 /// Build the batched `SELECT` for a group of per-row tabular files that share a
-/// table and header (Lever 1b) — one `read_csv([f1,…,fN])` in place of N. The
+/// table and column names (Lever 1b) — one `read_csv([f1,…,fN])` in place of N. The
 /// caller prefixes it with `INSERT INTO … BY NAME` for the real write. `files` is
 /// (read_csv source — canonical local path or `s3://` URL, dataset-relative path).
 ///
@@ -3740,8 +3738,9 @@ const ORDERED_ROW_IDX: &str =
 ///   policy), the table has no `row_idx` and the rows stream straight from
 ///   `read_csv`.
 /// - data columns `TRY_CAST` to their declared type; every remaining header column
-///   folds into `other_data`. Because the group shares one header, `other_data`
-///   carries exactly each file's real columns — no `union_by_name` NULL fillers.
+///   folds into `other_data`. Because the group shares one list of column names,
+///   `other_data` carries exactly each file's real columns — no `union_by_name` NULL
+///   fillers.
 ///
 /// `files` is `(read_csv source, dataset-relative path, aux)`, where `aux` is the
 /// per-file value the identity needs — see [`PendingTabular::aux`].
@@ -3877,9 +3876,9 @@ fn build_tabular_batch_select(
     }
     let extras: Vec<&str> = stored.iter().map(|&(c, _)| c).collect();
 
-    // Hand DuckDB the schema instead of letting it sniff one. The header is already known
-    // here — it is what the group was formed by, and every member shares it byte-for-byte —
-    // so the sniffer would only be re-deriving what we can state. The sniff is paid per
+    // Hand DuckDB the schema instead of letting it sniff one. The column names are already
+    // known here — they are what the group was formed by, and every member's header has
+    // them — so the sniffer would only be re-deriving what we can state. The sniff is paid per
     // *file*, not per group, and its cost scales with the header's width, so on a wide
     // derivative table it dominates the read: measured 2026-08 on a 387-file fMRIPrep
     // confounds tree (1,852 columns, ~451 rows, ~4.1 GB), 0.67 s per file sniffing against
@@ -4076,36 +4075,35 @@ fn matrix_batch_sql(
 }
 
 /// Parse a TSV file's header from its first line, read in Rust (via
-/// [`BidsFileSystem::read_head`]).
+/// [`BidsFileSystem::read_head`]), into the file's own column names.
 ///
 /// Read here rather than asked of DuckDB because the header is what files are *grouped by*,
 /// so it is needed before any `read_csv` runs — and once known it is declared to `read_csv`
 /// outright, which is what lets the batch skip the dialect sniffer entirely.
 ///
-/// Returns `(group_key, column_names)`:
+/// The names are the line without its line ending (`\n` or `\r\n`) or a leading UTF-8 BOM,
+/// split on the fixed tab. Batches key on them (see [`BidsParser::flush_tabular`]), the read
+/// declares them (see [`ReadColumns`]), and the schema's columns are matched against them.
 ///
-/// - `group_key` is the raw header line with only the trailing `\n` removed, so a
-///   `\r` (CRLF) or a UTF-8 BOM is **kept**. Batches key on it, which quarantines
-///   files whose byte-level header differs. That was load-bearing while a batch was
-///   read in the dialect DuckDB sniffed from its first file, when mixing CRLF and LF
-///   files in one read misparsed the others. Every read states its dialect, and a
-///   declared read takes CRLF, LF and a BOM together, so the quarantine is
-///   conservative rather than load-bearing.
-/// - `column_names` normalize that line (strip a trailing `\r` and a leading BOM,
-///   split on the fixed tab) into the file's own column names, which the read
-///   declares (see [`ReadColumns`]) and the schema's columns are matched against.
+/// So two files whose headers name the same columns share a batch even when one ends its
+/// lines in CRLF and the other in LF, or only one starts with a BOM. A declared read takes
+/// them together, in either order: it ends each file's rows at that file's own line endings,
+/// and skips each file's header line, BOM and all. Batches were once keyed on the raw line,
+/// `\r` and BOM kept, because a batch read in the dialect DuckDB sniffed from its first file
+/// could not take CRLF and LF files together: grouping `xeeg_hed_score`'s failed the whole
+/// dataset's ingest. `xeeg_mixed_line_endings_batch_correctly` in `tests/tabular_row_order.rs`
+/// guards that case, and those files now share a batch.
 ///
 /// Accepts the line with or without a trailing newline, so it serves both the
 /// local and remote header reads. `None` if the header is empty.
-fn tsv_header_from_line(line: &str) -> Option<(String, Vec<String>)> {
-    let group_key = line.strip_suffix('\n').unwrap_or(line).to_string();
-    let names_line = group_key.strip_suffix('\r').unwrap_or(&group_key);
-    let names_line = names_line.strip_prefix('\u{feff}').unwrap_or(names_line);
-    if names_line.is_empty() {
+fn tsv_header_from_line(line: &str) -> Option<Vec<String>> {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let line = line.strip_prefix('\u{feff}').unwrap_or(line);
+    if line.is_empty() {
         return None;
     }
-    let names = names_line.split('\t').map(str::to_string).collect();
-    Some((group_key, names))
+    Some(line.split('\t').map(str::to_string).collect())
 }
 
 /// The extensions of a data file's *companions* — the sidecar, tabular and gradient files
@@ -4597,6 +4595,28 @@ mod tests {
             "matched exactly, as before"
         );
         assert_eq!(cols.exact_repeats(), vec!["feedback"]);
+    }
+
+    /// A header's column names are its batch key (`BidsParser::flush_tabular`), so a header
+    /// parses to the same names whatever its line ending, and whether or not it starts with a
+    /// BOM: one declared `read_csv` reads such files alike. Keyed on the raw line, each variant
+    /// took a batch of its own (psadil/bidslake#56). The callers pass the text before the first
+    /// `\n`, so a CRLF header arrives ending in `\r`.
+    #[rstest]
+    #[case::lf("onset\tnote", &["onset", "note"])]
+    #[case::crlf("onset\tnote\r", &["onset", "note"])]
+    #[case::bom_lf("\u{feff}onset\tnote", &["onset", "note"])]
+    #[case::bom_crlf("\u{feff}onset\tnote\r", &["onset", "note"])]
+    #[case::lf_line("onset\tnote\n", &["onset", "note"])]
+    #[case::crlf_line("onset\tnote\r\n", &["onset", "note"])]
+    // A trailing tab's empty name stays empty under CRLF, rather than becoming `\r`.
+    #[case::trailing_tab_lf("onset\t", &["onset", ""])]
+    #[case::trailing_tab_crlf("onset\t\r", &["onset", ""])]
+    fn a_header_names_its_columns_whatever_its_line_ending(
+        #[case] line: &str,
+        #[case] names: &[&str],
+    ) {
+        assert_eq!(super::tsv_header_from_line(line), Some(header(names)));
     }
 
     // `is_datafile_agrees_with_find_datatype` lived here, pinning this crate's own copy of the
