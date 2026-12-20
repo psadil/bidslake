@@ -50,28 +50,41 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use uuid::Uuid;
 
-/// The `read_csv` relaxations that make a tabular read non-poisoning: a malformed
-/// row is padded or dropped rather than aborting the ingest transaction (so
-/// `bids-validator-rs`, not bidslake, owns malformation). Shared verbatim by the
-/// header-bearing [`HEADER_READ_OPTS`] and the headerless recording read so the two
-/// can't drift out of sync. A macro (not a `const`) so the literal can be spliced
-/// into both a `const concat!` and a runtime `format!`.
+/// The `read_csv` options every TSV read shares: the tab, BIDS's `n/a`, and the relaxations that
+/// make a read non-poisoning. Both TSV reads use them: the batched read of every header-bearing
+/// file ([`build_tabular_batch_select`]) and the headerless recording read
+/// ([`BidsParser::ingest_recording`]). Each also states `auto_detect=false` and declares every
+/// column, as `VARCHAR`, so no TSV is read in a dialect DuckDB's sniffer guessed. A macro (not a
+/// `const`) so the literal can be spliced into a `format!`.
+///
+/// Three relaxations make `read_csv` **non-erroring** on real-world-but-imperfect TSVs, so a bad
+/// file can never abort (poison) the ingest transaction:
+/// - `strict_mode=false` reads what breaks the CSV standard but can still be read. Inconsistent
+///   line endings *within* a file — CRLF lines and then a bare LF, as in bids-examples
+///   `xeeg_hed_score`, which `bids-validator-rs` accepts — would otherwise fail the whole read,
+///   as would lines that end in a bare CR, with an error that `ignore_errors` does not catch. A
+///   row with more fields than the read declares keeps its first fields rather than being
+///   dropped.
+/// - `null_padding=true` pads a short row (too few fields) with NULLs, where it would otherwise
+///   error, or be dropped under `ignore_errors`.
+/// - `ignore_errors=true` skips any row that still can't be parsed rather than failing the
+///   whole read.
+///
+/// This is a deliberate division of labour. Because these never error, bidslake ingests every
+/// good row and **relies on `bids-validator-rs` — not itself — to be the authority on tabular
+/// malformation**: a genuinely malformed row is padded/dropped rather than refusing the dataset.
+/// It's a catalog, not a validator. A file's rows in its data table reflect exactly what landed,
+/// so a file that lost rows is still observable; DuckDB's reject-table can surface the specifics
+/// if a hard accounting is ever needed. Not erroring is also what lets the batched flush skip its
+/// validator dry-run, so each file is read once rather than twice.
 macro_rules! non_poisoning_read_flags {
-    () => {
-        "delim='\\t', all_varchar=true, nullstr='n/a', strict_mode=false, null_padding=true, ignore_errors=true"
-    };
-}
-
-/// The same relaxations without `all_varchar`, for a read that states its `columns`
-/// outright — the types are in that struct, and asking for both is a conflict.
-macro_rules! non_poisoning_read_flags_typed {
     () => {
         "delim='\\t', nullstr='n/a', strict_mode=false, null_padding=true, ignore_errors=true"
     };
 }
 
 /// The same relaxations again, for the whole-line read the `matrix` engine does
-/// ([`BidsParser::ingest_matrix`]). Third of three: read them together, because they differ only
+/// ([`BidsParser::ingest_matrix`]). Second of two: read them together, because they differ only
 /// in the dialect they state and drifting apart would make one file class malformation-poisoning
 /// while the others are not.
 ///
@@ -2540,7 +2553,7 @@ impl BidsParser {
     /// tables, and order-insensitive ones have none (see [`build_tabular_batch_select`]).
     ///
     /// Malformed rows can't poison the ingest transaction: `read_csv` uses the
-    /// non-erroring relaxations in [`HEADER_READ_OPTS`] (`ignore_errors` /
+    /// non-erroring relaxations in `non_poisoning_read_flags!` (`ignore_errors` /
     /// `null_padding` / `strict_mode=false`), so a bad row is padded or dropped
     /// rather than aborting the statement — `bids-validator-rs`, not bidslake, is
     /// the authority on tabular malformation. Because a read cannot error, there is no
@@ -2631,9 +2644,9 @@ impl BidsParser {
                 }
 
                 // Write the batch directly — no dry-run. `read_csv`'s non-erroring relaxations
-                // (see `HEADER_READ_OPTS`) mean a malformed row is padded or dropped rather
-                // than aborting, so it cannot poison the ingest transaction, which is what
-                // made the dry-run's second read of every file unnecessary.
+                // (see `non_poisoning_read_flags!`) mean a malformed row is padded or dropped
+                // rather than aborting, so it cannot poison the ingest transaction, which is
+                // what made the dry-run's second read of every file unnecessary.
                 //
                 // Row order matters for positional tabular files — notably derivative
                 // `*timeseries.tsv` (e.g. fMRIPrep confounds), where row N aligns with
@@ -2995,9 +3008,9 @@ impl BidsParser {
                 rec.rel_path
             );
         }
-        // Same non-poisoning relaxations as `HEADER_READ_OPTS`, from the shared
-        // `non_poisoning_read_flags!` fragment, plus the headerless-recording
-        // specifics (`header=false`, `auto_detect=false`, explicit `columns`).
+        // `non_poisoning_read_flags!` holds the options every TSV read shares. The batched read
+        // of header-bearing files states the same `auto_detect=false` and `columns`, with
+        // `header=true`.
         let read_opts = format!(
             "header=false, auto_detect=false, {}, columns={{{}}}",
             non_poisoning_read_flags!(),
@@ -3580,15 +3593,6 @@ impl<'a> ReadColumns<'a> {
             .map(|(i, name)| (name.as_str(), self.aliases[i].as_str()))
     }
 
-    /// Whether a non-empty name is read under an alias, which is to say the header repeats a
-    /// name, in the same case or another.
-    fn has_repeats(&self) -> bool {
-        self.names
-            .iter()
-            .zip(&self.aliases)
-            .any(|(name, alias)| !name.is_empty() && name != alias)
-    }
-
     /// Each non-empty name the header holds more than once in exactly the same spelling, in the
     /// order of its first repeat. Only its first column is read.
     fn exact_repeats(&self) -> Vec<&'a str> {
@@ -3882,21 +3886,17 @@ fn build_tabular_batch_select(
     // 0.03 s with the columns declared.
     //
     // Every physical column must be listed, each under a name DuckDB accepts, which
-    // `ReadColumns` supplies. A header carrying an empty name (a trailing tab) keeps the
-    // sniffed read it has always had, unless it also repeats a name: the sniffer renames a
-    // repeat itself (`Feedback_1`), so `raw."Feedback"` would read the first spelling's column.
-    // Handing the sniffer the aliases as `names=` is no fix: wherever it finds fewer columns
-    // than the header split does, that fails the read with an invalid-input error, which,
-    // unlike a binder error, aborts the ingest transaction.
-    let read_opts = if columns.iter().any(|c| c.is_empty()) && !cols.has_repeats() {
-        HEADER_READ_OPTS.to_string()
-    } else {
-        format!(
-            "header=true, auto_detect=false, columns={{{}}}, {}",
-            cols.struct_fields(),
-            non_poisoning_read_flags_typed!()
-        )
-    };
+    // `ReadColumns` supplies, an empty name (a trailing tab) included. Such a header was once
+    // left to the sniffer, which names an empty column after its index (`column2`) and renames
+    // a real column of that name (`column2_1`), as it renames a repeat (`Feedback_1`): the real
+    // `column2` was then read from the empty one. It also guessed a dialect per file, taking a
+    // `'` for a quote or a `#` line for a comment, where every other header is read in the one
+    // dialect stated here.
+    let read_opts = format!(
+        "header=true, auto_detect=false, columns={{{}}}, {}",
+        cols.struct_fields(),
+        non_poisoning_read_flags!()
+    );
 
     let locals = files
         .iter()
@@ -4086,13 +4086,14 @@ fn matrix_batch_sql(
 ///
 /// - `group_key` is the raw header line with only the trailing `\n` removed, so a
 ///   `\r` (CRLF) or a UTF-8 BOM is **kept**. Batches key on it, which quarantines
-///   files whose byte-level header differs — DuckDB's multi-file `read_csv`
-///   auto-detects one dialect (line terminator, …) from the first file and applies
-///   it to all, so mixing e.g. CRLF and LF files in one read misparses the others.
-///   Same `group_key` ⇒ identical header bytes ⇒ one consistent dialect.
+///   files whose byte-level header differs. That was load-bearing while a batch was
+///   read in the dialect DuckDB sniffed from its first file, when mixing CRLF and LF
+///   files in one read misparsed the others. Every read states its dialect, and a
+///   declared read takes CRLF, LF and a BOM together, so the quarantine is
+///   conservative rather than load-bearing.
 /// - `column_names` normalize that line (strip a trailing `\r` and a leading BOM,
-///   split on the fixed tab) to match the names DuckDB emits once it has detected
-///   the dialect, so the batch SQL's column references resolve.
+///   split on the fixed tab) into the file's own column names, which the read
+///   declares (see [`ReadColumns`]) and the schema's columns are matched against.
 ///
 /// Accepts the line with or without a trailing newline, so it serves both the
 /// local and remote header reads. `None` if the header is empty.
@@ -4106,32 +4107,6 @@ fn tsv_header_from_line(line: &str) -> Option<(String, Vec<String>)> {
     let names = names_line.split('\t').map(str::to_string).collect();
     Some((group_key, names))
 }
-
-/// The `read_csv` options for a header-bearing tabular file whose columns are *not* declared
-/// to `read_csv` — so the dialect is sniffed. The batched read declares its columns instead
-/// and uses [`non_poisoning_read_flags_typed`]; this remains the read for a header carrying an
-/// empty column name, unless it also repeats a name (see [`build_tabular_batch_select`]).
-///
-/// Three relaxations make `read_csv` **non-erroring** on real-world-but-imperfect
-/// TSVs, so a bad file can never abort (poison) the ingest transaction:
-/// - `strict_mode=false` accepts CSV-standard violations that are still valid
-///   BIDS — most concretely inconsistent line endings *within* a file (mixed
-///   CRLF/LF), which the reference validator doesn't even flag (its newline check
-///   only catches CR-only files). Strict mode rejects these at sniff time.
-/// - `null_padding=true` pads a short row (too few fields) with NULLs instead of
-///   erroring.
-/// - `ignore_errors=true` skips any row that still can't be parsed rather than
-///   failing the whole read.
-///
-/// This is a deliberate division of labour. Because these never error, bidslake
-/// ingests every good row and **relies on `bids-validator-rs` — not itself — to
-/// be the authority on tabular malformation**: a genuinely malformed row is
-/// padded/dropped rather than refusing the dataset. It's a catalog, not a
-/// validator. A file's rows in its data table reflect exactly what landed, so a
-/// file that lost rows is still observable; DuckDB's reject-table can surface the
-/// specifics if a hard accounting is ever needed. Not erroring is also what lets the batched
-/// flush skip its validator dry-run, so each file is read once rather than twice.
-const HEADER_READ_OPTS: &str = concat!("header=true, ", non_poisoning_read_flags!());
 
 /// The extensions of a data file's *companions* — the sidecar, tabular and gradient files
 /// that sit beside it. Claimed before the datatype is consulted, so a `.json` or `.tsv`
@@ -4233,6 +4208,14 @@ mod tests {
     use std::path::Path;
     use uuid::Uuid;
 
+    /// `read_opts` for the single-file builder, which writes them into its statement as given:
+    /// the recording read's, less the `columns` its caller derives from the file. The tests that
+    /// pass them look at the select around them.
+    const RECORDING_READ_OPTS: &str = concat!(
+        "header=false, auto_detect=false, ",
+        non_poisoning_read_flags!()
+    );
+
     #[test]
     fn normalize_path_skips_cross_dataset_bids_uri() {
         // A named BIDS URI points into ANOTHER dataset — skip, don't fabricate a path.
@@ -4320,8 +4303,8 @@ mod tests {
     #[test]
     fn order_sensitive_per_row_reads_keep_line_order() {
         use super::{
-            HEADER_READ_OPTS, ORDERED_ROW_IDX, PendingMatrix, build_tabular_batch_select,
-            build_tabular_insert_sql, matrix_batch_sql, matrix_read_csv, matrix_read_from,
+            ORDERED_ROW_IDX, PendingMatrix, build_tabular_batch_select, build_tabular_insert_sql,
+            matrix_batch_sql, matrix_read_csv, matrix_read_from,
         };
         use crate::schema::tabular::{ColumnSpec, RowIdentity, TableSpec};
 
@@ -4353,7 +4336,7 @@ mod tests {
                 "/t/f.tsv",
                 file_id("ds", "file:///r", "x.tsv"),
                 &[],
-                HEADER_READ_OPTS,
+                RECORDING_READ_OPTS,
                 preserve,
                 true,
             )
@@ -4478,7 +4461,7 @@ mod tests {
     /// read/skip policy: the file is still parsed, just not hoarded.
     #[test]
     fn store_undeclared_gates_other_data_in_both_builders() {
-        use super::{HEADER_READ_OPTS, build_tabular_batch_select, build_tabular_insert_sql};
+        use super::{build_tabular_batch_select, build_tabular_insert_sql};
         use crate::schema::tabular::{ColumnSpec, RowIdentity, TableSpec};
 
         let spec = TableSpec {
@@ -4503,7 +4486,7 @@ mod tests {
                 "/t/f.tsv",
                 file_id("ds", "file:///r", "x.tsv"),
                 &header,
-                HEADER_READ_OPTS,
+                RECORDING_READ_OPTS,
                 true,
                 store,
             );
@@ -4614,11 +4597,6 @@ mod tests {
             "matched exactly, as before"
         );
         assert_eq!(cols.exact_repeats(), vec!["feedback"]);
-        assert!(cols.has_repeats());
-
-        // An empty name alone is not a repeat: such a header keeps its sniffed read.
-        let names = header(&["onset", ""]);
-        assert!(!super::ReadColumns::new(&names).has_repeats());
     }
 
     // `is_datafile_agrees_with_find_datatype` lived here, pinning this crate's own copy of the

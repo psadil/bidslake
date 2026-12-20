@@ -12,6 +12,10 @@
 //! `other_data` key, a `tabular_undeclared_columns` row, or a declared column matched exactly.
 //! The `sidecars` table already treats two custom keys differing only in case this way
 //! (`test_other_data_case.rs`).
+//!
+//! An empty name (a trailing tab) is the other name DuckDB refuses as a declared column, so it
+//! is read under an alias too, and never stored. A header holding one was once left to DuckDB's
+//! sniffer instead; the tests of what that got wrong are here as well.
 
 mod common;
 
@@ -142,10 +146,9 @@ async fn a_declared_column_matches_exactly_and_its_other_spelling_is_kept() -> a
     Ok(())
 }
 
-/// A header with an empty name (a trailing tab) is otherwise read by DuckDB's sniffer, which
-/// renames a repeat on its own (`Feedback_1`). Then `Feedback` would be filled from
-/// `feedback`'s column. So a header with both is declared instead, with its empty name
-/// aliased too.
+/// A header with an empty name and a repeat gives each its own alias. The sniffer, which used to
+/// read every header with an empty name, renamed the repeat on its own (`Feedback_1`), so
+/// `Feedback` was filled from `feedback`'s column.
 #[tokio::test]
 async fn a_header_with_an_empty_name_and_a_repeat_keeps_both_spellings() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -167,6 +170,67 @@ async fn a_header_with_an_empty_name_and_a_repeat_keeps_both_spellings() -> anyh
         parsed(&rows[0]),
         json!({"feedback": "0.8", "Feedback": "R"})
     );
+    Ok(())
+}
+
+/// An empty name is read under an alias like a repeat, so a real column called what DuckDB's
+/// sniffer names an empty one (`column<i>`, after its index) keeps its own values. The sniffer
+/// renamed that real column `column2_1` instead, and `column2` was filled from the empty column.
+#[tokio::test]
+async fn an_empty_name_does_not_shadow_a_real_column() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    write(root, "dataset_description.json", DESCRIPTION);
+    let events = "sub-01/func/sub-01_task-x_events.tsv";
+    write(
+        root,
+        events,
+        b"onset\tduration\t\tcolumn2\n1.0\t2.0\tE\tREAL\n",
+    );
+
+    let db = ingest(root).await?;
+
+    assert_eq!(status_of(&db, events)?, "ingested");
+    let rows = rows_of(&db, "events", events, "t.onset")?;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(parsed(&rows[0]), json!({"column2": "REAL"}));
+    Ok(())
+}
+
+/// A header with an empty name is read in the same dialect as any other header, so the file
+/// reads as it would without the empty name. The sniffer guessed a dialect per file instead:
+/// here it took `'` for the quote, so `'a<TAB>b'` was one value, where every other header's read
+/// splits it at the tab.
+#[tokio::test]
+async fn an_empty_name_does_not_change_the_dialect() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    write(root, "dataset_description.json", DESCRIPTION);
+    let plain = "sub-01/func/sub-01_task-x_events.tsv";
+    let trailing = "sub-02/func/sub-02_task-x_events.tsv";
+    write(
+        root,
+        plain,
+        b"onset\tduration\tnote\n1.0\t2.0\t'a\tb'\n3.0\t2.0\t'c'\n",
+    );
+    write(
+        root,
+        trailing,
+        b"onset\tduration\tnote\t\n1.0\t2.0\t'a\tb'\t\n3.0\t2.0\t'c'\t\n",
+    );
+
+    let db = ingest(root).await?;
+
+    for events in [plain, trailing] {
+        assert_eq!(status_of(&db, events)?, "ingested");
+        let rows = rows_of(&db, "events", events, "t.onset")?;
+        let other: Vec<Value> = rows.iter().map(|o| parsed(o)).collect();
+        assert_eq!(
+            other,
+            vec![json!({"note": "'a"}), json!({"note": "'c'"})],
+            "{events}"
+        );
+    }
     Ok(())
 }
 

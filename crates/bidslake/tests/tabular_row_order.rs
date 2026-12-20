@@ -19,8 +19,8 @@
 //!
 //! Datasets: `ds001` (many same-header events → real batches) and
 //! `xeeg_hed_score`, which mixes CRLF and LF line endings across events files —
-//! the case that must land in separate batches so one read dialect can't misparse
-//! the others.
+//! the case that broke while a batch was read in the dialect sniffed from its
+//! first file.
 
 mod common;
 
@@ -245,9 +245,9 @@ async fn channels_preserve_line_order() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `xeeg_hed_score` mixes CRLF and LF events files; batching must keep them in
-/// separate reads so neither dialect misparses the other (regression: they were
-/// grouped together and the whole dataset failed to ingest).
+/// `xeeg_hed_score` mixes CRLF and LF events files. While a batch was read in the
+/// dialect sniffed from its first file, grouping them together failed the whole
+/// dataset's ingest. Batches still keep them apart, and every file must read right.
 #[tokio::test]
 async fn xeeg_mixed_line_endings_batch_correctly() -> anyhow::Result<()> {
     let root = bids_example("xeeg_hed_score");
