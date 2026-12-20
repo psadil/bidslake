@@ -220,7 +220,7 @@ impl Schema {
 
         if !applied.is_empty() {
             // Keep the pre-overlay schema to validate only what the overlays *add*
-            // (the base schema itself has known, tolerated metaschema deviations).
+            // (a caller's `--schema` base may deviate from the bundled release's metaschema).
             let base = schema.clone();
             // `merge_all`, not a fold of `merge_into`: applying the overlays as a *set* is what
             // makes `--adapter fmriprep --adapter freesurfer` and the reverse produce the same

@@ -1,14 +1,15 @@
-//! Vendors the BIDS schema and metaschema into `OUT_DIR`, which the crate embeds via
+//! Vendors the BIDS schema and metaschemas into `OUT_DIR`, which the crate embeds via
 //! `include_str!`, and generates one expression-conformance test per
 //! `meta.expression_tests` case.
 //!
-//! Deterministic and offline: both inputs are committed, pinned, in-tree files, so there
-//! is no build-time download and no version branching. They come from two different
-//! upstream repositories (the schema and metaschema are maintained separately), each
-//! pinned by a `.pinned-commit` beside it and refreshable via `tools/vendor-schema.sh`:
+//! Deterministic and offline: every input is a committed, pinned, in-tree file, so there
+//! is no build-time download. They come from two different upstream repositories (the
+//! schema and metaschema are maintained separately), each pinned by a `.pinned-commit`
+//! beside it and refreshable via `tools/vendor-schema.sh`:
 //!
 //! - schema: `third_party/bids-schema/versions/<DIR>/schema.json` (from `bids-standard/bids-schema`)
-//! - metaschema: `third_party/bids-specification/src/metaschema.json` (from `bids-standard/bids-specification`)
+//! - metaschemas: `third_party/bids-specification/versions/<release>/metaschema.json`, one per
+//!   BIDS release, each beside that release's `SCHEMA_VERSION` (from `bids-standard/bids-specification`)
 
 use std::env;
 use std::fs;
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 /// Pinned BIDS spec-version directory within the vendored schema tree
 /// (`third_party/bids-schema/versions/<DIR>/schema.json`). This one is schema_version 1.2.1.
+/// `third_party/bids-specification/versions/<DIR>/` must hold the same release's metaschema.
 const SCHEMA_VERSION_DIR: &str = "1.11.1";
 
 fn main() {
@@ -23,28 +25,85 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
     vendor_schema(&manifest, &out_dir);
-    vendor_metaschema(&manifest, &out_dir);
+    vendor_metaschemas(&manifest, &out_dir);
     generate_expression_tests(&out_dir);
 }
 
-/// Copy the pinned in-tree `metaschema.json` into `OUT_DIR` (no network, no fallback).
-/// The metaschema is the JSON Schema that a valid BIDS schema — and thus a valid
-/// overlay-augmented schema — must satisfy; see `crate::overlay`.
-fn vendor_metaschema(manifest: &Path, out_dir: &Path) {
-    let src = manifest.join("../../third_party/bids-specification/src/metaschema.json");
-    println!("cargo:rerun-if-changed={}", src.display());
+/// Copy every vendored BIDS metaschema into `OUT_DIR` (no network, no fallback) and generate
+/// `metaschemas.rs`, the table `crate::metaschema::METASCHEMAS` includes.
+///
+/// A metaschema is the JSON Schema that a valid BIDS schema of its release must satisfy. Each
+/// directory under `third_party/bids-specification/versions/` holds one release's, beside the
+/// release's `SCHEMA_VERSION` — the `schema_version` it describes — and every directory there
+/// is embedded, so adding a release needs no change here. Each entry also carries the
+/// metaschema's `properties.rules.required`, read here so that a vendored file lacking it fails
+/// the build rather than a schema load.
+///
+/// The bundled schema's own release's metaschema is also written as `metaschema.json`, which
+/// `crate::METASCHEMA_JSON` embeds for `crate::overlay`.
+fn vendor_metaschemas(manifest: &Path, out_dir: &Path) {
+    let root = manifest.join("../../third_party/bids-specification/versions");
+    println!("cargo:rerun-if-changed={}", root.display());
 
-    let body = fs::read_to_string(&src).unwrap_or_else(|e| {
-        panic!(
-            "failed to read vendored BIDS metaschema {} ({e}). Run tools/vendor-schema.sh.",
-            src.display()
-        )
-    });
+    let mut releases: Vec<String> = fs::read_dir(&root)
+        .unwrap_or_else(|e| {
+            panic!(
+                "failed to list vendored BIDS metaschemas in {} ({e}). Run tools/vendor-schema.sh.",
+                root.display()
+            )
+        })
+        .map(|entry| entry.expect("read a metaschema release directory entry"))
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    releases.sort();
     assert!(
-        body.trim_start().starts_with('{'),
-        "unexpected (non-JSON) BIDS metaschema content"
+        releases.iter().any(|release| release == SCHEMA_VERSION_DIR),
+        "no BIDS metaschema is vendored for the bundled schema's release {SCHEMA_VERSION_DIR}: put \
+         the commit its v{SCHEMA_VERSION_DIR} tag points at in {}/{SCHEMA_VERSION_DIR}/.pinned-commit \
+         and run tools/vendor-schema.sh",
+        root.display()
     );
-    fs::write(out_dir.join("metaschema.json"), body).expect("write metaschema.json to OUT_DIR");
+
+    let mut table = String::from("&[\n");
+    for release in &releases {
+        let dir = root.join(release);
+        let read = |name: &str| {
+            let path = dir.join(name);
+            fs::read_to_string(&path).unwrap_or_else(|e| {
+                panic!(
+                    "failed to read {} ({e}). Run tools/vendor-schema.sh.",
+                    path.display()
+                )
+            })
+        };
+        let body = read("metaschema.json");
+        let schema_version = read("SCHEMA_VERSION").trim().to_string();
+        let metaschema: serde_json::Value = serde_json::from_str(&body)
+            .unwrap_or_else(|e| panic!("BIDS {release} metaschema is not JSON: {e}"));
+        let rules_required: Vec<&str> = metaschema
+            .pointer("/properties/rules/required")
+            .and_then(serde_json::Value::as_array)
+            .and_then(|required| required.iter().map(serde_json::Value::as_str).collect())
+            .unwrap_or_else(|| {
+                panic!("BIDS {release} metaschema has no string array at properties.rules.required")
+            });
+
+        let file = format!("metaschema-{release}.json");
+        fs::write(out_dir.join(&file), &body).expect("write a metaschema to OUT_DIR");
+        if release == SCHEMA_VERSION_DIR {
+            fs::write(out_dir.join("metaschema.json"), &body)
+                .expect("write metaschema.json to OUT_DIR");
+        }
+        table.push_str(&format!(
+            "    VendoredMetaschema {{\n        bids_version: {release:?},\n        \
+             schema_version: {schema_version:?},\n        rules_required: &{rules_required:?},\n        \
+             json: include_str!(concat!(env!(\"OUT_DIR\"), {path:?})),\n    }},\n",
+            path = format!("/{file}"),
+        ));
+    }
+    table.push_str("]\n");
+    fs::write(out_dir.join("metaschemas.rs"), table).expect("write metaschemas.rs to OUT_DIR");
 }
 
 /// Copy the pinned in-tree `schema.json` into `OUT_DIR` (no network, no fallback).

@@ -40,11 +40,12 @@ base's, so folding over `[a, b]` and `[b, a]` differ in element order whenever t
 one array. Sorting the fold by serialized content, not by the caller's names, is what makes two
 callers naming one set differently get one schema.
 
-Validation is by delta because schema and metaschema come from separate upstreams and the metaschema
-lags: the vendored BIDS 1.11.1 render carries `rules.dataset_metadata`, absent from the metaschema's
-`rules`, so validating a merged schema outright would reject even a no-op overlay. Reporting only
-error signatures — instance pointer plus message — absent from validating the base alone catches an
-overlay-added bad key where a base-added one beside it is tolerated.
+Validation is by delta because the base need not satisfy the metaschema it is checked against. That
+metaschema is the bundled render's own release's, which the render satisfies outright, but a caller's
+`--schema` may be any BIDS release: a 2.x render lacks the `rules.dataset_metadata` that 1.11.1's
+metaschema requires, so validating a merged schema outright would reject even a no-op overlay on it.
+Reporting only error signatures — instance pointer plus message — absent from validating the base
+alone catches an overlay-added bad key where a base-added one beside it is tolerated.
 
 `--no-bidsignore` is a separate flag because relaxing a dataset-wide walk guard is not something a
 vocabulary flag should change silently. On `third_party/bids-examples/ds000001-fmriprep`, without it
@@ -74,9 +75,10 @@ as written.
 
 ### 3. An overlay is validated against the BIDS metaschema by delta
 
-`validate_effective(pre_overlay, effective)` runs the vendored metaschema over both documents with
-the `jsonschema` crate and fails only on violations the overlay introduces, tolerating those the
-base already carries. An overlay may use only constructs the vendored metaschema already permits.
+`validate_effective(pre_overlay, effective)` runs `METASCHEMA_JSON`, the metaschema of the bundled
+schema's release, over both documents with the `jsonschema` crate and fails only on violations the
+overlay introduces, tolerating those the base already carries. An overlay may use only constructs
+that metaschema already permits.
 
 ### 4. Every catalog embeds the schema it was built from
 
@@ -84,12 +86,17 @@ base already carries. An overlay may use only constructs the vendored metaschema
 JSON, an `overlay_digest` over the applied overlays (NULL when none) — and, where overlays applied,
 `bidslake_overlays`, one row each with `idx`, `source`, `sha256` and verbatim `content`.
 
-### 5. The schema and the metaschema are vendored from two pinned sources
+### 5. The schema and the metaschemas are vendored from two pinned sources
 
-`schema.json` comes from `bids-standard/bids-schema`, `metaschema.json` from
-`bids-standard/bids-specification`, which ships the metaschema the schema repo lacks. Each is pinned
-under `third_party/` as a lean file rather than a git subtree, beside a `.pinned-commit`, refreshed
-by `tools/vendor-schema.sh` and embedded at build time.
+`schema.json` comes from `bids-standard/bids-schema`, the metaschemas from
+`bids-standard/bids-specification`, which ships the metaschema the schema repo lacks: one per BIDS
+release, in `third_party/bids-specification/versions/<release>/` beside that release's
+`SCHEMA_VERSION`, each at the commit its release tag points at. There are several because the
+validator also loads schemas of other releases and takes from each one's metaschema which `rules`
+sections it must have. A schema does not name its metaschema, so `bids_schema::metaschema` pairs
+them by `schema_version`, and the build refuses a bundled schema whose release has none vendored.
+Each file is pinned under `third_party/` as a lean file rather than a git subtree, beside a
+`.pinned-commit`, refreshed by `tools/vendor-schema.sh` and embedded at build time.
 
 ### 6. Indexing overlay-described output requires `--no-bidsignore`
 

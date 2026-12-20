@@ -13,6 +13,7 @@ pub mod context;
 pub mod datatypes;
 pub mod expression;
 pub mod layout;
+pub mod metaschema;
 pub mod naming;
 pub mod overlay;
 pub mod term_map;
@@ -47,11 +48,11 @@ pub fn pseudo_file_extensions(schema: &Value) -> Vec<String> {
 /// embedded at build time. The single source of truth for the whole workspace.
 pub const SCHEMA_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/schema.json"));
 
-/// The bundled BIDS **metaschema** — the JSON Schema (draft 2020-12) a valid BIDS
-/// schema must satisfy. Vendored (pinned) from `bids-standard/bids-specification` — a
-/// *different* upstream repo than [`SCHEMA_JSON`] — and embedded at build time. Used by
-/// [`overlay::validate_effective`], which accounts for the metaschema lagging the
-/// schema slightly.
+/// The BIDS **metaschema** of [`SCHEMA_JSON`]'s own release — the JSON Schema (draft 2020-12)
+/// a valid schema of that release must satisfy, and which the bundled schema does, outright.
+/// Vendored (pinned to the release's tag) from `bids-standard/bids-specification` — a
+/// *different* upstream repo than [`SCHEMA_JSON`] — and embedded at build time, among the
+/// other releases' in [`metaschema::METASCHEMAS`]. Used by [`overlay::validate_effective`].
 pub const METASCHEMA_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/metaschema.json"));
 
 /// The hand-written JSON-Schema metaschema (draft 2020-12) for bidslake **ingestion
