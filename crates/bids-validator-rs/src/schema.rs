@@ -15,6 +15,7 @@ use crate::rules::json::JsonNode;
 use crate::rules::sidecars::SidecarNode;
 use crate::rules::tabular_data::TabularNode;
 use bids_schema::context::SchemaIndex;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
@@ -43,7 +44,8 @@ pub struct BidsSchema {
     pub sidecar_rules: HashMap<String, SidecarNode>,
     /// Generic JSON schema rules.
     pub json_rules: HashMap<String, JsonNode>,
-    /// Rules for dataset_description.json.
+    /// Rules for dataset_description.json. Empty from schema 2.0.0 on, which moved them into
+    /// `rules.json` (see [`Self::dataset_metadata_rules_from_raw`]).
     pub dataset_metadata_rules: HashMap<String, DatasetMetadataRuleDef>,
     /// Rules for tabular data files (TSV).
     pub tabular_data_rules: HashMap<String, TabularNode>,
@@ -141,26 +143,18 @@ impl BidsSchema {
     }
 
     fn from_value(raw: Value) -> Result<Self, SchemaError> {
-        let bids_version = raw
-            .get("bids_version")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string();
-        let schema_version = raw
-            .get("schema_version")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unknown")
-            .to_string();
+        let bids_version = version_field(&raw, "bids_version");
+        let schema_version = version_field(&raw, "schema_version");
 
         // Parse all rule types once, before the per-file loop
-        let directory_rules = Self::directory_rules_from_raw(&raw);
-        let file_rules = Self::file_rules_from_raw(&raw);
-        let check_rules = Self::check_rules_from_raw(&raw);
-        let sidecar_rules = Self::sidecar_rules_from_raw(&raw);
-        let json_rules = Self::json_rules_from_raw(&raw);
-        let dataset_metadata_rules = Self::dataset_metadata_rules_from_raw(&raw);
-        let tabular_data_rules = Self::tabular_data_rules_from_raw(&raw);
-        let error_rules = Self::error_rules_from_raw(&raw);
+        let directory_rules = Self::directory_rules_from_raw(&raw)?;
+        let file_rules = Self::file_rules_from_raw(&raw)?;
+        let check_rules = Self::check_rules_from_raw(&raw)?;
+        let sidecar_rules = Self::sidecar_rules_from_raw(&raw)?;
+        let json_rules = Self::json_rules_from_raw(&raw)?;
+        let dataset_metadata_rules = Self::dataset_metadata_rules_from_raw(&raw)?;
+        let tabular_data_rules = Self::tabular_data_rules_from_raw(&raw)?;
+        let error_rules = Self::error_rules_from_raw(&raw)?;
 
         // Derive the object lookups the per-file checks reference repeatedly.
         let entities = Self::get_entities_from_raw(&raw);
@@ -192,100 +186,110 @@ impl BidsSchema {
         })
     }
 
+    /// Deserialize the rule section `rules.<section>`.
+    ///
+    /// Whether a schema must have the section is for its metaschema to say, not this code:
+    /// [`metaschema_for`] picks the vendored BIDS metaschema of the schema's `schema_version`
+    /// series, and its `properties.rules.required` lists the sections a schema of that version
+    /// must have. A required section that is absent is a [`SchemaError::MissingSection`]. One
+    /// that is not required is empty when absent: `rules.checks` in every version so far, and
+    /// `rules.dataset_metadata` from schema 2.0.0 on (see
+    /// [`Self::dataset_metadata_rules_from_raw`]).
+    ///
+    /// A schema whose version no vendored metaschema speaks for is a
+    /// [`SchemaError::UnsupportedSchemaVersion`] even with every section present, so a new major
+    /// (`--schema stable` follows whatever the BIDS site serves) fails loudly until this validator
+    /// has been checked against it. A section in a shape the typed rules cannot hold is a
+    /// [`SchemaError::InvalidSection`].
+    ///
+    /// [`metaschema_for`]: bids_schema::metaschema::metaschema_for
+    fn rules_section<T: DeserializeOwned + Default>(
+        raw: &Value,
+        section: &'static str,
+    ) -> Result<T, SchemaError> {
+        let schema_version = version_field(raw, "schema_version");
+        let Some(metaschema) = bids_schema::metaschema::metaschema_for(&schema_version) else {
+            return Err(SchemaError::UnsupportedSchemaVersion {
+                schema_version,
+                bids_version: version_field(raw, "bids_version"),
+                supported: bids_schema::metaschema::supported_series().join(", "),
+            });
+        };
+        match raw.get("rules").and_then(|rules| rules.get(section)) {
+            Some(value) => T::deserialize(value).map_err(|source| SchemaError::InvalidSection {
+                section,
+                schema_version,
+                bids_version: version_field(raw, "bids_version"),
+                source,
+            }),
+            None if metaschema.rules_required.contains(&section) => {
+                Err(SchemaError::MissingSection {
+                    section,
+                    schema_version,
+                    bids_version: version_field(raw, "bids_version"),
+                    metaschema: metaschema.bids_version,
+                })
+            }
+            None => Ok(T::default()),
+        }
+    }
+
     /// Access `schema.rules.directories`.
     pub fn directory_rules_from_raw(
         raw: &Value,
-    ) -> HashMap<String, HashMap<String, DirectoryRule>> {
-        serde_json::from_value(
-            raw.get("rules")
-                .unwrap_or(&Value::Null)
-                .get("directories")
-                .unwrap_or(&Value::Null)
-                .clone(),
-        )
-        .unwrap()
+    ) -> Result<HashMap<String, HashMap<String, DirectoryRule>>, SchemaError> {
+        Self::rules_section(raw, "directories")
     }
 
     /// Access `schema.rules.files`.
-    pub fn file_rules_from_raw(raw: &Value) -> FilesRules {
-        serde_json::from_value(
-            raw.get("rules")
-                .unwrap_or(&Value::Null)
-                .get("files")
-                .unwrap_or(&Value::Null)
-                .clone(),
-        )
-        .unwrap()
+    pub fn file_rules_from_raw(raw: &Value) -> Result<FilesRules, SchemaError> {
+        Self::rules_section(raw, "files")
     }
 
     /// Access `schema.rules.checks`.
-    pub fn check_rules_from_raw(raw: &Value) -> HashMap<String, CheckNode> {
-        serde_json::from_value(
-            raw.get("rules")
-                .unwrap_or(&Value::Null)
-                .get("checks")
-                .unwrap_or(&Value::Null)
-                .clone(),
-        )
-        .unwrap()
+    pub fn check_rules_from_raw(raw: &Value) -> Result<HashMap<String, CheckNode>, SchemaError> {
+        Self::rules_section(raw, "checks")
     }
 
     /// Access `schema.rules.sidecars`.
-    pub fn sidecar_rules_from_raw(raw: &Value) -> HashMap<String, SidecarNode> {
-        serde_json::from_value(
-            raw.get("rules")
-                .unwrap_or(&Value::Null)
-                .get("sidecars")
-                .unwrap_or(&Value::Null)
-                .clone(),
-        )
-        .unwrap()
+    pub fn sidecar_rules_from_raw(
+        raw: &Value,
+    ) -> Result<HashMap<String, SidecarNode>, SchemaError> {
+        Self::rules_section(raw, "sidecars")
     }
 
-    pub fn json_rules_from_raw(raw: &Value) -> HashMap<String, JsonNode> {
-        serde_json::from_value(
-            raw.get("rules")
-                .unwrap_or(&Value::Null)
-                .get("json")
-                .unwrap_or(&Value::Null)
-                .clone(),
-        )
-        .unwrap()
+    /// Access `schema.rules.json`.
+    pub fn json_rules_from_raw(raw: &Value) -> Result<HashMap<String, JsonNode>, SchemaError> {
+        Self::rules_section(raw, "json")
     }
 
-    pub fn dataset_metadata_rules_from_raw(raw: &Value) -> HashMap<String, DatasetMetadataRuleDef> {
-        serde_json::from_value(
-            raw.get("rules")
-                .unwrap_or(&Value::Null)
-                .get("dataset_metadata")
-                .unwrap_or(&Value::Null)
-                .clone(),
-        )
-        .unwrap()
+    /// Access `schema.rules.dataset_metadata`.
+    ///
+    /// Schema 2.0.0 (BIDS 1.11.2) moved this section's six rules, unchanged, into
+    /// `rules.json.dataset`, `rules.json.genetics` and `rules.json.atlas`
+    /// (bids-standard/bids-specification#2348), and the 2.x metaschema no longer requires the
+    /// section, so a 2.x schema loads with this empty. Nothing is lost: [`check_json_rules`]
+    /// walks all of `rules.json` and runs the same presence check on each field that
+    /// [`check_dataset_metadata_rules`] runs here.
+    ///
+    /// [`check_json_rules`]: crate::rules::json::check_json_rules
+    /// [`check_dataset_metadata_rules`]: crate::rules::dataset_metadata::check_dataset_metadata_rules
+    pub fn dataset_metadata_rules_from_raw(
+        raw: &Value,
+    ) -> Result<HashMap<String, DatasetMetadataRuleDef>, SchemaError> {
+        Self::rules_section(raw, "dataset_metadata")
     }
 
     /// Access `schema.rules.tabular_data`.
-    pub fn tabular_data_rules_from_raw(raw: &Value) -> HashMap<String, TabularNode> {
-        serde_json::from_value(
-            raw.get("rules")
-                .unwrap_or(&Value::Null)
-                .get("tabular_data")
-                .unwrap_or(&Value::Null)
-                .clone(),
-        )
-        .unwrap()
+    pub fn tabular_data_rules_from_raw(
+        raw: &Value,
+    ) -> Result<HashMap<String, TabularNode>, SchemaError> {
+        Self::rules_section(raw, "tabular_data")
     }
 
     /// Access `schema.rules.errors`.
-    fn error_rules_from_raw(raw: &Value) -> HashMap<String, ErrorRule> {
-        serde_json::from_value(
-            raw.get("rules")
-                .unwrap_or(&Value::Null)
-                .get("errors")
-                .unwrap_or(&Value::Null)
-                .clone(),
-        )
-        .unwrap()
+    fn error_rules_from_raw(raw: &Value) -> Result<HashMap<String, ErrorRule>, SchemaError> {
+        Self::rules_section(raw, "errors")
     }
 
     // ---- Accessors for top-level sections ----
@@ -507,6 +511,51 @@ pub enum SchemaError {
     /// `data/overlays/bep011.json`, not to reconcile it.
     #[error("Failed to merge the always-applied overlay: {0}")]
     Overlay(String),
+    /// No vendored BIDS metaschema speaks for the schema's version, so which rule sections it
+    /// must have is unknown.
+    #[error(
+        "No vendored BIDS metaschema speaks for schema {schema_version} (BIDS {bids_version}), so \
+         which rule sections it must have is unknown; this validator has metaschemas for schema \
+         series {supported}"
+    )]
+    UnsupportedSchemaVersion {
+        schema_version: String,
+        bids_version: String,
+        /// The series it has metaschemas for, e.g. `0.11.x, 1.x, 2.x`.
+        supported: String,
+    },
+    /// A rule section the schema's metaschema requires is absent.
+    #[error(
+        "Schema {schema_version} (BIDS {bids_version}) has no `rules.{section}` section, which \
+         the BIDS {metaschema} metaschema requires"
+    )]
+    MissingSection {
+        section: &'static str,
+        schema_version: String,
+        bids_version: String,
+        /// The BIDS release whose metaschema requires the section.
+        metaschema: &'static str,
+    },
+    /// A rule section is present but not in the shape this validator reads.
+    #[error(
+        "`rules.{section}` in schema {schema_version} (BIDS {bids_version}) is not in a shape \
+         this validator reads: {source}"
+    )]
+    InvalidSection {
+        section: &'static str,
+        schema_version: String,
+        bids_version: String,
+        source: serde_json::Error,
+    },
+}
+
+/// The string at the schema's top-level `key` (`bids_version`, `schema_version`), or
+/// `"unknown"` when it is absent.
+fn version_field(raw: &Value, key: &str) -> String {
+    raw.get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -551,6 +600,135 @@ mod tests {
         let schema = BidsSchema::bundled().unwrap();
         let val = schema.resolve_path("rules.files.raw.anat.nonparametric");
         assert!(val.get("suffixes").is_some());
+    }
+
+    /// The bundled schema's JSON for a test to break, stamped `schema_version`. The tests stamp
+    /// versions no real schema has, in the series whose metaschema they mean to consult, so an
+    /// error can only show the version by reading it from this JSON.
+    fn bundled_raw_as(schema_version: &str) -> Value {
+        let mut raw = BidsSchema::bundled().unwrap().raw;
+        raw["schema_version"] = schema_version.into();
+        raw
+    }
+
+    fn remove_rules_section(raw: &mut Value, section: &str) {
+        raw["rules"]
+            .as_object_mut()
+            .unwrap()
+            .remove(section)
+            .unwrap();
+    }
+
+    /// Without a rule section its metaschema requires, loading fails with an error naming the
+    /// section, the schema's version and the metaschema. Each of these used to panic in
+    /// `from_value(..).unwrap()`.
+    #[rstest::rstest]
+    #[case::directories("1.99.0", "directories", "1.11.1")]
+    #[case::files("1.99.0", "files", "1.11.1")]
+    #[case::sidecars("1.99.0", "sidecars", "1.11.1")]
+    #[case::json("1.99.0", "json", "1.11.1")]
+    #[case::tabular_data("1.99.0", "tabular_data", "1.11.1")]
+    #[case::errors("1.99.0", "errors", "1.11.1")]
+    #[case::dataset_metadata_in_1_x("1.99.0", "dataset_metadata", "1.11.1")]
+    #[case::dataset_metadata_in_0_11_x("0.11.99", "dataset_metadata", "1.10.0")]
+    #[case::directories_in_2_x("2.99.0", "directories", "1.11.2")]
+    fn an_absent_required_rules_section_is_an_error_naming_it(
+        #[case] schema_version: &str,
+        #[case] section: &str,
+        #[case] metaschema: &str,
+    ) {
+        let mut raw = bundled_raw_as(schema_version);
+        remove_rules_section(&mut raw, section);
+
+        let err = BidsSchema::from_value(raw).unwrap_err();
+
+        assert!(
+            matches!(&err, SchemaError::MissingSection { section: s, schema_version: v, metaschema: m, .. }
+                if *s == section && v == schema_version && *m == metaschema),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        assert!(
+            message.contains(&format!("`rules.{section}`"))
+                && message.contains(schema_version)
+                && message.contains(&format!("BIDS {metaschema} metaschema")),
+            "{message}"
+        );
+    }
+
+    /// A rule section its metaschema does not require loads empty when absent: `checks` in every
+    /// version, and `dataset_metadata` once 2.x moved its rules into `rules.json`.
+    #[rstest::rstest]
+    #[case::checks_in_1_x("1.99.0", "checks")]
+    #[case::checks_in_2_x("2.99.0", "checks")]
+    #[case::dataset_metadata_in_2_x("2.99.0", "dataset_metadata")]
+    fn an_absent_optional_rules_section_is_empty(
+        #[case] schema_version: &str,
+        #[case] section: &str,
+    ) {
+        let mut raw = bundled_raw_as(schema_version);
+        remove_rules_section(&mut raw, section);
+
+        let schema = BidsSchema::from_value(raw).unwrap();
+
+        let empty = match section {
+            "checks" => schema.check_rules.is_empty(),
+            "dataset_metadata" => schema.dataset_metadata_rules.is_empty(),
+            _ => unreachable!("no case removes {section}"),
+        };
+        assert!(empty, "rules.{section} came back non-empty");
+    }
+
+    /// A schema no vendored metaschema speaks for fails to load even with every section present,
+    /// with an error naming its version and the series this validator has metaschemas for.
+    #[rstest::rstest]
+    #[case::bids_1_8_0(Some("0.6.0"), "0.6.0")]
+    #[case::next_major(Some("3.0.0"), "3.0.0")]
+    #[case::absent(None, "unknown")]
+    fn a_schema_version_without_a_vendored_metaschema_is_an_error_naming_it(
+        #[case] stamp: Option<&str>,
+        #[case] shown: &str,
+    ) {
+        let mut raw = BidsSchema::bundled().unwrap().raw;
+        match stamp {
+            Some(schema_version) => raw["schema_version"] = schema_version.into(),
+            None => {
+                raw.as_object_mut()
+                    .unwrap()
+                    .remove("schema_version")
+                    .unwrap();
+            }
+        }
+
+        let err = BidsSchema::from_value(raw).unwrap_err();
+
+        assert!(
+            matches!(&err, SchemaError::UnsupportedSchemaVersion { schema_version, .. }
+                if schema_version == shown),
+            "{err:?}"
+        );
+        let message = err.to_string();
+        let supported = bids_schema::metaschema::supported_series().join(", ");
+        assert!(
+            message.contains(&format!("schema {shown} ")) && message.contains(&supported),
+            "{message}"
+        );
+    }
+
+    /// A rule section that is present but in a shape the typed rules cannot hold is an error
+    /// naming it, not a panic.
+    #[test]
+    fn a_rules_section_in_another_shape_is_an_error_naming_it() {
+        let mut raw = bundled_raw_as("1.99.0");
+        raw["rules"]["checks"] = serde_json::json!(["not", "a", "map"]);
+
+        let err = BidsSchema::from_value(raw).unwrap_err();
+
+        assert!(
+            matches!(&err, SchemaError::InvalidSection { section: "checks", schema_version, .. }
+                if schema_version == "1.99.0"),
+            "{err:?}"
+        );
     }
 }
 

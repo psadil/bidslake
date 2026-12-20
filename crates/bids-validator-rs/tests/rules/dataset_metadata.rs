@@ -1,14 +1,47 @@
-use super::super::common::{tempdir, validate_dataset};
+use super::super::common::{schema_2_layout, tempdir, validate_dataset, validate_dataset_with};
+use bids_validator_rs::schema::BidsSchema;
 use rstest::rstest;
 use std::fs;
 
+/// Where a schema keeps the rules for `dataset_description.json`, `genetic_info.json` and atlas
+/// descriptions. Schema 2.0.0 moved them, unchanged, out of `rules.dataset_metadata` and into
+/// `rules.json` (bids-standard/bids-specification#2348).
+#[derive(Debug, Clone, Copy)]
+enum Layout {
+    /// The bundled schema 1.x: `rules.dataset_metadata`.
+    DatasetMetadata,
+    /// Schema 2.x, which has no `rules.dataset_metadata`: `rules.json.{dataset,genetics,atlas}`.
+    Json,
+}
+
+impl Layout {
+    fn schema(self) -> BidsSchema {
+        match self {
+            Layout::DatasetMetadata => BidsSchema::bundled().unwrap(),
+            Layout::Json => schema_2_layout(),
+        }
+    }
+
+    /// How the `rule` of an issue raised from this layout's section begins.
+    fn rule_prefix(self) -> &'static str {
+        match self {
+            Layout::DatasetMetadata => "rules.dataset_metadata.",
+            Layout::Json => "rules.json.",
+        }
+    }
+}
+
 /// One incomplete piece of dataset metadata per case: write it, validate, and require the
-/// sub-code naming the field that is missing.
+/// sub-code naming the field that is missing, raised from the section the layout keeps the
+/// rule in.
 ///
 /// These were six functions built from the same three statements — a `dataset_description.json`,
 /// sometimes one more file to bring a rule into play, and the sub-code expected back. Three of
 /// them asserted two sub-codes each, so the second assertion never ran when the first failed;
 /// those are two cases now and report separately.
+///
+/// Every case runs against both layouts. A schema without `rules.dataset_metadata` used to panic
+/// while loading, and loading it now must still report each field.
 #[rstest]
 #[case::missing_name(r#"{"DatasetType": "raw"}"#, None, "Name")]
 #[case::missing_bids_version(r#"{"DatasetType": "raw"}"#, None, "BIDSVersion")]
@@ -54,6 +87,7 @@ async fn a_missing_metadata_field_raises_its_sub_code(
     #[case] description: &str,
     #[case] extra: Option<(&str, &str)>,
     #[case] expected: &str,
+    #[values(Layout::DatasetMetadata, Layout::Json)] layout: Layout,
 ) {
     let tmp = tempdir();
     fs::write(tmp.join("dataset_description.json"), description).unwrap();
@@ -63,18 +97,21 @@ async fn a_missing_metadata_field_raises_its_sub_code(
         fs::write(&path, contents).unwrap();
     }
 
-    let issues = validate_dataset(&tmp).await;
+    let issues = validate_dataset_with(&tmp, &layout.schema()).await;
 
     assert!(
+        issues.issues.iter().any(|i| {
+            i.sub_code.as_deref() == Some(expected)
+                && i.rule
+                    .as_deref()
+                    .is_some_and(|rule| rule.starts_with(layout.rule_prefix()))
+        }),
+        "expected sub_code {expected} from {}*, got {:?}",
+        layout.rule_prefix(),
         issues
             .issues
             .iter()
-            .any(|i| i.sub_code.as_deref() == Some(expected)),
-        "expected sub_code {expected}, got {:?}",
-        issues
-            .issues
-            .iter()
-            .map(|i| (&i.code, &i.sub_code))
+            .map(|i| (&i.code, &i.sub_code, &i.rule))
             .collect::<Vec<_>>()
     );
 }
