@@ -88,17 +88,18 @@ async fn test_sidecar_deduplication() -> Result<()> {
 }
 
 /// DuckDB folds identifier case, so `sidecars` cannot carry two columns whose
-/// names differ only in case. BIDS declares exactly one such pair —
-/// `MISCChannelCount` (MEG) and `MiscChannelCount` (EEG/iEEG) — and the DDL keeps
-/// the first, so an EEG sidecar's `MiscChannelCount` has no column of its own
-/// spelling. Matching source keys exactly would strand it: missing from its
-/// column *and* treated as undeclared, i.e. demoted to `other_data`.
+/// names differ only in case. BIDS declares exactly one such pair, and since BIDS
+/// 1.11.2 one is the deprecated spelling of the other: `MiscChannelCount` is the
+/// field in every sidecar that has it, and `MISCChannelCount` — what EEG and motion
+/// sidecars were told to use until then — its deprecated alias
+/// (bids-standard/bids-specification#2393).
 ///
-/// Benign while `other_data` preserves everything; silent data loss once a table
-/// declines to store undeclared columns. So the surviving column absorbs both
-/// spellings, as DuckDB does with the identifier itself.
+/// So the column takes the current name and the alias fills it. An EEG dataset
+/// written to the older spelling keeps its count in the typed column rather than
+/// having it demoted to `other_data`, which a table that declines to store
+/// undeclared columns would turn into silent data loss.
 #[tokio::test]
-async fn case_variant_metadata_reaches_its_typed_column() -> Result<()> {
+async fn a_deprecated_metadata_spelling_reaches_its_typed_column() -> Result<()> {
     let dir = tempfile::TempDir::new()?;
     let root = dir.path();
     std::fs::write(
@@ -108,17 +109,25 @@ async fn case_variant_metadata_reaches_its_typed_column() -> Result<()> {
     let eeg = root.join("sub-01/eeg");
     std::fs::create_dir_all(&eeg)?;
     std::fs::write(eeg.join("sub-01_task-t_eeg.edf"), b"fake")?;
-    // The EEG spelling — the one BIDS uses for auxiliary analog channels, and the
-    // one the case-insensitive DDL dedup drops.
+    // The spelling BIDS 1.11.1 recommended for EEG, deprecated since 1.11.2.
     std::fs::write(
         eeg.join("sub-01_task-t_eeg.json"),
-        r#"{"MiscChannelCount": 7, "SomethingCustom": "keep me"}"#,
+        r#"{"MISCChannelCount": 7, "SomethingCustom": "keep me"}"#,
     )?;
 
     let db = ingest(root).await?;
 
+    // Named for the current spelling, whatever DuckDB's case folding lets a query call it.
+    let column: String = db.conn.query_row(
+        "SELECT column_name FROM information_schema.columns
+         WHERE table_name = 'sidecars' AND lower(column_name) = 'miscchannelcount'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(column, "MiscChannelCount");
+
     let (count, other): (Option<i64>, Option<String>) = db.conn.query_row(
-        r#"SELECT "MISCChannelCount", other_data::VARCHAR FROM sidecars
+        r#"SELECT "MiscChannelCount", other_data::VARCHAR FROM sidecars
            JOIN all_files USING (file_id) WHERE file_path LIKE '%_eeg.edf'"#,
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -127,12 +136,12 @@ async fn case_variant_metadata_reaches_its_typed_column() -> Result<()> {
     assert_eq!(
         count,
         Some(7),
-        "MiscChannelCount must land in the surviving MISCChannelCount column"
+        "MISCChannelCount must land in the MiscChannelCount column it is an alias of"
     );
     let obj: serde_json::Value = serde_json::from_str(&other.unwrap_or_else(|| "{}".into()))?;
     assert!(
-        obj.get("MiscChannelCount").is_none(),
-        "a declared field must not also sit in other_data: {obj}"
+        obj.get("MISCChannelCount").is_none(),
+        "an alias that filled its column must not also sit in other_data: {obj}"
     );
     // The genuinely custom field is untouched — this is a case fix, not a filter.
     assert_eq!(

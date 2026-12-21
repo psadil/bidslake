@@ -48,7 +48,9 @@
 //!   and `sidecars` key on the described file instead.
 //! - **`other_data JSON`** — the overflow column: any source field without a dedicated
 //!   column is preserved here, and a field that *does* have a column is not duplicated
-//!   into it. Conditional, not universal — a table whose ingestion policy declares
+//!   into it. A field has a column only under the column's exact name, because BIDS names
+//!   are case-sensitive: a sidecar's `taskname` is not `TaskName`, and stays here verbatim.
+//!   Conditional, not universal — a table whose ingestion policy declares
 //!   `undeclared: catalog` has no `other_data` column at all, its undeclared columns stay
 //!   in the file on disk, and their names go to `tabular_undeclared_columns` (ADR 0004).
 //! - **Missing values** — BIDS `n/a`, and any non-numeric value in a numeric
@@ -99,7 +101,10 @@
 //!   PK `file_id` referencing `file_registry` — the *data* file's id, not the sidecar's
 //!   (the sidecar has its own registry row, under its own path).
 //!   Very wide — a column per BIDS metadata field, verbatim-named (`RepetitionTime`,
-//!   `EchoTime`, …), plus `other_data`.
+//!   `EchoTime`, …), plus `other_data`. DuckDB cannot hold two columns whose names
+//!   differ only in case, so two such BIDS fields share one, named after the one BIDS
+//!   has not deprecated: `MiscChannelCount`, which a sidecar's `MISCChannelCount` also
+//!   fills unless the sidecar carries both.
 //! - **`events`** — task-event rows from `*_events.tsv` (`onset`, `duration`,
 //!   `trial_type`, …, `other_data`); one row per line keyed by the `file_id` of the
 //!   `*_events.tsv` itself, no primary key, and — alone among the per-row tables —

@@ -793,7 +793,6 @@ COLUMNS: dict[str, dict[str, str]] = {
         "MEGCoordinateSystemDescription": "VARCHAR",
         "MEGCoordinateUnits": "VARCHAR",
         "MEGREFChannelCount": "BIGINT",
-        "MISCChannelCount": "BIGINT",
         "MRAcquisitionType": "VARCHAR",
         "MRTransmitCoilSequence": "VARCHAR",
         "MTNumberOfPulses": "DOUBLE",
@@ -817,6 +816,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "MetaboliteMethod": "VARCHAR",
         "MetaboliteRecoveryCorrectionApplied": "BOOLEAN",
         "Minimum": "DOUBLE",
+        "MiscChannelCount": "BIGINT",
         "MissingValues": "VARCHAR",
         "MixingTime": "DOUBLE",
         "ModeOfAdministration": "VARCHAR",
@@ -1734,7 +1734,6 @@ class C:
         MEGCoordinateSystemDescription: pl.Expr = pl.col("MEGCoordinateSystemDescription")
         MEGCoordinateUnits: pl.Expr = pl.col("MEGCoordinateUnits")
         MEGREFChannelCount: pl.Expr = pl.col("MEGREFChannelCount")
-        MISCChannelCount: pl.Expr = pl.col("MISCChannelCount")
         MRAcquisitionType: pl.Expr = pl.col("MRAcquisitionType")
         MRTransmitCoilSequence: pl.Expr = pl.col("MRTransmitCoilSequence")
         MTNumberOfPulses: pl.Expr = pl.col("MTNumberOfPulses")
@@ -1758,6 +1757,7 @@ class C:
         MetaboliteMethod: pl.Expr = pl.col("MetaboliteMethod")
         MetaboliteRecoveryCorrectionApplied: pl.Expr = pl.col("MetaboliteRecoveryCorrectionApplied")
         Minimum: pl.Expr = pl.col("Minimum")
+        MiscChannelCount: pl.Expr = pl.col("MiscChannelCount")
         MissingValues: pl.Expr = pl.col("MissingValues")
         MixingTime: pl.Expr = pl.col("MixingTime")
         ModeOfAdministration: pl.Expr = pl.col("ModeOfAdministration")
