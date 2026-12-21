@@ -118,7 +118,7 @@
           "extension": ".tsv",
           "entities": ["desc"]
         },
-        "inherit": false
+        "inherit": true
       }
     }
   }

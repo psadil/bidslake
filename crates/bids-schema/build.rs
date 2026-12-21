@@ -16,9 +16,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Pinned BIDS spec-version directory within the vendored schema tree
-/// (`third_party/bids-schema/versions/<DIR>/schema.json`). This one is schema_version 1.2.1.
+/// (`third_party/bids-schema/versions/<DIR>/schema.json`). This one is schema_version 2.0.0.
 /// `third_party/bids-specification/versions/<DIR>/` must hold the same release's metaschema.
-const SCHEMA_VERSION_DIR: &str = "1.11.1";
+const SCHEMA_VERSION_DIR: &str = "1.11.2";
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());

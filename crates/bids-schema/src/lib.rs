@@ -43,7 +43,7 @@ pub fn pseudo_file_extensions(schema: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The bundled BIDS schema JSON (schema_version 1.2.1), vendored in-tree from
+/// The bundled BIDS schema JSON (schema_version 2.0.0, BIDS 1.11.2), vendored in-tree from
 /// `bids-standard/bids-schema` (pinned; see `third_party/bids-schema/.pinned-commit`) and
 /// embedded at build time. The single source of truth for the whole workspace.
 pub const SCHEMA_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/schema.json"));

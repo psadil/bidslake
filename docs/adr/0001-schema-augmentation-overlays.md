@@ -42,8 +42,9 @@ callers naming one set differently get one schema.
 
 Validation is by delta because the base need not satisfy the metaschema it is checked against. That
 metaschema is the bundled render's own release's, which the render satisfies outright, but a caller's
-`--schema` may be any BIDS release: a 2.x render lacks the `rules.dataset_metadata` that 1.11.1's
-metaschema requires, so validating a merged schema outright would reject even a no-op overlay on it.
+`--schema` may be any BIDS release: a 1.x render carries the `rules.dataset_metadata` that 1.11.2's
+metaschema forbids (it moved into `rules.json` in schema 2.0.0), so validating a merged schema
+outright would reject even a no-op overlay on it.
 Reporting only error signatures — instance pointer plus message — absent from validating the base
 alone catches an overlay-added bad key where a base-added one beside it is tolerated.
 

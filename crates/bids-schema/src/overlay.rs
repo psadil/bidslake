@@ -302,9 +302,9 @@ fn merge_at(base: &mut Value, overlay: &Value, path: &mut Vec<String>) -> Result
 ///
 /// The metaschema is [`METASCHEMA_JSON`], the bundled schema's own release's, which the
 /// bundled schema satisfies outright. A caller's base need not: bidslake applies overlays
-/// onto a `--schema` of any BIDS release, and a 2.x render, for one, lacks the
-/// `rules.dataset_metadata` that 1.11.1's metaschema requires. Validating the merged schema
-/// outright would then reject even a no-op overlay. So this checks the **delta**: it reports
+/// onto a `--schema` of any BIDS release, and a 1.x render, for one, carries the
+/// `rules.dataset_metadata` that 1.11.2's metaschema forbids (schema 2.0.0 moved it into
+/// `rules.json`). Validating the merged schema outright would then reject even a no-op overlay. So this checks the **delta**: it reports
 /// only violations the overlay *introduces* — error signatures present when validating
 /// `effective` but absent when validating `pre_overlay`. Pre-existing base deviations are
 /// tolerated; anything new the overlay causes is an error.
@@ -559,7 +559,12 @@ mod tests {
             .filter(|v| v.ends_with(".gii"))
             .collect();
 
-        assert_eq!(values, [".label.gii", ".shape.gii", ".surf.gii"]);
+        // `.func.gii` is the vendored schema's own since BIDS 1.11.2, which declares it outside
+        // BEP-011; the other three are the overlay's.
+        assert_eq!(
+            values,
+            [".func.gii", ".label.gii", ".shape.gii", ".surf.gii"]
+        );
     }
 
     #[test]

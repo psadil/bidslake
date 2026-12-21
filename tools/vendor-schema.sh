@@ -21,7 +21,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Keep in sync with SCHEMA_VERSION_DIR in crates/bids-schema/build.rs.
-SCHEMA_VERSION_DIR=1.11.1
+SCHEMA_VERSION_DIR=1.11.2
 
 schema_pin=$(tr -d '[:space:]' < third_party/bids-schema/.pinned-commit)
 echo "schema     pin: ${schema_pin}  (bids-standard/bids-schema)"

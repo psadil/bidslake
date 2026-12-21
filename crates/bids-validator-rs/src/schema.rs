@@ -605,18 +605,31 @@ mod tests {
     /// The bundled schema's JSON for a test to break, stamped `schema_version`. The tests stamp
     /// versions no real schema has, in the series whose metaschema they mean to consult, so an
     /// error can only show the version by reading it from this JSON.
+    ///
+    /// Where that series' metaschema requires `rules.dataset_metadata`, as 0.11.x and 1.x do, the
+    /// JSON also gets one: the bundled 2.x schema keeps those rules in `rules.json.{dataset,
+    /// genetics,atlas}` (schema 2.0.0 moved them there), so they are copied back. That leaves every
+    /// section a test does not remove present, and an error can only name the one it did.
     fn bundled_raw_as(schema_version: &str) -> Value {
         let mut raw = BidsSchema::bundled().unwrap().raw;
+        let requires_dataset_metadata = bids_schema::metaschema::metaschema_for(schema_version)
+            .is_some_and(|metaschema| metaschema.rules_required.contains(&"dataset_metadata"));
+        if requires_dataset_metadata && raw["rules"].get("dataset_metadata").is_none() {
+            let mut dataset_metadata = serde_json::Map::new();
+            for category in ["dataset", "genetics", "atlas"] {
+                dataset_metadata
+                    .extend(raw["rules"]["json"][category].as_object().unwrap().clone());
+            }
+            raw["rules"]["dataset_metadata"] = Value::Object(dataset_metadata);
+        }
         raw["schema_version"] = schema_version.into();
         raw
     }
 
-    fn remove_rules_section(raw: &mut Value, section: &str) {
-        raw["rules"]
-            .as_object_mut()
-            .unwrap()
-            .remove(section)
-            .unwrap();
+    /// `raw` without a `rules.<section>`, whether or not it had one: the bundled 2.x schema has
+    /// no `rules.dataset_metadata` to remove.
+    fn without_rules_section(raw: &mut Value, section: &str) {
+        raw["rules"].as_object_mut().unwrap().remove(section);
     }
 
     /// Without a rule section its metaschema requires, loading fails with an error naming the
@@ -638,7 +651,7 @@ mod tests {
         #[case] metaschema: &str,
     ) {
         let mut raw = bundled_raw_as(schema_version);
-        remove_rules_section(&mut raw, section);
+        without_rules_section(&mut raw, section);
 
         let err = BidsSchema::from_value(raw).unwrap_err();
 
@@ -667,7 +680,7 @@ mod tests {
         #[case] section: &str,
     ) {
         let mut raw = bundled_raw_as(schema_version);
-        remove_rules_section(&mut raw, section);
+        without_rules_section(&mut raw, section);
 
         let schema = BidsSchema::from_value(raw).unwrap();
 
