@@ -1,4 +1,4 @@
-use super::super::common::{schema_2_layout, tempdir, validate_dataset, validate_dataset_with};
+use super::super::common::{schema_1_layout, tempdir, validate_dataset, validate_dataset_with};
 use bids_validator_rs::schema::BidsSchema;
 use rstest::rstest;
 use std::fs;
@@ -8,17 +8,18 @@ use std::fs;
 /// `rules.json` (bids-standard/bids-specification#2348).
 #[derive(Debug, Clone, Copy)]
 enum Layout {
-    /// The bundled schema 1.x: `rules.dataset_metadata`.
+    /// Schema 1.x: `rules.dataset_metadata`.
     DatasetMetadata,
-    /// Schema 2.x, which has no `rules.dataset_metadata`: `rules.json.{dataset,genetics,atlas}`.
+    /// The bundled schema 2.x, which has no `rules.dataset_metadata`:
+    /// `rules.json.{dataset,genetics,atlas}`.
     Json,
 }
 
 impl Layout {
     fn schema(self) -> BidsSchema {
         match self {
-            Layout::DatasetMetadata => BidsSchema::bundled().unwrap(),
-            Layout::Json => schema_2_layout(),
+            Layout::DatasetMetadata => schema_1_layout(),
+            Layout::Json => BidsSchema::bundled().unwrap(),
         }
     }
 

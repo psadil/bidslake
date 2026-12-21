@@ -88,12 +88,14 @@ fn test_schema_loads_and_has_rules() {
         .rules()
         .as_object()
         .expect("schema.rules must be an object");
+    // `json` rather than `dataset_metadata`: the bundled schema is 2.x, which moved the dataset
+    // metadata rules into `rules.json` (see `rules::dataset_metadata`'s tests for the 1.x layout).
     for family in [
         "checks",
         "errors",
         "files",
         "entities",
-        "dataset_metadata",
+        "json",
         "sidecars",
         "tabular_data",
     ] {

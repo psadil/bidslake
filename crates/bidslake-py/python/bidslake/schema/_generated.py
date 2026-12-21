@@ -32,7 +32,7 @@ from typing import Literal, TypedDict
 
 import polars as pl
 
-SCHEMA_VERSION = "1.2.1"
+SCHEMA_VERSION = "2.0.0"
 
 type Entity = Literal["acq", "atlas", "ce", "chunk", "cohort", "den", "desc", "dir", "echo", "flip", "hemi", "inv", "label", "mod", "mt", "nuc", "part", "proc", "rec", "recording", "res", "run", "sample", "scale", "seg", "ses", "space", "split", "stain", "sub", "task", "tpl", "tracksys", "trc", "voi"]
 type Datatype = Literal["anat", "beh", "dwi", "eeg", "emg", "fmap", "func", "ieeg", "meg", "micr", "motion", "mrs", "nirs", "perf", "pet", "phenotype"]
@@ -598,6 +598,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "BackgroundSuppressionNumberPulses": "DOUBLE",
         "BackgroundSuppressionPulseTime": "VARCHAR",
         "BasedOn": "VARCHAR",
+        "BigDelta": "DOUBLE",
         "BloodDensity": "DOUBLE",
         "BodyPart": "VARCHAR",
         "BodyPartDetails": "VARCHAR",
@@ -792,7 +793,6 @@ COLUMNS: dict[str, dict[str, str]] = {
         "MEGCoordinateSystemDescription": "VARCHAR",
         "MEGCoordinateUnits": "VARCHAR",
         "MEGREFChannelCount": "BIGINT",
-        "MISCChannelCount": "BIGINT",
         "MRAcquisitionType": "VARCHAR",
         "MRTransmitCoilSequence": "VARCHAR",
         "MTNumberOfPulses": "DOUBLE",
@@ -816,6 +816,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "MetaboliteMethod": "VARCHAR",
         "MetaboliteRecoveryCorrectionApplied": "BOOLEAN",
         "Minimum": "DOUBLE",
+        "MiscChannelCount": "BIGINT",
         "MissingValues": "VARCHAR",
         "MixingTime": "DOUBLE",
         "ModeOfAdministration": "VARCHAR",
@@ -944,6 +945,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "SliceEncodingDirection": "VARCHAR",
         "SliceThickness": "DOUBLE",
         "SliceTiming": "VARCHAR",
+        "SmallDelta": "DOUBLE",
         "SoftwareFilters": "JSON",
         "SoftwareName": "VARCHAR",
         "SoftwareRRID": "VARCHAR",
@@ -1537,6 +1539,7 @@ class C:
         BackgroundSuppressionNumberPulses: pl.Expr = pl.col("BackgroundSuppressionNumberPulses")
         BackgroundSuppressionPulseTime: pl.Expr = pl.col("BackgroundSuppressionPulseTime")
         BasedOn: pl.Expr = pl.col("BasedOn")
+        BigDelta: pl.Expr = pl.col("BigDelta")
         BloodDensity: pl.Expr = pl.col("BloodDensity")
         BodyPart: pl.Expr = pl.col("BodyPart")
         BodyPartDetails: pl.Expr = pl.col("BodyPartDetails")
@@ -1731,7 +1734,6 @@ class C:
         MEGCoordinateSystemDescription: pl.Expr = pl.col("MEGCoordinateSystemDescription")
         MEGCoordinateUnits: pl.Expr = pl.col("MEGCoordinateUnits")
         MEGREFChannelCount: pl.Expr = pl.col("MEGREFChannelCount")
-        MISCChannelCount: pl.Expr = pl.col("MISCChannelCount")
         MRAcquisitionType: pl.Expr = pl.col("MRAcquisitionType")
         MRTransmitCoilSequence: pl.Expr = pl.col("MRTransmitCoilSequence")
         MTNumberOfPulses: pl.Expr = pl.col("MTNumberOfPulses")
@@ -1755,6 +1757,7 @@ class C:
         MetaboliteMethod: pl.Expr = pl.col("MetaboliteMethod")
         MetaboliteRecoveryCorrectionApplied: pl.Expr = pl.col("MetaboliteRecoveryCorrectionApplied")
         Minimum: pl.Expr = pl.col("Minimum")
+        MiscChannelCount: pl.Expr = pl.col("MiscChannelCount")
         MissingValues: pl.Expr = pl.col("MissingValues")
         MixingTime: pl.Expr = pl.col("MixingTime")
         ModeOfAdministration: pl.Expr = pl.col("ModeOfAdministration")
@@ -1883,6 +1886,7 @@ class C:
         SliceEncodingDirection: pl.Expr = pl.col("SliceEncodingDirection")
         SliceThickness: pl.Expr = pl.col("SliceThickness")
         SliceTiming: pl.Expr = pl.col("SliceTiming")
+        SmallDelta: pl.Expr = pl.col("SmallDelta")
         SoftwareFilters: pl.Expr = pl.col("SoftwareFilters")
         SoftwareName: pl.Expr = pl.col("SoftwareName")
         SoftwareRRID: pl.Expr = pl.col("SoftwareRRID")

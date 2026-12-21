@@ -89,16 +89,16 @@ pub async fn validate_dataset_with(root: &Path, schema: &BidsSchema) -> DatasetI
         .unwrap()
 }
 
-/// The bundled schema, rearranged into the schema 2.x layout.
+/// The bundled schema, rearranged into the schema 1.x layout.
 ///
 /// The only change schema 2.0.0 made to the layout of the rules this validator reads was
 /// bids-standard/bids-specification#2348. It moved the six `rules.dataset_metadata` rules,
-/// unchanged, into `rules.json.dataset`, `rules.json.genetics` and `rules.json.atlas`. Making the
-/// same move here, rather than vendoring a 2.x schema, needs no network and keeps every rule
-/// identical, so the move is the only difference between the two layouts. The result is stamped
-/// `schema_version` 2.0.0, which is what lets it load: the 2.x metaschema, unlike the 1.x one, does
-/// not require `rules.dataset_metadata`.
-pub fn schema_2_layout() -> BidsSchema {
+/// unchanged, into `rules.json.dataset`, `rules.json.genetics` and `rules.json.atlas`. Undoing
+/// that move here, rather than vendoring a 1.x schema beside the bundled 2.x one, needs no network
+/// and keeps every rule identical, so the move is the only difference between the two layouts.
+/// The result is stamped `schema_version` 1.2.1, which is what lets it load: the 1.x metaschema,
+/// unlike the 2.x one, requires `rules.dataset_metadata`.
+pub fn schema_1_layout() -> BidsSchema {
     const MOVES: [(&str, &[&str]); 3] = [
         (
             "dataset",
@@ -116,34 +116,31 @@ pub fn schema_2_layout() -> BidsSchema {
     ];
 
     let mut raw = BidsSchema::bundled().unwrap().raw;
-    let removed = raw["rules"]
-        .as_object_mut()
-        .unwrap()
-        .remove("dataset_metadata");
-    let Some(Value::Object(mut dataset_metadata)) = removed else {
-        panic!(
-            "the bundled schema's rules.dataset_metadata is {removed:?}, so it is no longer the \
-             1.x layout this rearranges"
-        );
-    };
-    for (category, names) in MOVES {
-        let rules = names
-            .iter()
-            .map(|name| {
-                let rule = dataset_metadata
-                    .remove(*name)
-                    .unwrap_or_else(|| panic!("rules.dataset_metadata.{name} is missing"));
-                (name.to_string(), rule)
-            })
-            .collect();
-        raw["rules"]["json"][category] = Value::Object(rules);
-    }
     assert!(
-        dataset_metadata.is_empty(),
-        "rules.dataset_metadata has rules the 2.0.0 move does not place: {:?}",
-        dataset_metadata.keys().collect::<Vec<_>>()
+        raw["rules"].get("dataset_metadata").is_none(),
+        "the bundled schema has a rules.dataset_metadata, so it is no longer the 2.x layout this \
+         rearranges"
     );
-    raw["schema_version"] = "2.0.0".into();
+    let json = raw["rules"]["json"].as_object_mut().unwrap();
+    let mut dataset_metadata = serde_json::Map::new();
+    for (category, names) in MOVES {
+        let Some(Value::Object(mut rules)) = json.remove(category) else {
+            panic!("the bundled schema has no rules.json.{category} to move");
+        };
+        for name in names {
+            let rule = rules
+                .remove(*name)
+                .unwrap_or_else(|| panic!("rules.json.{category}.{name} is missing"));
+            dataset_metadata.insert(name.to_string(), rule);
+        }
+        assert!(
+            rules.is_empty(),
+            "rules.json.{category} has rules the 2.0.0 move did not put there: {:?}",
+            rules.keys().collect::<Vec<_>>()
+        );
+    }
+    raw["rules"]["dataset_metadata"] = Value::Object(dataset_metadata);
+    raw["schema_version"] = "1.2.1".into();
 
     BidsSchema::from_json_str(&raw.to_string()).unwrap()
 }

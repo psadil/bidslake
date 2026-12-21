@@ -30,13 +30,14 @@ cargo run --release -- tests/data/bids-examples/ds002 --ignore-warnings --config
 The `--json` output is structurally identical to the reference
 [`bids-validator`](https://github.com/bids-standard/bids-validator) — same `issues.issues` /
 `codeMessages` shape, same `code` / `subCode` / `severity` / `issueMessage` / `rule` fields, same
-issue codes. This crate bundles `@bids/schema` **1.2.1** (BIDS 1.11.1) via the shared
+issue codes. This crate bundles `@bids/schema` **2.0.0** (BIDS 1.11.2) via the shared
 `bids-schema` crate; a reference validator on a different schema version will differ for that
 reason alone, so a parity run has to state both versions to mean anything.
 
-Issues have been diffed across all 107 `bids-examples` datasets, and every difference has a known
-cause — there are no unexplained discrepancies. They reduce to four: two where the reference
-validator is the one that departs from the schema, one where we over-report, and one genuine gap.
+Issues have been diffed across all 107 `bids-examples` datasets, at the schema 1.2.1 (BIDS 1.11.1)
+bundled before 2.0.0, and every difference has a known cause — there are no unexplained
+discrepancies. They reduce to four: two where the reference validator is the one that departs from
+the schema, one where we over-report, and one genuine gap.
 
 **[docs/warning-parity.md](docs/warning-parity.md)** is the one place that tracks them: the
 measured match rate and the versions it was measured at, the per-dataset breakdown, the mechanism

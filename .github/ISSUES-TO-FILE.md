@@ -58,18 +58,20 @@ direction against the read side at load time, and the round-trip check does the 
 overlays under `crates/bids-schema/data/overlays/` to name their vocabulary from, and no term map yet.
 ADR 0002 (`docs/adr/0002-adapters-and-layouts.md`) records the gap.
 
-## Declare `.func.gii`, and revisit the vendored schema pin
+## Surface BOLD (`_bold.func.gii`) still fails validation
 
 The `bep011` overlay declares the *structural* surface family, so fMRIPrep's `.shape.gii`
 morphometry and `.surf.gii` geometry now index and validate. Its surface BOLD does not:
-`ds000001-fmriprep` holds 48 `_bold.func.gii`, and `.func.gii` is not in the overlay because it is
-not BEP-011's — it was merged to `bids-specification` `master` separately, after the
-`third_party/bids-schema` pin at 1.11.1. So the fix is a vendored-schema bump
-(`tools/vendor-schema.sh`), not another overlay entry, and the bump wants doing on its own: it
-moves `schema_version`, regenerates `crates/bidslake-py/python/bidslake/schema/_generated.py` under
-the `codegen-drift` job, and needs the new release's metaschema vendored under
-`third_party/bids-specification/versions/` (the build refuses a bundled release without one), which
-the new render must satisfy outright.
+`ds000001-fmriprep` holds 48 `_bold.func.gii`. `.func.gii` is not in the overlay because it is not
+BEP-011's, and a vendored-schema bump was expected to bring it. `third_party/bids-schema` is now
+pinned at BIDS 1.11.2 (schema 2.0.0), which does declare the extension (`objects.extensions.funcgii`),
+but allows it only for PET surface derivatives (`rules.files.deriv.imaging.pet_pet_surface` and
+`pet_pet_surface_atlas`). So with `.bidsignore` relaxed, every `_bold.func.gii` still raises
+`EXTENSION_MISMATCH` against `rules.files.deriv.imaging.func_volumetric`, exactly as under 1.11.1.
+bidslake indexes them the same under either schema (`extension` `.func.gii`, `suffix` `bold`,
+`datatype` `func`). What is missing is a rule allowing `.func.gii` on BOLD derivatives, and no
+bundled overlay supplies one: `bep011` covers only the structural family, and `fmriprep` declares no
+file rules, only its confounds table.
 
 Note the interaction with `crates/bids-schema/data/overlays/bep011.json` when the bump eventually
 crosses BEP-011 itself: the merge is additive, so an upstream render carrying these terms verbatim

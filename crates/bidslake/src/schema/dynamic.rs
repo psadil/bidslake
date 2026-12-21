@@ -18,13 +18,15 @@
 //!
 //! ### Insert-by-`json_key`, with `other_data` overflow
 //!
-//! [`Schema::insert`] takes a `serde_json` object (one row) and, for each column,
-//! pulls the value at `json_key` (falling back to `col_name`, then to a
-//! case-insensitive match — see `table_keys_lower`). Any input key that is *not*
-//! claimed by a column lands in the table's `other_data JSON` column, so nothing is
-//! dropped — unless the ingestion policy declares the table's undeclared columns
-//! `catalog`, in which case there is no `other_data` column and the file on disk is
-//! the record of them. The INSERT SQL is built once per table
+//! [`Schema::insert`] takes a `serde_json` object (one row) and fills each column from
+//! the key spelled exactly as its `json_key` (or `col_name`). BIDS names are
+//! case-sensitive, so `taskname` is not `TaskName`. The one exception is a pair of
+//! BIDS names DuckDB cannot tell apart, which share a column (see `ColumnClaims`).
+//! Any input key that is *not* claimed by a column, or that lost its column to a
+//! better spelling in the same row, lands in the table's `other_data JSON` column, so
+//! nothing is dropped — unless the ingestion policy declares the table's undeclared
+//! columns `catalog`, in which case there is no `other_data` column and the file on
+//! disk is the record of them. The INSERT SQL is built once per table
 //! (`build_insert_statements`) and executed via `prepare_cached`, so
 //! DuckDB reuses one compiled plan across every row of that table.
 //!
@@ -59,7 +61,7 @@ use crate::db::duck;
 use anyhow::{Context as _, Result, anyhow};
 use duckdb::Connection;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 
 /// The vendored BIDS schema, embedded at compile time. An instance of the BIDS
@@ -106,26 +108,13 @@ pub struct Schema {
     /// being refused (docs/adr/0006).
     view_definitions: HashMap<String, String>,
     table_columns: HashMap<String, Vec<(String, String, String)>>, // table -> [(col_name, col_type, json_key)]
-    /// Lowercased `json_key`s of [`Self::table_columns`]: which source fields a table
-    /// has a dedicated column for.
-    ///
-    /// Lowercased because DuckDB folds identifier case, so a table cannot hold two
-    /// columns whose names differ only in case. Where BIDS declares such a pair the
-    /// DDL keeps one and drops the other (`MISCChannelCount` beats
-    /// `MiscChannelCount`), and matching exactly would strand the dropped spelling —
-    /// missing from its own column *and* counted as undeclared. The surviving column
-    /// absorbs both, as DuckDB does with the identifier itself.
+    /// Which source keys fill which of [`Self::table_columns`], per table: see
+    /// [`ColumnClaims`].
     ///
     /// Derived, never set directly — see [`Schema::set_table_columns`]. Precomputed because
-    /// the alternative is rebuilding the whole set — one entry per column, and `sidecars` has
-    /// a column per BIDS metadata field — for every row on the bulk-insert path.
-    table_keys_lower: HashMap<String, std::collections::HashSet<String>>,
-    /// The same lowercased `json_key`s, kept in column order rather than as a set, so
-    /// the case-insensitive column lookup in [`Schema::row_values`] can fold the
-    /// table's side once at load instead of once per row.
-    ///
-    /// Derived alongside [`Self::table_keys_lower`], from the same single writer.
-    table_json_keys_lower: HashMap<String, Vec<String>>,
+    /// the alternative is rebuilding it — one entry per column, and `sidecars` has a column
+    /// per BIDS metadata field — for every row on the bulk-insert path.
+    table_claims: HashMap<String, ColumnClaims>,
     primary_keys: HashMap<String, Vec<String>>, // table -> [pk_col_names]
     insert_sql: HashMap<String, String>,        // table -> prebuilt INSERT statement
     // table -> the same statement as `INSERT OR REPLACE`, for the writers that must
@@ -247,8 +236,7 @@ impl Schema {
             recordings,
             table_definitions: HashMap::new(),
             table_columns: HashMap::new(),
-            table_keys_lower: HashMap::new(),
-            table_json_keys_lower: HashMap::new(),
+            table_claims: HashMap::new(),
             primary_keys: HashMap::new(),
             view_definitions: HashMap::new(),
             insert_sql: HashMap::new(),
@@ -352,16 +340,23 @@ impl Schema {
         }
     }
 
-    /// Record a table's write columns, keeping the derived lowercase key index in
-    /// step. The only way `table_columns` is populated, so the two cannot drift.
+    /// Record a table's write columns, keeping the derived key index in step. The only
+    /// way `table_columns` is populated, so the two cannot drift.
     fn set_table_columns(&mut self, table: &str, fields: Vec<(String, String, String)>) {
-        let lower: Vec<String> = fields
-            .iter()
-            .map(|(_, _, json_key)| json_key.to_lowercase())
-            .collect();
-        self.table_keys_lower
-            .insert(table.to_string(), lower.iter().cloned().collect());
-        self.table_json_keys_lower.insert(table.to_string(), lower);
+        self.set_table_columns_with_aliases(table, fields, &HashMap::new());
+    }
+
+    /// [`Self::set_table_columns`] for a table some of whose columns stand for more than one
+    /// source spelling: `aliases` maps a column's `json_key` to the other keys that fill it,
+    /// best first (see [`ColumnClaims`]).
+    fn set_table_columns_with_aliases(
+        &mut self,
+        table: &str,
+        fields: Vec<(String, String, String)>,
+        aliases: &HashMap<String, Vec<String>>,
+    ) {
+        self.table_claims
+            .insert(table.to_string(), ColumnClaims::new(&fields, aliases));
         self.table_columns.insert(table.to_string(), fields);
     }
 
@@ -377,19 +372,18 @@ impl Schema {
     }
 
     /// Whether `table` has a dedicated column for the source field `key` — equivalently,
-    /// whether a value under `key` would reach a column of its own rather than the
-    /// `other_data` overflow. Matched case-insensitively, for the reason `table_keys_lower`
-    /// records: DuckDB folds identifier case, so one column absorbs both spellings of a BIDS
-    /// field that differs only in case.
+    /// whether a value under `key` can reach a column of its own rather than the
+    /// `other_data` overflow. Matched exactly, as BIDS names are: the only other spellings
+    /// a column takes are the aliases `ColumnClaims` records.
     ///
     /// `false` for a table this schema did not generate, so an unknown name reads as
     /// "declares nothing" rather than erroring. Worth knowing at the one call site: the
     /// sidecar path uses this to *drop* keys under an `undeclared: catalog` policy, where a
     /// mistyped table name would empty the row instead of failing.
     pub fn declares(&self, table: &str, key: &str) -> bool {
-        self.table_keys_lower
+        self.table_claims
             .get(table)
-            .is_some_and(|keys| keys.contains(&key.to_lowercase()))
+            .is_some_and(|claims| claims.column_of(key).is_some())
     }
 
     /// Build the row-at-a-time write statement for a table from its column and
@@ -1034,7 +1028,6 @@ impl Schema {
         // Generate 'sidecars' table (wide, all metadata)
         let mut sidecar_columns = Vec::new();
         let mut sidecar_fields = Vec::new();
-        let mut seen_lowercase_names = std::collections::HashSet::new();
 
         // Keyed by the file its metadata describes. Note *which* file: a sidecar row is the
         // merged metadata for a **data** file, not for the `.json` it was read from — the
@@ -1045,27 +1038,28 @@ impl Schema {
             "UUID".to_string(),
             "file_id".to_string(),
         ));
-        seen_lowercase_names.insert("file_id".to_string());
 
-        // Extract ALL metadata fields from objects.metadata
-        let metadata_fields = self.extract_metadata_fields();
-        let mut sorted_fields: Vec<_> = metadata_fields.into_iter().collect();
-        sorted_fields.sort_by(|a, b| a.0.cmp(&b.0));
-
-        for (field_name, sql_type) in sorted_fields {
-            // Keep the verbatim BIDS field name as the column (only bidslake-internal
-            // columns are snake_case), so the DB column, the `metadata` dict key, and
-            // the BIDS spec all agree. Dedup case-insensitively because DuckDB folds
-            // identifier case — e.g. `MISCChannelCount`/`MiscChannelCount` are distinct
-            // strings but a duplicate-column error unless one is dropped.
-            let key = field_name.to_lowercase();
-            if seen_lowercase_names.contains(&key) {
+        // One column per field of `objects.metadata`, under the verbatim BIDS field name
+        // (only bidslake-internal columns are snake_case), so the DB column, the `metadata`
+        // dict key, and the BIDS spec all agree. Fields whose names differ only in case share
+        // a column, because DuckDB cannot hold both: the one a writer is told to use names it,
+        // and the other fills it as an alias (see `fold_metadata_names`).
+        let deprecated = deprecated_sidecar_fields(&self.schema);
+        let mut aliases: HashMap<String, Vec<String>> = HashMap::new();
+        for field in fold_metadata_names(self.extract_metadata_fields(), &deprecated) {
+            // The internal columns' names are taken. No BIDS field has one, so this only
+            // keeps the DDL valid against an overlay that declares one.
+            if ["file_id", "other_data"]
+                .iter()
+                .any(|internal| field.name.eq_ignore_ascii_case(internal))
+            {
                 continue;
             }
-
-            sidecar_columns.push(format!("{} {}", quote_ident(&field_name), sql_type));
-            sidecar_fields.push((field_name.clone(), sql_type, field_name));
-            seen_lowercase_names.insert(key);
+            sidecar_columns.push(format!("{} {}", quote_ident(&field.name), field.sql_type));
+            sidecar_fields.push((field.name.clone(), field.sql_type, field.name.clone()));
+            if !field.aliases.is_empty() {
+                aliases.insert(field.name, field.aliases);
+            }
         }
 
         // Add other_data for custom fields in sidecars
@@ -1088,7 +1082,7 @@ impl Schema {
         );
         self.table_definitions
             .insert("sidecars".to_string(), sidecar_sql);
-        self.set_table_columns("sidecars", sidecar_fields);
+        self.set_table_columns_with_aliases("sidecars", sidecar_fields, &aliases);
         self.primary_keys
             .insert("sidecars".to_string(), vec!["file_id".to_string()]);
     }
@@ -1317,80 +1311,28 @@ impl Schema {
             .get(table_name)
             .ok_or_else(|| anyhow!("table {table_name} not found in schema"))?;
 
-        // Which source keys have a dedicated column. Case-insensitive, and precomputed
-        // per table rather than rebuilt per row — see `declares` for why both matter.
-        let schema_keys = self.table_keys_lower.get(table_name);
-        let json_keys_lower = self.table_json_keys_lower.get(table_name);
+        let claims = self
+            .table_claims
+            .get(table_name)
+            .ok_or_else(|| anyhow!("table {table_name} has no key index in schema"))?;
+        let empty = serde_json::Map::new();
+        let (sources, overflow) = claims.assign(data.as_object().unwrap_or(&empty), fields.len());
 
-        // The row's keys, folded to lowercase once, so the last-resort column match below is
-        // a hash lookup. That match runs for every column the row does not carry — for a
-        // table as wide as `sidecars` that is nearly all of them — so folding on the spot
-        // meant rescanning and re-folding the whole row once per column, which made this the
-        // dominant cost of shaping a sidecar row.
-        //
-        // This index is lossy by construction: two keys differing only in case collapse to
-        // one entry. That is harmless for a lookup keyed on a column name, but it is why the
-        // `other_data` overflow below iterates the row itself instead.
-        let obj = data.as_object();
-        let mut lower_keys: HashMap<String, (&String, &Value)> = HashMap::new();
-        if let Some(obj) = obj {
-            for (key, value) in obj {
-                lower_keys.insert(key.to_lowercase(), (key, value));
-            }
-        }
+        let mut params: Vec<Option<duckdb::types::Value>> = Vec::with_capacity(fields.len());
 
-        let mut params: Vec<Option<duckdb::types::Value>> = Vec::new();
-
-        for (idx, (col_name, col_type, json_key)) in fields.iter().enumerate() {
-            // Special handling for other_data column
-            if col_name == "other_data" {
-                if let Some(obj) = obj {
-                    // Only the keys with no dedicated column reach the overflow.
-                    //
-                    // Iterated over the row, not over `lower_keys`: that index is keyed on the
-                    // folded spelling, so a row carrying two undeclared keys that differ only
-                    // in case keeps one of them and drops the other's value on the floor —
-                    // silently, and against this module's promise that nothing is dropped. The
-                    // membership test folds with `to_lowercase`, the same rule `declares` and
-                    // `set_table_columns` use, and runs once per row over the row's own keys
-                    // rather than once per column — which is the cost `lower_keys` removed.
-                    //
-                    // Borrowed, not cloned: serializing a map of references produces the same
-                    // JSON without copying the values, and sidecar values are not always small.
-                    // `BTreeMap<&str, _>` orders by key exactly as `serde_json::Map` (a
-                    // `BTreeMap<String, _>` here) does, so the output is byte-identical.
-                    let mut overflow: std::collections::BTreeMap<&str, &Value> =
-                        std::collections::BTreeMap::new();
-                    for (key, value) in obj {
-                        if !schema_keys.is_some_and(|keys| keys.contains(&key.to_lowercase())) {
-                            overflow.insert(key.as_str(), value);
-                        }
-                    }
-
-                    if !overflow.is_empty() {
-                        let json_str = serde_json::to_string(&overflow).unwrap();
-                        params.push(Some(duckdb::types::Value::Text(json_str)));
-                    } else {
-                        params.push(None);
-                    }
-                } else {
+        for (idx, (col_name, col_type, _)) in fields.iter().enumerate() {
+            if claims.other_data == Some(idx) {
+                if overflow.is_empty() {
                     params.push(None);
+                } else {
+                    let json_str = serde_json::to_string(&overflow)
+                        .with_context(|| format!("serializing {table_name}.other_data"))?;
+                    params.push(Some(duckdb::types::Value::Text(json_str)));
                 }
                 continue;
             }
 
-            let val = obj.and_then(|obj| {
-                obj.get(json_key).or_else(|| obj.get(col_name)).or_else(|| {
-                    // Case-insensitive last resort, for the spelling the DDL dropped
-                    // (see `table_keys_lower`). One hash lookup against the row's
-                    // pre-folded keys — this path is taken for every column the row
-                    // does not carry, so it must not scan.
-                    json_keys_lower
-                        .and_then(|lower| lower.get(idx))
-                        .and_then(|want| lower_keys.get(want.as_str()))
-                        .map(|(_, v)| *v)
-                })
-            });
+            let val = sources[idx];
 
             if col_type == "JSON" {
                 match val.map(|v| v.to_string()) {
@@ -1713,5 +1655,372 @@ fn type_name(v: &Value) -> &'static str {
         Value::String(_) => "string",
         Value::Array(_) => "array",
         Value::Object(_) => "object",
+    }
+}
+
+/// Which of a row's keys fill which write column of one table, compiled once from its columns.
+///
+/// BIDS names are case-sensitive: the specification spells every key exactly, and the
+/// reference validator looks fields up by exact name, so a `taskname` does not satisfy a
+/// required `TaskName`. A key therefore claims a column only when it is spelled as the
+/// column's `json_key` (or `col_name`).
+///
+/// The one exception is forced by DuckDB, whose identifiers are case-insensitive even when
+/// quoted: a table cannot hold two columns whose names differ only in case. Where BIDS declares
+/// such a pair, one name becomes the column and the other an *alias* that fills it (see
+/// [`fold_metadata_names`]), rather than being stranded. BIDS 1.11.2 declares one such pair and
+/// resolves it the same way, as a named alias: `MiscChannelCount` is the field, and
+/// `MISCChannelCount` its deprecated spelling.
+///
+/// A column's spellings are ranked: its `json_key` first, then `col_name` where that differs,
+/// then its aliases in order. A row carrying two of them fills the column from the better one,
+/// and the other goes to `other_data` with every key no column claims, so nothing is dropped.
+#[derive(Clone, Debug, Default)]
+struct ColumnClaims {
+    /// Source key → (index of the column it fills, its rank among that column's spellings).
+    by_key: HashMap<String, (usize, usize)>,
+    /// Index of the `other_data` overflow column, if the table has one. No key claims it: it
+    /// holds what the claimed keys leave over.
+    other_data: Option<usize>,
+}
+
+impl ColumnClaims {
+    fn new(fields: &[(String, String, String)], aliases: &HashMap<String, Vec<String>>) -> Self {
+        let mut by_key = HashMap::new();
+        let mut other_data = None;
+        for (idx, (col_name, _, json_key)) in fields.iter().enumerate() {
+            if col_name == "other_data" {
+                other_data = Some(idx);
+                continue;
+            }
+            let spellings = std::iter::once(json_key)
+                .chain((col_name != json_key).then_some(col_name))
+                .chain(aliases.get(json_key).into_iter().flatten());
+            for (rank, key) in spellings.enumerate() {
+                // A key two columns could both take stays with the earlier one.
+                by_key.entry(key.clone()).or_insert((idx, rank));
+            }
+        }
+        Self { by_key, other_data }
+    }
+
+    /// The column `key` fills and its rank among that column's spellings, if it fills one.
+    fn column_of(&self, key: &str) -> Option<(usize, usize)> {
+        self.by_key.get(key).copied()
+    }
+
+    /// Split `row` between the `width` columns and the overflow: each column's value, from the
+    /// best-ranked of its spellings the row carries, and every key that fills no column. That
+    /// is a key no column claims, or one that lost its column to a better spelling in the same
+    /// row (an alias beside the name it stands for), so a row carrying both keeps both values.
+    /// The overflow is empty for a table with no `other_data` column to hold it.
+    ///
+    /// One pass over the row, a hash lookup per key, rather than a lookup per column: `sidecars`
+    /// has a column per BIDS metadata field, and any one row leaves nearly all of them empty.
+    ///
+    /// Borrowed, not cloned: serializing a map of references produces the same JSON without
+    /// copying the values, and sidecar values are not always small. `BTreeMap<&str, _>` orders
+    /// by key exactly as `serde_json::Map` (a `BTreeMap<String, _>` here) does, so the
+    /// serialized overflow is byte-identical to serializing the leftover row.
+    fn assign<'row>(
+        &self,
+        row: &'row serde_json::Map<String, Value>,
+        width: usize,
+    ) -> (Vec<Option<&'row Value>>, BTreeMap<&'row str, &'row Value>) {
+        // Per column: the rank and value of the spelling holding it so far.
+        let mut held: Vec<Option<(usize, &'row str, &'row Value)>> = vec![None; width];
+        let mut overflow = BTreeMap::new();
+        for (key, value) in row {
+            let loser = match self.column_of(key) {
+                None => Some((key.as_str(), value)),
+                Some((idx, rank)) => match held[idx] {
+                    Some((better, _, _)) if better < rank => Some((key.as_str(), value)),
+                    displaced => {
+                        held[idx] = Some((rank, key.as_str(), value));
+                        displaced.map(|(_, key, value)| (key, value))
+                    }
+                },
+            };
+            if let Some((key, value)) = loser
+                && self.other_data.is_some()
+            {
+                overflow.insert(key, value);
+            }
+        }
+        let values = held
+            .into_iter()
+            .map(|spelling| spelling.map(|(_, _, value)| value))
+            .collect();
+        (values, overflow)
+    }
+}
+
+/// One `sidecars` column and the BIDS metadata names it stands for.
+#[derive(Debug, PartialEq)]
+struct FoldedField {
+    /// The column, under the name a writer is told to use.
+    name: String,
+    sql_type: String,
+    /// The other names DuckDB cannot tell from `name`, best first. Empty except where BIDS
+    /// declares two names that differ only in case.
+    aliases: Vec<String>,
+}
+
+/// Group `fields` (`objects.metadata` name → SQL type) by the identifier DuckDB sees, one
+/// column per group, ordered by column name.
+///
+/// DuckDB folds ASCII case only (`columns={'É': …, 'é': …}` binds two columns, where `'K'` and
+/// `'k'` are a duplicate), and BIDS names are ASCII, so this folds the same way. Within a group
+/// the column takes the name no `rules.sidecars` rule has deprecated, and the rest become its
+/// aliases. Each alias still fills the column when it is the only spelling a row carries. Where
+/// deprecation does not decide, byte order does, so the choice never rests on hash order.
+fn fold_metadata_names(
+    fields: HashMap<String, String>,
+    deprecated: &HashSet<String>,
+) -> Vec<FoldedField> {
+    let mut groups: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for (name, sql_type) in fields {
+        groups
+            .entry(name.to_ascii_lowercase())
+            .or_default()
+            .push((name, sql_type));
+    }
+    let mut folded: Vec<FoldedField> = groups
+        .into_values()
+        .filter_map(|mut members| {
+            members.sort_by(|(a, _), (b, _)| {
+                deprecated
+                    .contains(a)
+                    .cmp(&deprecated.contains(b))
+                    .then_with(|| a.cmp(b))
+            });
+            let mut members = members.into_iter();
+            let (name, sql_type) = members.next()?;
+            Some(FoldedField {
+                name,
+                sql_type,
+                aliases: members.map(|(alias, _)| alias).collect(),
+            })
+        })
+        .collect();
+    folded.sort_by(|a, b| a.name.cmp(&b.name));
+    folded
+}
+
+/// The `objects.metadata` names that every `rules.sidecars` rule listing them marks
+/// `deprecated`.
+///
+/// A rule's `fields` map a metadata name to its requirement level: the level itself, or an
+/// object carrying it under `level`. `deprecated` is one of the levels the metaschema allows
+/// (`definitions.enums.requirement_level`). A name some rule still lists at another level is in
+/// use there, so it does not count as deprecated however many other rules mark it so.
+fn deprecated_sidecar_fields(schema: &Value) -> HashSet<String> {
+    /// Per name: (some rule marks it deprecated, some rule lists it at another level).
+    fn walk<'a>(node: &'a Value, levels: &mut HashMap<&'a str, (bool, bool)>) {
+        let Some(obj) = node.as_object() else {
+            return;
+        };
+        if let Some(fields) = obj.get("fields").and_then(Value::as_object) {
+            for (name, requirement) in fields {
+                let level = requirement
+                    .as_str()
+                    .or_else(|| requirement.get("level").and_then(Value::as_str));
+                let seen = levels.entry(name.as_str()).or_default();
+                if level == Some("deprecated") {
+                    seen.0 = true;
+                } else {
+                    seen.1 = true;
+                }
+            }
+        }
+        for (key, child) in obj {
+            if key != "fields" {
+                walk(child, levels);
+            }
+        }
+    }
+
+    let mut levels = HashMap::new();
+    walk(&schema["rules"]["sidecars"], &mut levels);
+    levels
+        .into_iter()
+        .filter(|(_, (deprecated, in_use))| *deprecated && !*in_use)
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fields(names: &[&str]) -> HashMap<String, String> {
+        names
+            .iter()
+            .map(|name| (name.to_string(), "BIGINT".to_string()))
+            .collect()
+    }
+
+    fn deprecated(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    fn folded(name: &str, aliases: &[&str]) -> FoldedField {
+        FoldedField {
+            name: name.to_string(),
+            sql_type: "BIGINT".to_string(),
+            aliases: aliases.iter().map(|alias| alias.to_string()).collect(),
+        }
+    }
+
+    /// The column takes the spelling no rule has deprecated, wherever it sorts, and the
+    /// deprecated one fills it as an alias.
+    #[test]
+    fn a_case_only_pair_names_its_column_after_the_spelling_in_use() {
+        let got = fold_metadata_names(
+            fields(&["MISCChannelCount", "MiscChannelCount", "TaskName"]),
+            &deprecated(&["MISCChannelCount"]),
+        );
+        assert_eq!(
+            got,
+            [
+                folded("MiscChannelCount", &["MISCChannelCount"]),
+                folded("TaskName", &[]),
+            ]
+        );
+    }
+
+    /// With nothing deprecated, byte order decides, as the DDL always has for this pair.
+    #[test]
+    fn without_a_deprecation_byte_order_names_the_column() {
+        let got = fold_metadata_names(
+            fields(&["MiscChannelCount", "MISCChannelCount"]),
+            &HashSet::new(),
+        );
+        assert_eq!(got, [folded("MISCChannelCount", &["MiscChannelCount"])]);
+    }
+
+    /// DuckDB folds ASCII only, so names that differ in a non-ASCII letter's case are two
+    /// columns to it, and two here.
+    #[test]
+    fn non_ascii_case_is_not_folded() {
+        let got = fold_metadata_names(fields(&["É", "é"]), &HashSet::new());
+        assert_eq!(got, [folded("É", &[]), folded("é", &[])]);
+    }
+
+    /// A name is deprecated only where no rule still lists it at another level, and the level
+    /// may be given bare or under `level`.
+    #[test]
+    fn a_name_some_rule_still_uses_is_not_deprecated() {
+        let schema = serde_json::json!({"rules": {"sidecars": {
+            "eeg": {"EEGRecommended": {"fields": {
+                "Old": "deprecated",
+                "Mixed": {"level": "deprecated", "description_addendum": "…"},
+            }}},
+            "meg": {"MEGRecommended": {"fields": {"Mixed": "recommended"}}},
+        }}});
+        assert_eq!(deprecated_sidecar_fields(&schema), deprecated(&["Old"]));
+    }
+
+    /// The bundled schema (BIDS 1.11.2) declares one case-only pair and deprecates its
+    /// upper-case spelling (bids-standard/bids-specification#2393), so that is the one alias.
+    #[test]
+    fn the_bundled_schema_has_one_alias_misc_channel_count() {
+        let schema = Schema::load(None).unwrap();
+        let claims = &schema.table_claims["sidecars"];
+        let column = |key: &str| {
+            claims
+                .column_of(key)
+                .map(|(idx, rank)| (schema.table_columns["sidecars"][idx].0.as_str(), rank))
+        };
+
+        assert_eq!(column("MiscChannelCount"), Some(("MiscChannelCount", 0)));
+        assert_eq!(column("MISCChannelCount"), Some(("MiscChannelCount", 1)));
+        assert_eq!(column("miscchannelcount"), None);
+        let aliased: Vec<&str> = claims
+            .by_key
+            .values()
+            .filter(|(_, rank)| *rank > 0)
+            .map(|(idx, _)| schema.table_columns["sidecars"][*idx].0.as_str())
+            .collect();
+        assert_eq!(aliased, ["MiscChannelCount"]);
+    }
+
+    /// A two-column table, `Name` and `other_data`, where `Name` also answers to `aliases`.
+    fn claims(aliases: &[&str]) -> ColumnClaims {
+        let fields = [
+            ("Name", "BIGINT", "Name"),
+            ("other_data", "JSON", "other_data"),
+        ]
+        .map(|(n, t, k)| (n.to_string(), t.to_string(), k.to_string()));
+        let aliases = HashMap::from([(
+            "Name".to_string(),
+            aliases.iter().map(|alias| alias.to_string()).collect(),
+        )]);
+        ColumnClaims::new(&fields, &aliases)
+    }
+
+    fn row(value: Value) -> serde_json::Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    /// Whichever order the row's keys arrive in, the column's own name fills it and the alias
+    /// beside it overflows rather than vanishing. `serde_json` orders keys bytewise, so `NAME`
+    /// arrives before `Name` (the name displaces the alias) and `name` after it (the alias is
+    /// turned away).
+    #[rstest::rstest]
+    #[case::alias_first("NAME")]
+    #[case::alias_second("name")]
+    fn beside_its_name_an_alias_overflows(#[case] alias: &str) {
+        let claims = claims(&[alias]);
+        let row = row(serde_json::json!({ "Name": 2, alias: 1, "Custom": 3 }));
+
+        let (values, overflow) = claims.assign(&row, 2);
+
+        assert_eq!(values, [Some(&Value::from(2)), None]);
+        assert_eq!(
+            overflow,
+            BTreeMap::from([(alias, &Value::from(1)), ("Custom", &Value::from(3))])
+        );
+    }
+
+    /// Alone, an alias fills the column it stands for. A spelling that is no alias does not,
+    /// however close: BIDS names are case-sensitive.
+    #[test]
+    fn alone_an_alias_fills_its_column_and_another_case_does_not() {
+        let claims = claims(&["NAME"]);
+        let row = row(serde_json::json!({"NAME": 1, "name": 4}));
+
+        let (values, overflow) = claims.assign(&row, 2);
+
+        assert_eq!(values, [Some(&Value::from(1)), None]);
+        assert_eq!(overflow, BTreeMap::from([("name", &Value::from(4))]));
+    }
+
+    /// A table without `other_data` (an `undeclared: catalog` policy) collects no overflow.
+    #[test]
+    fn without_other_data_nothing_overflows() {
+        let fields = [("Name".to_string(), "BIGINT".to_string(), "Name".to_string())];
+        let claims = ColumnClaims::new(&fields, &HashMap::new());
+        let row = row(serde_json::json!({"Name": 2, "Custom": 3}));
+
+        let (values, overflow) = claims.assign(&row, 1);
+
+        assert_eq!(values, [Some(&Value::from(2))]);
+        assert!(overflow.is_empty(), "{overflow:?}");
+    }
+
+    /// `deprecated_sidecar_fields` matches a level by name, so that name has to be one the
+    /// bundled release's metaschema allows.
+    #[test]
+    fn deprecated_is_a_requirement_level_of_the_bundled_metaschema() {
+        let metaschema: Value = serde_json::from_str(bids_schema::METASCHEMA_JSON).unwrap();
+        let levels = metaschema
+            .pointer("/definitions/enums/requirement_level/enum")
+            .and_then(Value::as_array)
+            .expect("the metaschema enumerates requirement levels");
+        assert!(
+            levels.iter().any(|level| level == "deprecated"),
+            "{levels:?}"
+        );
     }
 }

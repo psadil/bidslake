@@ -2,10 +2,10 @@
 
 This document records how `bids-validator-rs` compares against the reference TypeScript validator,
 [bids-standard/bids-validator](https://github.com/bids-standard/bids-validator) (tag
-`3.0.0-alpha.4`). `bids-validator-rs` now bundles the BIDS schema **1.2.1** (BIDS 1.11.1, the
-latest released version), vendored via the shared `bids-schema` crate.
+`3.0.0-alpha.4`). `bids-validator-rs` now bundles the BIDS schema **2.0.0** (BIDS 1.11.2),
+vendored via the shared `bids-schema` crate. Nothing below has been re-measured at 2.0.0.
 
-> **Re-measured 2026-07 at the bundled schema 1.2.1.** A fresh automated multiset diff
+> **Re-measured 2026-07 at the then-bundled schema 1.2.1.** A fresh automated multiset diff
 > (`bids-validator-rs` @ 1.2.1 vs `deno run -A jsr:@bids/validator` @ *latest*, filtering the four
 > `bids-examples`-artifact codes from both sides) gives **76 of 107 datasets matching exactly**.
 > The remaining 31 differences cluster into a small set of recurring causes:

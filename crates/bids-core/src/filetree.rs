@@ -758,7 +758,7 @@ mod tests {
     /// matched with or without its trailing slash.
     #[test]
     fn pseudo_file_is_decided_by_name() {
-        // Exactly what BIDS 1.11.1 yields for `pseudo_file_extensions`, bare `/` included:
+        // Exactly what BIDS 1.11.2 yields for `pseudo_file_extensions`, bare `/` included:
         // it strips to the empty string, which must not then match every name.
         let exts: Vec<String> = [".ds/", ".mefd/", ".ome.zarr/", "/"]
             .iter()
