@@ -404,21 +404,25 @@ impl BidsContext {
             &ctx_value,
         );
 
+        // How many of its files an association holds is set by the shape `meta.context` declares
+        // for it, not by how many it can resolve to. Only `coordsystems` is declared as a set
+        // (`paths`, `spaces`, …), so it alone is built from every hit.
         let mut associations = BidsAssociations::default();
-        // Multi-file associations: only `coordsystems` is wired into the typed context today
-        // (preserves prior behavior — `electrodes` is also multi-file but stays unpopulated).
         let coordsystem_files: Vec<BidsFile> = hits
             .iter()
-            .filter(|h| h.multi && h.name == "coordsystems")
+            .filter(|h| h.name == "coordsystems")
             .map(|h| h.target_file.clone())
             .collect();
         if !coordsystem_files.is_empty() {
             associations.coordsystems =
                 Some(CoordsystemsAssociation::from_files(&coordsystem_files).await);
         }
-        // Single-file associations: first hit per name → typed load (reads file content).
+        // Every other association is declared as one file (`path`), so only its first hit, the
+        // nearest, is loaded (reads file content). That includes `electrodes`, which can resolve
+        // to one file per `space`: passing over it for that would leave it null on every
+        // recording, and a rule reads a null association as "there is no such file".
         let mut seen = std::collections::HashSet::new();
-        for h in hits.iter().filter(|h| !h.multi) {
+        for h in hits.iter().filter(|h| h.name != "coordsystems") {
             if seen.insert(h.name.clone()) {
                 associations
                     .load(&h.name, &h.target_file, &dataset.tree)
@@ -564,7 +568,84 @@ impl DatasetContext {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
+    use super::*;
+    use bids_core::inheritance::AssociationIndex;
+    use rstest::rstest;
+
+    /// The context the loader builds for `path` in a dataset made of `path` and `others`.
+    ///
+    /// The files exist only as names. That is enough here: associations are resolved by name, and
+    /// all the context keeps of an electrodes file is its path.
+    async fn context_of(path: &str, others: &[&str]) -> BidsContext {
+        let schema = BidsSchema::bundled().unwrap();
+        let tree = FileTree::from_paths("", others.iter().copied().chain([path]));
+        let file = tree.find_file(path).unwrap().clone();
+        let dataset = DatasetContext::new(tree, &schema, None, &mut DatasetIssues::default()).await;
+        let index = AssociationIndex::new(&dataset.tree);
+        BidsContext::new(&file, &dataset, &index, &schema).await
+    }
+
+    /// Every kind of recording the schema associates with an electrodes file gets that file.
+    ///
+    /// Leaving `electrodes` null raises no error. The one rule that reads it is worded so that a
+    /// null passes, so without this nothing would show that the file had been dropped.
+    #[rstest]
+    #[case::ieeg(
+        "/sub-01/ieeg/sub-01_task-rest_ieeg.edf",
+        "/sub-01/ieeg/sub-01_electrodes.tsv"
+    )]
+    #[case::eeg(
+        "/sub-01/eeg/sub-01_task-rest_eeg.edf",
+        "/sub-01/eeg/sub-01_electrodes.tsv"
+    )]
+    #[case::emg(
+        "/sub-01/emg/sub-01_task-rest_emg.edf",
+        "/sub-01/emg/sub-01_electrodes.tsv"
+    )]
+    #[case::meg(
+        "/sub-01/meg/sub-01_task-rest_meg.fif",
+        "/sub-01/meg/sub-01_electrodes.tsv"
+    )]
+    #[tokio::test]
+    async fn a_recording_is_associated_with_its_electrodes_file(
+        #[case] recording: &str,
+        #[case] electrodes: &str,
+    ) {
+        let context = context_of(recording, &[electrodes]).await;
+
+        let loaded = context.associations.electrodes.map(|e| e.path);
+        assert_eq!(loaded.as_deref(), Some(electrodes));
+    }
+
+    /// Of several electrodes files the context holds the first: nearest directory, then name.
+    ///
+    /// Several are normal, since there may be one per `space`, but the schema's context has room
+    /// for one path.
+    #[rstest]
+    #[case::one_per_space(
+        &[
+            "/sub-01/ieeg/sub-01_space-ScanRAS_electrodes.tsv",
+            "/sub-01/ieeg/sub-01_space-MNI305_electrodes.tsv",
+        ],
+        "/sub-01/ieeg/sub-01_space-MNI305_electrodes.tsv"
+    )]
+    #[case::one_per_directory(
+        &[
+            "/sub-01/sub-01_space-MNI305_electrodes.tsv",
+            "/sub-01/ieeg/sub-01_space-ScanRAS_electrodes.tsv",
+        ],
+        "/sub-01/ieeg/sub-01_space-ScanRAS_electrodes.tsv"
+    )]
+    #[tokio::test]
+    async fn the_first_of_several_electrodes_files_is_the_one_loaded(
+        #[case] electrodes: &[&str],
+        #[case] expected: &str,
+    ) {
+        let context = context_of("/sub-01/ieeg/sub-01_task-rest_ieeg.edf", electrodes).await;
+
+        let loaded = context.associations.electrodes.map(|e| e.path);
+        assert_eq!(loaded.as_deref(), Some(expected));
+    }
 
     /// Whether `expr` reads the top-level `subject` scope.
     ///

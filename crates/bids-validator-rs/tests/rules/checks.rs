@@ -1,6 +1,7 @@
 use super::super::common::{
-    create_minimal_dataset, create_nifti1_header, tempdir, validate_dataset,
+    create_minimal_dataset, create_nifti1_header, tempdir, validate_dataset, validate_dataset_with,
 };
+use bids_validator_rs::schema::BidsSchema;
 use rstest::rstest;
 use std::fs;
 
@@ -142,6 +143,45 @@ async fn an_emg_coordsystem_needs_its_parent_to_have_a_file(
         .issues
         .iter()
         .filter(|i| i.code == "EMG_COORD_SYS_PARENTS")
+        .map(|i| i.location.as_str())
+        .collect();
+    assert_eq!(reported_on, expected);
+}
+
+/// An iEEG recording with no electrodes file is reported, and one with a file is not.
+///
+/// The check is reworded here, the way `rules.checks.channels.RequiredCoordsystem` is worded. The
+/// bundled one, `associations.electrodes.path != ""`, cannot tell the two apart: with no file the
+/// path is null, and `null != ""` is true by the rules `meta.expression_tests` sets. The reworded
+/// check can, but only if the loader fills `electrodes`. Left null, it has every recording
+/// reported.
+#[rstest]
+#[case::without_electrodes(&[], &["/sub-01/ieeg/sub-01_task-rest_ieeg.edf"])]
+#[case::with_electrodes(&["sub-01_space-ScanRAS_electrodes.tsv"], &[])]
+#[tokio::test]
+async fn an_ieeg_recording_needs_an_electrodes_file(
+    #[case] electrodes: &[&str],
+    #[case] expected: &[&str],
+) {
+    let mut raw = BidsSchema::bundled().unwrap().raw;
+    raw["rules"]["checks"]["ieeg"]["iEEGElectrodesRequired"]["checks"] =
+        serde_json::json!(["associations.electrodes != null"]);
+    let schema = BidsSchema::from_json_str(&raw.to_string()).unwrap();
+    let root = tempdir();
+    create_minimal_dataset(&root);
+    let ieeg_dir = root.join("sub-01").join("ieeg");
+    fs::create_dir_all(&ieeg_dir).unwrap();
+    fs::write(ieeg_dir.join("sub-01_task-rest_ieeg.edf"), "0").unwrap();
+    for name in electrodes {
+        fs::write(ieeg_dir.join(name), "name\tx\ty\tz\tsize\nE1\t0\t0\t0\t1\n").unwrap();
+    }
+
+    let issues = validate_dataset_with(&root, &schema).await;
+
+    let reported_on: Vec<&str> = issues
+        .issues
+        .iter()
+        .filter(|i| i.code == "IEEG_ELECTRODES_REQUIRED")
         .map(|i| i.location.as_str())
         .collect();
     assert_eq!(reported_on, expected);
