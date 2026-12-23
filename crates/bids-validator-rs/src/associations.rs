@@ -1,4 +1,5 @@
 use crate::files::bval::parse_bval_bvec;
+use crate::files::json::load_json;
 use crate::files::tsv::load_tsv_columns;
 use crate::filetree::{BidsFile, FileTree};
 use crate::inheritance::read_sidecars;
@@ -276,9 +277,13 @@ pub struct CoordsystemsAssociation {
 }
 
 impl CoordsystemsAssociation {
-    /// Build from multiple coordsystem files, extracting the `space` entity
-    /// from each filename to populate the `spaces` field.
-    pub fn from_files(files: &[BidsFile]) -> Self {
+    /// Build from multiple coordsystem files: `spaces` from the `space` entity in each filename,
+    /// `parent_coordinate_systems` from `ParentCoordinateSystem` in each file's contents.
+    ///
+    /// A file that cannot be loaded, or that names no parent, contributes no parent but still
+    /// counts: its filename alone says which space it defines, so it can be another's parent.
+    /// The load failure is not hidden either, since that file gets its own `JSON_INVALID`.
+    pub async fn from_files(files: &[BidsFile]) -> Self {
         use crate::entities::read_entities;
 
         let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
@@ -290,10 +295,18 @@ impl CoordsystemsAssociation {
             })
             .collect();
 
+        let mut parent_coordinate_systems = Vec::new();
+        for file in files {
+            let json = load_json(file).await.unwrap_or_default();
+            if let Some(parent) = json.get("ParentCoordinateSystem").and_then(Value::as_str) {
+                parent_coordinate_systems.push(parent.to_string());
+            }
+        }
+
         Self {
             paths,
             spaces,
-            parent_coordinate_systems: Vec::new(),
+            parent_coordinate_systems,
         }
     }
 }
@@ -335,7 +348,86 @@ impl AtlasDescriptionAssociation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstest::rstest;
     use serde_json::Value;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    /// The node the tree walk makes for a coordsystem file in `dir`, holding `body`. With no
+    /// `body` the file is not written, which is what a dangling git-annex symlink looks like
+    /// from here: listed by the walk, and impossible to read.
+    fn coordsystem_file(dir: &Path, name: &str, body: Option<&str>) -> BidsFile {
+        let absolute_path = dir.join(name);
+        if let Some(body) = body {
+            std::fs::write(&absolute_path, body).unwrap();
+        }
+        BidsFile {
+            name: name.to_string(),
+            path: format!("/sub-01/emg/{name}"),
+            absolute_path,
+        }
+    }
+
+    /// The loader fills every property the schema declares for `coordsystems`, and no other.
+    ///
+    /// `test_bids_associations_matches_schema` cannot show this: it deserializes values it
+    /// supplies itself, so it holds just as well for a property no loader ever sets. Such a
+    /// property fails nothing visibly. Every rule that selects on it is skipped, which is how
+    /// `EMG_COORD_SYS_PARENTS` went unreported.
+    #[tokio::test]
+    async fn the_coordsystems_loader_fills_every_property_the_schema_declares() {
+        let schema: Value = serde_json::from_str(bids_schema::SCHEMA_JSON).unwrap();
+        let declared: BTreeSet<&str> = schema["meta"]["context"]["properties"]["associations"]
+            ["properties"]["coordsystems"]["properties"]
+            .as_object()
+            .expect("the schema should declare the coordsystems properties")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let file = coordsystem_file(
+            dir.path(),
+            "sub-01_space-grid1_coordsystem.json",
+            Some(r#"{"ParentCoordinateSystem": "forearm"}"#),
+        );
+
+        let loaded = CoordsystemsAssociation::from_files(&[file]).await;
+
+        let loaded = serde_json::to_value(loaded).unwrap();
+        let filled: BTreeSet<&str> = loaded
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, value)| value.as_array().is_some_and(|items| !items.is_empty()))
+            .map(|(property, _)| property.as_str())
+            .collect();
+        assert_eq!(filled, declared);
+    }
+
+    /// A coordsystem file with no parent to give is passed over, and the files after it are
+    /// still read. It comes first here for that reason: a loader that gave up on it would lose
+    /// the parent that follows.
+    #[rstest]
+    #[case::names_no_parent(Some(r#"{"EMGCoordinateUnits": "mm"}"#))]
+    #[case::parent_is_not_a_string(Some(r#"{"ParentCoordinateSystem": 1}"#))]
+    #[case::malformed(Some("{"))]
+    #[case::unreadable(None)]
+    #[tokio::test]
+    async fn a_coordsystem_file_without_a_parent_is_passed_over(#[case] body: Option<&str>) {
+        let dir = tempfile::tempdir().unwrap();
+        let files = [
+            coordsystem_file(dir.path(), "sub-01_space-forearm_coordsystem.json", body),
+            coordsystem_file(
+                dir.path(),
+                "sub-01_space-grid1_coordsystem.json",
+                Some(r#"{"ParentCoordinateSystem": "forearm"}"#),
+            ),
+        ];
+
+        let loaded = CoordsystemsAssociation::from_files(&files).await;
+
+        assert_eq!(loaded.parent_coordinate_systems, ["forearm"]);
+    }
 
     #[test]
     fn test_bids_associations_matches_schema() {

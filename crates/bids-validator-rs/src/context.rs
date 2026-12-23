@@ -414,7 +414,7 @@ impl BidsContext {
             .collect();
         if !coordsystem_files.is_empty() {
             associations.coordsystems =
-                Some(CoordsystemsAssociation::from_files(&coordsystem_files));
+                Some(CoordsystemsAssociation::from_files(&coordsystem_files).await);
         }
         // Single-file associations: first hit per name → typed load (reads file content).
         let mut seen = std::collections::HashSet::new();

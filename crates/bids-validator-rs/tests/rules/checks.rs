@@ -103,6 +103,50 @@ async fn test_nifti_pe_direction_consistency() {
     assert!(has_pe_issue, "Expected NIFTI_PE_DIRECTION_CONSISTENCY");
 }
 
+/// An EMG coordinate system anchored in a parent that has no coordsystem file is reported, on the
+/// electrodes file.
+///
+/// A parent is named only *inside* a coordsystem file, so this holds only if the loader opens
+/// them. Going by their filenames alone leaves the rule's selector at zero, and a rule that is
+/// never selected looks exactly like a rule every dataset passes. The electrodes use `grid1`
+/// alone, which exists in both cases, to keep the sibling `EMG_COORD_SYS_MISMATCH` out of it.
+#[rstest]
+#[case::parent_has_no_file(&[], &["/sub-01/emg/sub-01_electrodes.tsv"])]
+#[case::parent_has_a_file(&["sub-01_space-forearm_coordsystem.json"], &[])]
+#[tokio::test]
+async fn an_emg_coordsystem_needs_its_parent_to_have_a_file(
+    #[case] parent_files: &[&str],
+    #[case] expected: &[&str],
+) {
+    let root = tempdir();
+    create_minimal_dataset(&root);
+    let emg_dir = root.join("sub-01").join("emg");
+    fs::create_dir_all(&emg_dir).unwrap();
+    fs::write(
+        emg_dir.join("sub-01_electrodes.tsv"),
+        "name\tx\ty\tcoordinate_system\nE1\t0\t0\tgrid1\n",
+    )
+    .unwrap();
+    fs::write(
+        emg_dir.join("sub-01_space-grid1_coordsystem.json"),
+        r#"{"ParentCoordinateSystem": "forearm"}"#,
+    )
+    .unwrap();
+    for name in parent_files {
+        fs::write(emg_dir.join(name), "{}").unwrap();
+    }
+
+    let issues = validate_dataset(&root).await;
+
+    let reported_on: Vec<&str> = issues
+        .issues
+        .iter()
+        .filter(|i| i.code == "EMG_COORD_SYS_PARENTS")
+        .map(|i| i.location.as_str())
+        .collect();
+    assert_eq!(reported_on, expected);
+}
+
 #[tokio::test]
 async fn test_dwi_missing_bvec() {
     let root = tempdir();
