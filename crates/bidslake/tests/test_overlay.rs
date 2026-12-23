@@ -684,3 +684,39 @@ fn an_overlay_may_declare_columns_for_a_recording_table() {
         "the overlay's declared column was dropped; `stim` was generated bare:\n{ddl}"
     );
 }
+
+/// An overlay that declares a field for `dataset_description.json` gives it a column there. The
+/// rule is one of the overlay's own, because what makes a rule count is the file it selects and
+/// not what it or its group is called.
+#[test]
+fn an_overlay_may_declare_a_dataset_description_field() {
+    let overlay = AppliedOverlay {
+        source: "labtest".to_string(),
+        content: serde_json::json!({
+            "objects": {
+                "metadata": {
+                    "LabProtocol": {
+                        "name": "LabProtocol",
+                        "display_name": "Lab protocol",
+                        "description": "The protocol the dataset was acquired under.\n",
+                        "type": "string"
+                    }
+                }
+            },
+            "rules": {
+                "json": {
+                    "labtest": {
+                        "lab_description": {
+                            "selectors": ["path == \"/dataset_description.json\""],
+                            "fields": { "LabProtocol": "optional" }
+                        }
+                    }
+                }
+            }
+        }),
+    };
+
+    let schema = Schema::load_with_overlays(None, &[overlay]).expect("overlay loads");
+
+    assert!(schema.declares("dataset_description", "LabProtocol"));
+}

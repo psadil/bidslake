@@ -564,15 +564,27 @@ fn ensure_link_tables(db: &BidsDb) -> Result<()> {
 
 /// Backfill `dataset_links`/`dataset_identity` from the `dataset_description` rows already
 /// in the catalog, so a database indexed before this feature is fully linked without a
-/// re-index. Mirrors `BidsParser::record_links`, but reads the stored columns instead of the
+/// re-index. Mirrors `BidsParser::record_links`, but reads the stored row instead of the
 /// live JSON. Returns the number of datasets processed.
 fn backfill_links(db: &BidsDb) -> Result<usize> {
+    // A field has a column only if the schema the catalog was built with declares it for this
+    // file (BIDS declares `DatasetLinks` since 1.11.0). Otherwise it is in `other_data`. Either
+    // way it reads back as text: a string as itself, anything else as JSON.
+    let stored = |field: &str| -> Result<String> {
+        Ok(if db.has_column("dataset_description", field)? {
+            format!("CAST(\"{field}\" AS VARCHAR)")
+        } else {
+            format!("other_data ->> '{field}'")
+        })
+    };
     type Row = (String, Option<String>, Option<String>, Option<String>);
     let rows: Vec<Row> = {
-        let mut stmt = db.conn.prepare(
-            "SELECT dataset_id, \"DatasetDOI\", \"SourceDatasets\", \
-             CAST(\"DatasetLinks\" AS VARCHAR) FROM dataset_description",
-        )?;
+        let mut stmt = db.conn.prepare(&format!(
+            "SELECT dataset_id, {}, {}, {} FROM dataset_description",
+            stored("DatasetDOI")?,
+            stored("SourceDatasets")?,
+            stored("DatasetLinks")?
+        ))?;
         let mapped = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,

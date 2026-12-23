@@ -239,3 +239,36 @@ fn dataset_description_is_keyed_by_dataset_id() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Every field BIDS declares for `dataset_description.json` has a column, so only a field it does
+/// not declare is left for `other_data`. `Keywords` and `Genetics` used to be left there too, when
+/// the columns were a list kept by hand.
+#[tokio::test]
+async fn only_an_undeclared_description_field_goes_to_other_data() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    common::write(
+        dir.path(),
+        "dataset_description.json",
+        br#"{"Name": "study", "BIDSVersion": "1.11.2", "Keywords": ["rest", "fMRI"],
+             "Genetics": {"Dataset": "https://example.org/g"}, "Custom": 1}"#,
+    );
+
+    let db = common::ingest(dir.path()).await?;
+
+    let stored: String = db.conn.query_row(
+        r#"SELECT json_object('Keywords', "Keywords"::JSON, 'Genetics', "Genetics",
+                              'other_data', other_data)::VARCHAR
+           FROM dataset_description"#,
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stored)?,
+        serde_json::json!({
+            "Keywords": ["rest", "fMRI"],
+            "Genetics": {"Dataset": "https://example.org/g"},
+            "other_data": {"Custom": 1},
+        })
+    );
+    Ok(())
+}

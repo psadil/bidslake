@@ -1,7 +1,9 @@
-//! End-to-end CLI checks for the overlay experimentation surfaces (`schema --diff`)
-//! and dataset-embedded overlay auto-discovery.
+//! End-to-end CLI checks for the overlay experimentation surfaces (`schema --diff`),
+//! dataset-embedded overlay auto-discovery, and `link init`.
 
+use bidslake::db::BidsDb;
 use rstest::rstest;
+use std::ffi::OsStr;
 use std::fs;
 use std::process::Command;
 
@@ -198,4 +200,70 @@ fn no_bidsignore_reveals_hidden_overlay_files() {
         revealed.contains("ingested: 1"),
         "--no-bidsignore should let the overlay ingest the hidden confounds:\n{revealed}"
     );
+}
+
+/// `link init` reads a dataset's links from its stored `dataset_description` row, and which of
+/// its fields have a column is up to the schema the catalog was built with. BIDS declares
+/// `DatasetLinks` for this file only since 1.11.0, so a catalog built with an older
+/// `--schema-path` holds it in `other_data`.
+#[test]
+fn link_init_reads_links_the_catalogs_schema_does_not_declare() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let dataset = dir.path().join("study");
+    fs::create_dir(&dataset)?;
+    fs::write(
+        dataset.join("dataset_description.json"),
+        r#"{"Name":"study","BIDSVersion":"1.10.1","DatasetLinks":{"fs":"https://example.org/fs"}}"#,
+    )?;
+    let mut schema: serde_json::Value = serde_json::from_str(bids_schema::SCHEMA_JSON)?;
+    schema["rules"]["json"]["dataset"]["dataset_description"]["fields"]
+        .as_object_mut()
+        .and_then(|fields| fields.remove("DatasetLinks"))
+        .expect("the bundled schema declares DatasetLinks");
+    let schema_path = dir.path().join("schema.json");
+    fs::write(&schema_path, schema.to_string())?;
+    let catalog = dir.path().join("catalog.duckdb");
+    let bidslake = |args: &[&OsStr]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bidslake"))
+            .args(args)
+            .output()
+            .expect("run bidslake");
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    bidslake(&[
+        "index".as_ref(),
+        "-i".as_ref(),
+        dataset.as_ref(),
+        "-o".as_ref(),
+        catalog.as_ref(),
+        "--schema-path".as_ref(),
+        schema_path.as_ref(),
+    ]);
+    // `index` recorded the link from the JSON itself; a catalog from before it did has none.
+    let catalog_path = catalog.to_str().expect("a UTF-8 temporary path");
+    BidsDb::new(catalog_path)?
+        .conn
+        .execute("DELETE FROM dataset_links", [])?;
+
+    bidslake(&[
+        "link".as_ref(),
+        "init".as_ref(),
+        "--database".as_ref(),
+        catalog.as_ref(),
+    ]);
+
+    let link: (String, String) = BidsDb::new(catalog_path)?.conn.query_row(
+        "SELECT link_name, declared_ref FROM dataset_links WHERE link_type = 'named'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(
+        link,
+        ("fs".to_string(), "https://example.org/fs".to_string())
+    );
+    Ok(())
 }
