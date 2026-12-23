@@ -222,21 +222,23 @@ COLUMNS: dict[str, dict[str, str]] = {
     },
     "dataset_description": {
         "dataset_id": "VARCHAR",
-        "Name": "VARCHAR",
-        "BIDSVersion": "VARCHAR",
-        "HEDVersion": "VARCHAR",
-        "DatasetType": "VARCHAR",
-        "License": "VARCHAR",
-        "Authors": "VARCHAR",
         "Acknowledgements": "VARCHAR",
-        "HowToAcknowledge": "VARCHAR",
-        "Funding": "VARCHAR",
-        "EthicsApprovals": "VARCHAR",
-        "ReferencesAndLinks": "VARCHAR",
+        "Authors": "VARCHAR",
+        "BIDSVersion": "VARCHAR",
         "DatasetDOI": "VARCHAR",
-        "GeneratedBy": "VARCHAR",
-        "SourceDatasets": "VARCHAR",
         "DatasetLinks": "JSON",
+        "DatasetType": "VARCHAR",
+        "EthicsApprovals": "VARCHAR",
+        "Funding": "VARCHAR",
+        "GeneratedBy": "VARCHAR",
+        "Genetics": "JSON",
+        "HEDVersion": "VARCHAR",
+        "HowToAcknowledge": "VARCHAR",
+        "Keywords": "VARCHAR",
+        "License": "VARCHAR",
+        "Name": "VARCHAR",
+        "ReferencesAndLinks": "VARCHAR",
+        "SourceDatasets": "VARCHAR",
         "other_data": "JSON",
     },
     "dataset_identity": {
@@ -1163,21 +1165,23 @@ class C:
 
     class dataset_description:
         dataset_id: pl.Expr = pl.col("dataset_id")
-        Name: pl.Expr = pl.col("Name")
-        BIDSVersion: pl.Expr = pl.col("BIDSVersion")
-        HEDVersion: pl.Expr = pl.col("HEDVersion")
-        DatasetType: pl.Expr = pl.col("DatasetType")
-        License: pl.Expr = pl.col("License")
-        Authors: pl.Expr = pl.col("Authors")
         Acknowledgements: pl.Expr = pl.col("Acknowledgements")
-        HowToAcknowledge: pl.Expr = pl.col("HowToAcknowledge")
-        Funding: pl.Expr = pl.col("Funding")
-        EthicsApprovals: pl.Expr = pl.col("EthicsApprovals")
-        ReferencesAndLinks: pl.Expr = pl.col("ReferencesAndLinks")
+        Authors: pl.Expr = pl.col("Authors")
+        BIDSVersion: pl.Expr = pl.col("BIDSVersion")
         DatasetDOI: pl.Expr = pl.col("DatasetDOI")
-        GeneratedBy: pl.Expr = pl.col("GeneratedBy")
-        SourceDatasets: pl.Expr = pl.col("SourceDatasets")
         DatasetLinks: pl.Expr = pl.col("DatasetLinks")
+        DatasetType: pl.Expr = pl.col("DatasetType")
+        EthicsApprovals: pl.Expr = pl.col("EthicsApprovals")
+        Funding: pl.Expr = pl.col("Funding")
+        GeneratedBy: pl.Expr = pl.col("GeneratedBy")
+        Genetics: pl.Expr = pl.col("Genetics")
+        HEDVersion: pl.Expr = pl.col("HEDVersion")
+        HowToAcknowledge: pl.Expr = pl.col("HowToAcknowledge")
+        Keywords: pl.Expr = pl.col("Keywords")
+        License: pl.Expr = pl.col("License")
+        Name: pl.Expr = pl.col("Name")
+        ReferencesAndLinks: pl.Expr = pl.col("ReferencesAndLinks")
+        SourceDatasets: pl.Expr = pl.col("SourceDatasets")
         other_data: pl.Expr = pl.col("other_data")
 
     class dataset_identity:

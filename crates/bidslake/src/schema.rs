@@ -59,9 +59,9 @@
 //! # Tables
 //!
 //! - **`dataset_description`** — one row per dataset. PK `dataset_id`. Mirrors
-//!   `dataset_description.json`, whose fields keep their verbatim BIDS names
-//!   (`Name`, `BIDSVersion`, `License`, …), plus `other_data`. A dataset with no
-//!   description of its own still gets a row, holding only its id.
+//!   `dataset_description.json`: a column per field the BIDS schema's rules declare for
+//!   that file, verbatim-named (`Name`, `BIDSVersion`, `License`, …), plus `other_data`.
+//!   A dataset with no description of its own still gets a row, holding only its id.
 //! - **`dataset_roots`** — the ingest roots a dataset was built from, PK
 //!   `(dataset_id, root_uri)`, plus the [`Tenure`] asserted over each. One row for an
 //!   ordinary dataset, N for subject-sharded pipeline output (ADR 0005). `root_uri` +
@@ -247,6 +247,7 @@
 //! concept, join `sidecars` to `all_files` on `file_id`; entity values are raw, so join
 //! to `participants` with `'sub-' || f.sub = p.participant_id`.
 
+mod description;
 pub mod dynamic;
 pub mod ingestion;
 pub mod recording;
