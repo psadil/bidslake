@@ -203,6 +203,16 @@ pub fn count(db: &BidsDb, table: &str) -> Result<i64> {
     Ok(db.conn.query_row(&sql, [], |r| r.get(0))?)
 }
 
+/// `table`'s primary-key columns, in key order. Empty for a table without a primary key.
+pub fn primary_key(db: &BidsDb, table: &str) -> Result<Vec<String>> {
+    let mut stmt = db.conn.prepare(
+        "SELECT unnest(constraint_column_names) FROM duckdb_constraints() \
+         WHERE table_name = ? AND constraint_type = 'PRIMARY KEY'",
+    )?;
+    let columns = stmt.query_map([table], |r| r.get(0))?;
+    Ok(columns.collect::<duckdb::Result<_>>()?)
+}
+
 /// How many primary **data files** the catalog holds.
 ///
 /// The thing tests used to spell `count(db, "scans")`, then `WHERE kind = 'data'`. Since

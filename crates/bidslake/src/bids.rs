@@ -559,11 +559,11 @@ const READER_ROW_WINDOW: usize = 20_000;
 /// `read_csv([f1,…,fN])` INSERT rather than N, which amortizes the fixed per-file `read_csv`
 /// setup — open, plan, state-machine build and teardown — over the whole group.
 ///
-/// **Every** routed tabular file is deferred, whatever its [`RowIdentity`]. The keyed tables
-/// (`participants`/`sessions`/`scans`) need a per-file value the batch cannot derive from the
-/// rows themselves, so it travels with the file in [`Self::aux`]; and because batching moves
-/// their reads to after the walk has synthesized its stub rows, they insert with
-/// `INSERT OR REPLACE` so the file's own row wins (see [`BidsParser::flush_tabular`]).
+/// **Every** routed tabular file is deferred, whatever its [`RowIdentity`]. `sessions` and
+/// `scans` need a per-file value the batch cannot derive from the rows themselves, so it
+/// travels with the file in [`Self::aux`]; and because batching moves the keyed tables' reads
+/// to after the walk has synthesized its stub rows, they insert with `INSERT OR REPLACE` so
+/// the file's own row wins (see [`BidsParser::flush_tabular`]).
 struct PendingTabular {
     spec: TableSpec,
     /// Dataset-relative path (→ `file_path`).
@@ -2510,16 +2510,27 @@ impl BidsParser {
                         // column relative to the directory it sits in; a session table
                         // stamps the subject it belongs to. Both vary per file, so they
                         // travel with it into the batch's path map.
-                        let aux = match spec.identity {
+                        let aux = match &spec.identity {
                             RowIdentity::PerFile => rel_path
                                 .rsplit_once('/')
                                 .map(|(dir, _)| dir)
                                 .unwrap_or("")
                                 .to_string(),
-                            RowIdentity::PerEntity if spec.table != "participants" => entities
-                                .get("sub")
-                                .map(|s| format!("sub-{s}"))
-                                .unwrap_or_default(),
+                            RowIdentity::PerEntity {
+                                per_subject: true, ..
+                            } => {
+                                let Some(sub) = entities.get("sub") else {
+                                    eprintln!(
+                                        "Warning: {rel_path} names no subject, so its rows have \
+                                         no key in {}; none are ingested",
+                                        spec.table
+                                    );
+                                    self.walk_status
+                                        .insert(rel_path.to_string(), TabularStatus::Failed);
+                                    return Ok(());
+                                };
+                                format!("sub-{sub}")
+                            }
                             _ => String::new(),
                         };
                         self.pending_tabular.push(PendingTabular {
@@ -2627,9 +2638,9 @@ impl BidsParser {
                     .collect();
 
                 // Re-index idempotency for keyless row tables: clear these files' prior rows
-                // in one DELETE before re-inserting. Keyed tables (participants, sessions,
-                // scans) have a primary key to collide on instead, and resolve it on insert
-                // with `INSERT OR REPLACE` — see the verb below.
+                // in one DELETE before re-inserting. Keyed tables have a primary key to collide
+                // on instead, and resolve it on insert with `INSERT OR REPLACE` — see the verb
+                // below.
                 if matches!(spec.identity, RowIdentity::PerRow) {
                     // Scoped by `file_id`, which already carries the dataset and the root —
                     // so a re-index of one root of a multi-root dataset cannot reach another
@@ -2687,6 +2698,8 @@ impl BidsParser {
                 // it sees, and this flush runs after it — so the two do collide on the primary
                 // key, and the verb is what decides the winner. `OR REPLACE` states that
                 // precedence outright rather than leaving it to whichever row is written first.
+                // It decides between two roots' copies of one `participants.tsv` or
+                // `samples.tsv` too: the root indexed last wins.
                 let verb = match spec.identity {
                     RowIdentity::PerRow => "INSERT",
                     _ => "INSERT OR REPLACE",
@@ -3624,7 +3637,7 @@ impl<'a> ReadColumns<'a> {
 ///
 /// This is the **headerless continuous-recording** path, and its only caller is
 /// [`BidsParser::ingest_recording`] — every header-bearing file is deferred and written by
-/// [`build_tabular_batch_select`] instead, so nothing keyed (`participants`/`sessions`/`scans`)
+/// [`build_tabular_batch_select`] instead, so nothing keyed (`participants`, `scans`, …)
 /// reaches here. Hence the plain `RowIdentity::PerRow` shape: a recording is one row per
 /// sample, keyed by nothing.
 ///
@@ -3763,8 +3776,8 @@ fn build_tabular_batch_select(
     // Only a per-row table has a `row_idx` for an order to be recorded in, so only a per-row
     // table can want an order-preserving read. That matters rather than being tidy: preserving
     // order costs holding the whole read in a materialized CTE *and* two window passes over it,
-    // and `Ingestion::ordered` defaults to true — so without this the keyed tables (`scans`,
-    // `sessions`, `participants`) would pay both to compute a `__grn` their arms never select.
+    // and `Ingestion::ordered` defaults to true — so without this the keyed tables would pay
+    // both to compute a `__grn` their arms never select.
     let preserve_order = preserve_order && matches!(spec.identity, RowIdentity::PerRow);
 
     // The file's columns under the names the read gives them (see [`ReadColumns`]), and how the
@@ -3779,8 +3792,30 @@ fn build_tabular_batch_select(
     // The file's own columns this select reads, by the names the read gives them. Collected so
     // the order-preserving subquery below can project just these — see the comment there.
     let mut referenced: Vec<&str> = Vec::new();
+    // The condition each part of an entity's key puts on a row.
+    let mut has_key: Vec<String> = Vec::new();
 
-    match spec.identity {
+    // The value of a declared column. In an entity table an id is always spelled with its BIDS
+    // prefix, even where the file leaves it out, so that the row lands on the one the walk or
+    // another root wrote for that entity, and `derived_from` matches the `sample_id` it names. A
+    // blank id is missing, as `n/a` is. The per-row tables keep the file's own text.
+    let is_entity_table = matches!(spec.identity, RowIdentity::PerEntity { .. });
+    let value = |c: &ColumnSpec, alias: &str| {
+        let col = raw(alias);
+        match &c.id_prefix {
+            Some(prefix) if is_entity_table => {
+                let prefix = sql_lit(prefix);
+                format!(
+                    "CASE WHEN starts_with({col}, {prefix}) THEN {col} \
+                     ELSE {prefix} || NULLIF({col}, '') END"
+                )
+            }
+            _ if needs_try_cast(&c.sql_type) => format!("TRY_CAST({col} AS {})", c.sql_type),
+            _ => col,
+        }
+    };
+
+    match &spec.identity {
         // One row per data file, named by the table's own `filename` column, relative
         // to the directory the `scans.tsv` sits in — which is `m.aux`.
         RowIdentity::PerFile => {
@@ -3798,31 +3833,25 @@ fn build_tabular_batch_select(
                 selects.push("fr.file_id AS file_id".to_string());
             }
         }
-        RowIdentity::PerEntity if spec.table == "participants" => {
+        RowIdentity::PerEntity { key, per_subject } => {
             // Entity tables are dataset-keyed, not file-keyed: a participant is a property of
             // the dataset, and lives on whether or not any one file mentions them.
             selects.push(format!("{} AS dataset_id", sql_lit(dataset_id)));
-            structural.insert("participant_id");
-            if let Some(alias) = cols.alias_of("participant_id") {
-                referenced.push(alias);
-                let id = raw(alias);
-                selects.push(format!(
-                    "CASE WHEN {id} LIKE 'sub-%' THEN {id} ELSE 'sub-' || {id} END AS participant_id"
-                ));
+            // The subject the file belongs to, from its filename.
+            if *per_subject {
+                selects.push("m.aux AS participant_id".to_string());
             }
-        }
-        RowIdentity::PerEntity => {
-            selects.push(format!("{} AS dataset_id", sql_lit(dataset_id)));
-            structural.insert("session_id");
-            if let Some(alias) = cols.alias_of("session_id") {
-                referenced.push(alias);
-                let id = raw(alias);
-                selects.push(format!(
-                    "CASE WHEN {id} LIKE 'ses-%' THEN {id} ELSE 'ses-' || {id} END AS session_id"
-                ));
+            for c in key {
+                structural.insert(&c.name);
+                // Without the column the insert has no key to write. It fails to bind, and the
+                // file is recorded `failed`.
+                if let Some(alias) = cols.alias_of(&c.name) {
+                    referenced.push(alias);
+                    let id = value(c, alias);
+                    has_key.push(format!("{id} IS NOT NULL"));
+                    selects.push(format!("{id} AS {}", quote_ident(&c.name)));
+                }
             }
-            // The subject the sessions file belongs to, from its filename.
-            selects.push("NULLIF(m.aux, '') AS participant_id".to_string());
         }
         RowIdentity::PerRow => {
             selects.push("m.fid AS file_id".to_string());
@@ -3850,12 +3879,7 @@ fn build_tabular_batch_select(
             continue; // omitted → BY NAME leaves it NULL
         };
         referenced.push(alias);
-        let (col, q) = (raw(alias), quote_ident(&c.name));
-        if needs_try_cast(&c.sql_type) {
-            selects.push(format!("TRY_CAST({col} AS {}) AS {q}", c.sql_type));
-        } else {
-            selects.push(format!("{col} AS {q}"));
-        }
+        selects.push(format!("{} AS {}", value(c, alias), quote_ident(&c.name)));
     }
 
     // Everything else → other_data JSON, keyed by the file's own names. Identical column set
@@ -3967,9 +3991,18 @@ fn build_tabular_batch_select(
         String::new()
     };
 
+    // A row that lacks part of its key names no entity, so it is dropped like any other
+    // malformed row. Inserting it would violate the primary key, which aborts the whole ingest.
+    let keyed_only = if has_key.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", has_key.join(" AND "))
+    };
+
     let sql = format!(
         "SELECT {selects} FROM {from} \
-         JOIN (VALUES {map_values}) AS m(abs, rel, aux, fid) ON raw.__src = m.abs{registry_join}",
+         JOIN (VALUES {map_values}) AS m(abs, rel, aux, fid) ON raw.__src = m.abs{registry_join}\
+         {keyed_only}",
         selects = selects.join(", "),
     );
     (sql, extras.into_iter().map(str::to_string).collect())
@@ -4373,7 +4406,11 @@ mod tests {
         assert!(!unordered.contains("row_idx"), "{unordered}");
 
         // Keyed tables carry no row_idx → never numbered, even with preserve_order.
-        let pk = batched(&spec("participants", RowIdentity::PerEntity), true);
+        let entity = RowIdentity::PerEntity {
+            key: Vec::new(),
+            per_subject: false,
+        };
+        let pk = batched(&spec("participants", entity), true);
         assert!(!pk.contains("parallel=false"), "{pk}");
         assert!(!pk.contains("MATERIALIZED"), "{pk}");
         assert!(!pk.contains("row_idx"), "{pk}");
@@ -4384,6 +4421,7 @@ mod tests {
             key: "rot_x".to_string(),
             name: "rot_x".to_string(),
             sql_type: "DOUBLE".to_string(),
+            id_prefix: None,
         }];
         let par = "run-1.feat/mc/prefiltered_func_data_mcf.par";
         let pending = PendingMatrix {
@@ -4470,6 +4508,7 @@ mod tests {
                 key: "trans_x__confounds".to_string(),
                 name: "trans_x".to_string(),
                 sql_type: "DOUBLE".to_string(),
+                id_prefix: None,
             }],
             identity: RowIdentity::PerRow,
             file_based: true,

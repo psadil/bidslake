@@ -615,14 +615,12 @@ class PhysioEvents(Base):
 
 class Samples(Base):
     __tablename__ = "samples"
-    # A view has no declared key; this one exists only to satisfy the mapper.
 
-    file_id: Mapped[str] = mapped_column(String, primary_key=True)
-    row_idx: Mapped[int | None] = mapped_column(BigInteger)
+    dataset_id: Mapped[str] = mapped_column(String, primary_key=True)
+    sample_id: Mapped[str] = mapped_column(String, primary_key=True)
+    participant_id: Mapped[str] = mapped_column(String, primary_key=True)
     derived_from: Mapped[str | None] = mapped_column(String)
-    participant_id: Mapped[str | None] = mapped_column(String)
     pathology: Mapped[str | None] = mapped_column(String)
-    sample_id: Mapped[str | None] = mapped_column(String)
     sample_type: Mapped[str | None] = mapped_column(String)
     other_data: Mapped[str | None] = mapped_column(String)
 

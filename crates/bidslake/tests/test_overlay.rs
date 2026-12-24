@@ -9,8 +9,9 @@
 
 mod common;
 
+use bidslake::db::BidsDb;
 use bidslake::schema::{AppliedOverlay, Ingestion, Schema};
-use common::{count, ingest_with_schema};
+use common::{count, ingest_with_schema, primary_key, write};
 use rstest::rstest;
 use std::fs;
 use std::path::Path;
@@ -683,6 +684,129 @@ fn an_overlay_may_declare_columns_for_a_recording_table() {
         ddl.contains("stim_signal"),
         "the overlay's declared column was dropped; `stim` was generated bare:\n{ddl}"
     );
+}
+
+/// An overlay may add a column to a BIDS file with a rule of its own, and need not repeat the
+/// `index_columns` that BIDS already declares for that file, nor select it the way BIDS does.
+/// Rules are read in the order of their group's name, so this one comes before BIDS's. Taking the
+/// key from it alone would leave `participants` without one, and `sessions` with one row per
+/// subject.
+#[rstest]
+#[case::participants(
+    "Participants",
+    &["path == \"/participants.tsv\""],
+    &["dataset_id", "participant_id"]
+)]
+#[case::participants_by_suffix(
+    "Participants",
+    &["suffix == \"participants\""],
+    &["dataset_id", "participant_id"]
+)]
+#[case::samples(
+    "Samples",
+    &["path == \"/samples.tsv\""],
+    &["dataset_id", "sample_id", "participant_id"]
+)]
+#[case::sessions(
+    "Sessions",
+    &["suffix == \"sessions\"", "extension == \".tsv\""],
+    &["dataset_id", "participant_id", "session_id"]
+)]
+fn an_overlay_may_add_a_column_without_repeating_the_key(
+    #[case] rule: &str,
+    #[case] selectors: &[&str],
+    #[case] expected: &[&str],
+) -> anyhow::Result<()> {
+    let overlay = AppliedOverlay {
+        source: "labtest".to_string(),
+        content: serde_json::json!({
+            "objects": {
+                "columns": {
+                    "lab_score": {
+                        "name": "lab_score",
+                        "display_name": "Lab score",
+                        "description": "A score only this lab records.\n",
+                        "type": "integer"
+                    }
+                }
+            },
+            "rules": {
+                "tabular_data": {
+                    "labtest": {
+                        rule: {
+                            "selectors": selectors,
+                            "columns": { "lab_score": "optional" },
+                            "additional_columns": "allowed"
+                        }
+                    }
+                }
+            }
+        }),
+    };
+    let db = BidsDb::new(":memory:")?;
+    db.create_tables(&Schema::load_with_overlays(None, &[overlay])?)?;
+
+    let key = primary_key(&db, &rule.to_lowercase())?;
+
+    assert_eq!(key, expected);
+    Ok(())
+}
+
+/// An overlay's table is keyed the way the base schema's are, because the key comes from the
+/// rule's `index_columns` and not from the table's name. So the second row for group 2 adds
+/// none. The key here is a number under a header that SQL reserves, so it has to be typed and
+/// quoted like any other column, and a value that is no number leaves its row without a key.
+#[tokio::test]
+async fn an_overlay_may_declare_a_table_keyed_by_its_index_columns() -> anyhow::Result<()> {
+    let overlay = AppliedOverlay {
+        source: "labtest".to_string(),
+        content: serde_json::json!({
+            "objects": {
+                "columns": {
+                    "group__labtest": {
+                        "name": "group",
+                        "display_name": "Group",
+                        "description": "The number of a study group.\n",
+                        "type": "integer"
+                    }
+                }
+            },
+            "rules": {
+                "tabular_data": {
+                    "labtest": {
+                        "Groups": {
+                            "selectors": ["path == \"/groups.tsv\""],
+                            "columns": { "group__labtest": "required" },
+                            "index_columns": ["group__labtest"],
+                            "additional_columns": "allowed"
+                        }
+                    }
+                }
+            }
+        }),
+    };
+    let schema = Schema::load_with_overlays(None, &[overlay])?;
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        "dataset_description.json",
+        br#"{"Name": "labtest", "BIDSVersion": "1.11.0"}"#,
+    );
+    write(
+        dir.path(),
+        "groups.tsv",
+        b"group\tlabel\n1\ta\n2\tb\n2\tc\nx\td\n",
+    );
+
+    let db = ingest_with_schema(dir.path(), schema).await?;
+
+    let groups: Vec<i64> = db
+        .conn
+        .prepare("SELECT \"group\" FROM groups ORDER BY 1")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(groups, [1, 2]);
+    Ok(())
 }
 
 /// An overlay that declares a field for `dataset_description.json` gives it a column there. The

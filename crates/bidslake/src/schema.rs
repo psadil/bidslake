@@ -90,8 +90,15 @@
 //! - **`participants`** — one row per subject. PK `(dataset_id, participant_id)`.
 //!   Columns from the BIDS participants schema (`age`, `sex`, `handedness`, …).
 //!   From `participants.tsv` and implicit `sub-` entities.
+//! - **`samples`** — one row per sample, from `samples.tsv`. PK
+//!   `(dataset_id, sample_id, participant_id)`. No foreign key to `participants`: a
+//!   `samples.tsv` may name a participant that nothing else in the dataset does.
 //! - **`sessions`** — one row per subject-session. PK
 //!   `(dataset_id, session_id, participant_id)`.
+//!
+//!   The ids in these three tables always carry their BIDS prefix (`sub-01`, `sample-A`,
+//!   `ses-pre`), even where the TSV leaves it out. A row that lacks part of its key is not
+//!   stored.
 //! - **`scans`** — the `scans.tsv` satellite, and *not* a file registry despite the name
 //!   BIDS gives it: acquisition metadata (`acq_time`, `HED`, `other_data`) for the data
 //!   files a `scans.tsv` describes, PK `file_id`. Built the way `sessions` is — from the
@@ -118,7 +125,7 @@
 //!   events by `onset`; events sharing one have no tiebreak.
 //! - **Per-modality tabular tables** — one per `rules.tabular_data` rule, named
 //!   for it: `eeg_channels`/`meg_channels`/…, `eeg_electrodes`/…, `nirs_optodes`,
-//!   `blood`, `asl_context`, `behavioral`, `samples`, `phenotype`, `descriptions`,
+//!   `blood`, `asl_context`, `behavioral`, `phenotype`, `descriptions`,
 //!   `segmentation_lookup`. Each has `(file_id, row_idx)` — the `file_id` of the `.tsv`
 //!   the rows came from — plus the rule's typed columns and `other_data`. They carry no
 //!   concept columns of their own; join `all_files` on `file_id` for those.
@@ -220,6 +227,7 @@
 //!   ├── dataset_roots (dataset_id, root_uri)   where the dataset was walked from
 //!   ├── participants (dataset_id, participant_id)
 //!   │     └── sessions (dataset_id, session_id, participant_id)
+//!   ├── samples (dataset_id, sample_id, participant_id)
 //!   ├── file_registry (file_id)  ⇒ all_files (VIEW)   + the BIDS-concept columns
 //!   │     ├── scans             (file_id)              FOREIGN KEY → file_registry
 //!   │     ├── sidecars          (file_id)              FOREIGN KEY

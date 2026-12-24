@@ -16,8 +16,11 @@
 //!   schema-internal identifier (`acq_time__scans`, `name__channels`); the real TSV
 //!   header is `objects.columns[key].name` (`acq_time`, `name`). **Never** strip the
 //!   `__` suffix to guess the header — `source__optodes`'s name is `source_type`.
-//! - `index_columns` / `initial_columns` — column *ordering* hints (always a subset
-//!   of `columns`; not used as primary keys, see the crate docs on row identity).
+//! - `initial_columns` — the columns a file must start with, in order. Here they only
+//!   order the table's columns.
+//! - `index_columns` — the columns that uniquely identify a row *within one file*. They
+//!   are the table's key only where the rule also pins that one file by `path`, as for
+//!   `participants.tsv` and `samples.tsv` (see [`RowIdentity`]).
 //!
 //! The lone structural wrinkle: the `derivatives` group nests one level deeper
 //! (`derivatives.common_derivatives.{SegmentationLookup,Descriptions}`). [`Tabular`]
@@ -33,7 +36,8 @@
 //! add columns. [`Tabular::load`] groups rules whose *identity* selectors (suffix /
 //! datatype / extension / path, i.e. everything except the `sidecar.*` and
 //! `DatasetType` conditions) are equal, so each group yields exactly one
-//! [`TableSpec`] whose columns are the union across the group.
+//! [`TableSpec`] whose columns are the union across the group. Groups that name the
+//! same table are one group, so a table is never defined twice.
 
 use super::dynamic::{json_type_to_sql, to_snake_case};
 use serde_json::{Value, json};
@@ -48,6 +52,9 @@ pub struct ColumnSpec {
     pub name: String,
     /// The DuckDB column type (`TEXT`, `DOUBLE`, `BIGINT`, `BOOLEAN`, …).
     pub sql_type: String,
+    /// The entity prefix the schema's `pattern` puts on every value of the column: `sub-` for
+    /// `participant_id`, whose pattern is `^sub-[0-9a-zA-Z+]+$`. `None` for any other column.
+    pub id_prefix: Option<String>,
 }
 
 /// A single `selectors` predicate. Only the forms that actually occur under
@@ -178,6 +185,9 @@ pub struct TabularRule {
     pub selectors_raw: Vec<String>,
     /// Columns in a stable order: `initial_columns` first, then the rest by key.
     pub columns: Vec<ColumnSpec>,
+    /// The rule's `index_columns`, in the schema's order: what identifies a row within one
+    /// file. Empty where the rule declares none.
+    pub index_columns: Vec<ColumnSpec>,
 }
 
 impl TabularRule {
@@ -198,6 +208,13 @@ impl TabularRule {
             Selector::Datatype(d) => Some(d.as_str()),
             _ => None,
         })
+    }
+
+    /// Whether this rule can match only one file per root, because it names that file by `path`.
+    fn pins_one_file(&self) -> bool {
+        self.selectors
+            .iter()
+            .any(|s| matches!(s, Selector::Path(_)))
     }
 
     /// Whether this rule's selectors name `suffix` — via `suffix == "x"` or
@@ -224,16 +241,29 @@ impl TabularRule {
     }
 }
 
-/// How a table's rows are keyed. Governs the DDL (PK, `file_path`/`row_idx`) and
-/// the idempotency strategy at ingest.
+/// How a table's rows are keyed. Governs the DDL (the primary key and the structural
+/// columns) and the idempotency strategy at ingest.
+///
+/// It follows from the rules' `index_columns`, which identify a row *within one file*. A rule
+/// that pins a single file by `path` needs nothing more: its `index_columns` identify a row in
+/// the whole dataset, which may ship that file from several roots (docs/adr/0005). Any other
+/// rule matches many files, so its key needs something from outside the file that the rule does
+/// not state. `sessions` and `scans` have such a key; every other table gets a row per line.
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::enum_variant_names)] // Per{File,Entity,Row} reads clearly as a set
 pub enum RowIdentity {
-    /// One row per imaging file; `scans` — PK `(dataset_id, file_path)`, the
-    /// registry every `sidecars` row references.
+    /// One row per data file (`scans`): the file its `filename` column names, by `file_id`.
     PerFile,
-    /// Entity-keyed; `participants`/`sessions` — no `file_path`/`row_idx`.
-    PerEntity,
+    /// One row per entity of the dataset (`participants`, `samples`, `sessions`), whichever
+    /// root's file describes it. No `file_id`/`row_idx`.
+    PerEntity {
+        /// The rule's `index_columns`, which with `dataset_id` make up the primary key.
+        key: Vec<ColumnSpec>,
+        /// Whether each file lists the entities of one subject, so that `key` is unique only
+        /// within a subject (`sessions`). The subject comes from the file's name and joins the
+        /// primary key as `participant_id`.
+        per_subject: bool,
+    },
     /// One row per source line — the default for data tables. No PK; carries a
     /// `row_idx` ordinal.
     PerRow,
@@ -254,16 +284,12 @@ pub struct TableSpec {
     ///
     /// Not the same list as the emitted DDL. The generator drops entries a structural column
     /// already carries — `filename` on a [`RowIdentity::PerFile`] table *is* the registry's
-    /// path, `participant_id`/`session_id` on an entity table are primary-key columns — and
-    /// prepends the structural columns themselves. Nor is it the columns a *file* has: a
-    /// header no rule declares is the ingestion policy's business, landing in `other_data` or
-    /// in `tabular_undeclared_columns`.
+    /// path, and an entity table's `index_columns` are primary-key columns — and prepends the
+    /// structural columns themselves. Nor is it the columns a *file* has: a header no rule
+    /// declares is the ingestion policy's business, landing in `other_data` or in
+    /// `tabular_undeclared_columns`.
     pub columns: Vec<ColumnSpec>,
     /// How rows are keyed, and so which primary key and structural columns the DDL gets.
-    /// Decided by a fixed policy on the table *name*, not by anything in `rules.tabular_data`,
-    /// which does not express it: `participants`/`sessions` are entity-keyed, `scans` is
-    /// file-keyed, and everything else — including any table a future rule adds — is
-    /// [`RowIdentity::PerRow`].
     pub identity: RowIdentity,
     /// Whether the table has a `file_path` column (and thus gets the generated
     /// virtual BIDS-concept columns). True for everything except entity tables.
@@ -498,23 +524,16 @@ fn parse_rule(id: &str, rule: &serde_json::Map<String, Value>, columns_obj: &Val
     }
 
     let columns = ordered
+        .iter()
+        .map(|key| column_spec(key, columns_obj))
+        .collect();
+    let index_columns = rule
+        .get("index_columns")
+        .and_then(|v| v.as_array())
         .into_iter()
-        .map(|key| {
-            let def = columns_obj.get(&key);
-            let name = def
-                .and_then(|d| d.get("name"))
-                .and_then(|v| v.as_str())
-                .unwrap_or(&key)
-                .to_string();
-            let sql_type = def
-                .map(json_type_to_sql)
-                .unwrap_or_else(|| "TEXT".to_string());
-            ColumnSpec {
-                key,
-                name,
-                sql_type,
-            }
-        })
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .map(|key| column_spec(key, columns_obj))
         .collect();
 
     TabularRule {
@@ -522,10 +541,35 @@ fn parse_rule(id: &str, rule: &serde_json::Map<String, Value>, columns_obj: &Val
         selectors,
         selectors_raw,
         columns,
+        index_columns,
     }
 }
 
-/// Group rules into tables by identity, unioning columns across each group.
+/// Resolve a column key against `objects.columns`.
+fn column_spec(key: &str, columns_obj: &Value) -> ColumnSpec {
+    let def = columns_obj.get(key);
+    let text = |field: &str| def.and_then(|d| d.get(field)).and_then(|v| v.as_str());
+    ColumnSpec {
+        key: key.to_string(),
+        name: text("name").unwrap_or(key).to_string(),
+        sql_type: def
+            .map(json_type_to_sql)
+            .unwrap_or_else(|| "TEXT".to_string()),
+        id_prefix: text("pattern").and_then(id_prefix),
+    }
+}
+
+/// The entity prefix a column's `pattern` starts with: `sub-` for `^sub-[0-9a-zA-Z+]+$`.
+fn id_prefix(pattern: &str) -> Option<String> {
+    let (entity, _label) = pattern.strip_prefix('^')?.split_once('-')?;
+    let is_name = !entity.is_empty() && entity.chars().all(|c| c.is_ascii_alphanumeric());
+    is_name.then(|| format!("{entity}-"))
+}
+
+/// Group rules into tables, unioning columns across each group.
+///
+/// Rules belong together when they select the same files, and also when they name the same table:
+/// an overlay's `Participants` rule may select `participants.tsv` in another way than BIDS's.
 fn build_tables(rules: &[TabularRule]) -> (Vec<TableSpec>, HashMap<String, usize>) {
     // Preserve first-seen order of identity keys for stable output.
     let mut order: Vec<String> = Vec::new();
@@ -539,25 +583,45 @@ fn build_tables(rules: &[TabularRule]) -> (Vec<TableSpec>, HashMap<String, usize
         groups.get_mut(&key).unwrap().push(i);
     }
 
-    let mut tables = Vec::new();
-    let mut rule_table = HashMap::new();
-    for key in &order {
-        let members = &groups[key];
-        // Base rule = fewest selectors (i.e. no conditions); it names the table
-        // and its columns come first.
-        let base = *members
+    // Base rule = fewest selectors (i.e. no conditions); it names the table
+    // and its columns come first.
+    let base_rule = |members: &[usize]| {
+        *members
             .iter()
             .min_by_key(|&&i| rules[i].selectors.len())
-            .unwrap();
-        let table = table_name(&rules[base].id, rules[base].datatype());
-        let identity = row_identity(&table);
-        let file_based = identity != RowIdentity::PerEntity;
+            .unwrap()
+    };
+    let mut named: Vec<(String, Vec<usize>)> = Vec::new();
+    for key in &order {
+        let members = &groups[key];
+        let base = &rules[base_rule(members)];
+        let table = table_name(&base.id, base.datatype());
+        match named.iter_mut().find(|(name, _)| *name == table) {
+            Some((_, all)) => all.extend(members),
+            None => named.push((table, members.clone())),
+        }
+    }
+
+    let mut tables = Vec::new();
+    let mut rule_table = HashMap::new();
+    for (table, members) in named {
+        let base = base_rule(&members);
+        let ordered_members: Vec<usize> = std::iter::once(base)
+            .chain(members.iter().copied().filter(|&i| i != base))
+            .collect();
+
+        // One rule's `index_columns` hold for the whole table. The base need not be the one that
+        // declares them: an overlay's rule may only add a column, and still come before BIDS's.
+        let keyed_by = ordered_members
+            .iter()
+            .map(|&i| &rules[i])
+            .find(|r| !r.index_columns.is_empty());
+        let identity = row_identity(&table, keyed_by);
+        let file_based = !matches!(identity, RowIdentity::PerEntity { .. });
 
         // Union columns: base first, then overlays, deduped by resolved name.
         let mut columns: Vec<ColumnSpec> = Vec::new();
         let mut by_name: HashMap<String, usize> = HashMap::new();
-        let ordered_members =
-            std::iter::once(base).chain(members.iter().copied().filter(|&i| i != base));
         let mut rule_ids = Vec::new();
         for i in ordered_members {
             rule_ids.push(rules[i].id.clone());
@@ -608,13 +672,25 @@ fn table_name(rule_id: &str, datatype: Option<&str>) -> String {
     name
 }
 
-/// Policy: which tables are entity-keyed or file-registry tables rather than the
-/// per-row default. This is BIDS structural knowledge (participants/sessions are
-/// entities; `scans` is the imaging-file registry) not expressible in
-/// `rules.tabular_data`.
-fn row_identity(table: &str) -> RowIdentity {
+/// How `table` is keyed, given the rule that declares its `index_columns` (see [`RowIdentity`]).
+///
+/// The two tables named here are BIDS structural knowledge that `rules.tabular_data` does not
+/// state: a `sessions.tsv` lists one subject's sessions, and a `scans.tsv` lists data files.
+fn row_identity(table: &str, keyed_by: Option<&TabularRule>) -> RowIdentity {
+    let key = keyed_by
+        .map(|r| r.index_columns.clone())
+        .unwrap_or_default();
+    if keyed_by.is_some_and(TabularRule::pins_one_file) {
+        return RowIdentity::PerEntity {
+            key,
+            per_subject: false,
+        };
+    }
     match table {
-        "participants" | "sessions" => RowIdentity::PerEntity,
+        "sessions" => RowIdentity::PerEntity {
+            key,
+            per_subject: true,
+        },
         "scans" => RowIdentity::PerFile,
         _ => RowIdentity::PerRow,
     }
@@ -740,6 +816,83 @@ mod tests {
             Selector::parse("entities.subject == \"01\""),
             Selector::Unsupported(_)
         ));
+    }
+
+    /// `index_columns` identify a row within one file, so they key a table only where the rule
+    /// pins that file. Without any, a pinned file's rows have nothing to be keyed by but their
+    /// line.
+    #[rstest::rstest]
+    #[case::pins_one_file("path == \"/lab.tsv\"", &["b", "a"], Some(vec!["b", "a"]))]
+    #[case::matches_many_files("suffix == \"lab\"", &["b", "a"], None)]
+    #[case::declares_no_index("path == \"/lab.tsv\"", &[], None)]
+    fn index_columns_key_the_table_of_one_file(
+        #[case] selector: &str,
+        #[case] index_columns: &[&str],
+        #[case] expected: Option<Vec<&str>>,
+    ) {
+        let schema = json!({
+            "objects": {"columns": {"a": {"name": "a"}, "b": {"name": "b"}}},
+            "rules": {"tabular_data": {"lab": {"Lab": {
+                "selectors": [selector],
+                "columns": {"a": "required", "b": "required"},
+                "index_columns": index_columns,
+            }}}},
+        });
+
+        let tabular = Tabular::load(&schema);
+
+        let key = match &tabular.tables()[0].identity {
+            RowIdentity::PerEntity { key, .. } => {
+                Some(key.iter().map(|c| c.name.as_str()).collect())
+            }
+            _ => None,
+        };
+        assert_eq!(key, expected);
+    }
+
+    /// An overlay may select a BIDS file in its own way, here by suffix instead of by path. Both
+    /// rules still describe one table. Built separately, the later definition would replace the
+    /// earlier one, whose rows then have no columns to go to.
+    #[test]
+    fn rules_that_name_the_same_table_share_it() {
+        let schema = json!({
+            "objects": {"columns": {"a": {"name": "a"}, "b": {"name": "b"}}},
+            "rules": {"tabular_data": {
+                "bids": {"Lab": {
+                    "selectors": ["path == \"/lab.tsv\""], "columns": {"a": "required"},
+                }},
+                "overlay": {"Lab": {
+                    "selectors": ["suffix == \"lab\""], "columns": {"b": "optional"},
+                }},
+            }},
+        });
+
+        let tabular = Tabular::load(&schema);
+
+        let tables: Vec<(&str, Vec<&str>)> = tabular
+            .tables()
+            .iter()
+            .map(|t| {
+                (
+                    t.table.as_str(),
+                    t.columns.iter().map(|c| c.name.as_str()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(tables, [("lab", vec!["a", "b"])]);
+    }
+
+    /// Only a leading `<entity>-` is a prefix. A dash further in, or one after a character
+    /// class, belongs to the value.
+    #[rstest::rstest]
+    #[case::entity("^sub-[0-9a-zA-Z+]+$", Some("sub-"))]
+    #[case::a_class_comes_first("^[0-9]+-[0-9]+$", None)]
+    #[case::not_anchored("sub-[0-9a-zA-Z+]+$", None)]
+    #[case::no_dash("^[0-9]+$", None)]
+    fn a_pattern_fixes_an_entity_prefix(#[case] pattern: &str, #[case] expected: Option<&str>) {
+        let prefix = id_prefix(pattern);
+
+        assert_eq!(prefix.as_deref(), expected);
     }
 
     /// Every rule name maps to the intended table name.

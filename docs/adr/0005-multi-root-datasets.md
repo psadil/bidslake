@@ -42,7 +42,8 @@ description added or corrected since the first index never reaches the catalog.
 
 DuckDB dictionary-encodes the column, so repeating one per row costs a code, not a path. Holding
 every shard under one `dataset_id` is what pays: `dataset_relations`'s `from <> to` drops the
-self-pairs, and `participants` dedupes on its `(dataset_id, participant_id)` primary key.
+self-pairs, and `participants` and `samples` dedupe on primary keys that name an entity of the
+dataset, such as `(dataset_id, participant_id)`, whichever root's file describes it.
 
 ### On the four identity fields
 

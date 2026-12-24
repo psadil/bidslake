@@ -58,7 +58,7 @@ use super::description::{description_fields, field_rules};
 use super::ingestion::{Ingestion, Undeclared};
 use super::recording::Recordings;
 use super::senses::Senses;
-use super::tabular::{RowIdentity, TableSpec, Tabular};
+use super::tabular::{ColumnSpec, RowIdentity, TableSpec, Tabular};
 use crate::db::duck;
 use anyhow::{Context as _, Result, anyhow};
 use duckdb::Connection;
@@ -697,10 +697,9 @@ impl Schema {
     /// hand-written `participants`/`sessions`/`scans` generators.
     ///
     /// Structural (base) columns depend on the row identity: `PerFile` (scans) and
-    /// `PerRow` carry `file_path` and get the generated virtual BIDS-concept
-    /// columns; `PerEntity` (participants/sessions) are keyed by their ids. The
-    /// rule's own columns follow, each written under its true TSV header, with any
-    /// header already represented by a base column skipped.
+    /// `PerRow` carry `file_id`, and `PerEntity` (participants/samples/sessions) are keyed
+    /// by `dataset_id` and their ids. The rule's own columns follow, each written under its
+    /// true TSV header, with any header already represented by a base column skipped.
     fn generate_tabular_table(&mut self, spec: &TableSpec) {
         let mut columns: Vec<String> = Vec::new();
         let mut fields: Vec<(String, String, String)> = Vec::new();
@@ -726,8 +725,17 @@ impl Schema {
                 "file_id".to_string(),
             ));
         };
+        // A column of the rule, under its true TSV header. Quoted because BIDS headers include
+        // DuckDB reserved words (`type`, `index`, `group`, `time`, …) and case-sensitive names
+        // (`HED`).
+        let declared = |columns: &mut Vec<String>,
+                        fields: &mut Vec<(String, String, String)>,
+                        c: &ColumnSpec| {
+            columns.push(format!("{} {}", quote_ident(&c.name), c.sql_type));
+            fields.push((c.name.clone(), c.sql_type.clone(), c.name.clone()));
+        };
 
-        match spec.identity {
+        match &spec.identity {
             // `scans` — the BIDS `scans.tsv` table. One row per data file, keyed by the file
             // rather than by `(dataset_id, file_path)`: identity lives in `file_registry`, and
             // this table holds only what the TSV says *about* that file (`acq_time`, plus
@@ -739,28 +747,25 @@ impl Schema {
                     .push("FOREIGN KEY (file_id) REFERENCES file_registry(file_id)".to_string());
                 skip.insert("filename"); // the `filename` column IS the registry's file_path
             }
-            RowIdentity::PerEntity if spec.table == "participants" => {
+            // `participants`, `samples`, `sessions`. The key names the entity and not the file
+            // that described it, so a second root's copy of the file lands on the same rows.
+            RowIdentity::PerEntity { key, per_subject } => {
                 base(&mut columns, &mut fields, "dataset_id");
-                base(&mut columns, &mut fields, "participant_id");
-                pk = vec!["dataset_id".to_string(), "participant_id".to_string()];
-                skip.insert("participant_id");
-            }
-            RowIdentity::PerEntity => {
-                // sessions
-                base(&mut columns, &mut fields, "dataset_id");
-                base(&mut columns, &mut fields, "participant_id");
-                base(&mut columns, &mut fields, "session_id");
-                pk = vec![
-                    "dataset_id".to_string(),
-                    "participant_id".to_string(),
-                    "session_id".to_string(),
-                ];
-                skip.insert("session_id");
-                skip.insert("participant_id");
-                trailing.push(
-                    "FOREIGN KEY (dataset_id, participant_id) REFERENCES participants(dataset_id, participant_id)"
-                        .to_string(),
-                );
+                pk.push("dataset_id".to_string());
+                if *per_subject {
+                    base(&mut columns, &mut fields, "participant_id");
+                    pk.push("participant_id".to_string());
+                    skip.insert("participant_id");
+                    trailing.push(
+                        "FOREIGN KEY (dataset_id, participant_id) REFERENCES participants(dataset_id, participant_id)"
+                            .to_string(),
+                    );
+                }
+                for c in key {
+                    declared(&mut columns, &mut fields, c);
+                    pk.push(c.name.clone());
+                    skip.insert(&c.name);
+                }
             }
             RowIdentity::PerRow => {
                 // The source file, by key. These tables key on *tabular* files (an
@@ -783,15 +788,10 @@ impl Schema {
             }
         }
 
-        // Rule columns, written under their true TSV header. Identifiers are
-        // quoted because BIDS headers include DuckDB reserved words (`type`,
-        // `index`, `group`, `time`, …) and case-sensitive names (`HED`).
         for c in &spec.columns {
-            if skip.contains(c.name.as_str()) {
-                continue;
+            if !skip.contains(c.name.as_str()) {
+                declared(&mut columns, &mut fields, c);
             }
-            columns.push(format!("{} {}", quote_ident(&c.name), c.sql_type));
-            fields.push((c.name.clone(), c.sql_type.clone(), c.name.clone()));
         }
 
         // Overflow for any header without a dedicated column — unless the ingestion
@@ -834,7 +834,8 @@ impl Schema {
         }
 
         if !pk.is_empty() {
-            columns.push(format!("PRIMARY KEY ({})", pk.join(", ")));
+            let quoted: Vec<String> = pk.iter().map(|name| quote_ident(name)).collect();
+            columns.push(format!("PRIMARY KEY ({})", quoted.join(", ")));
         }
         columns.extend(trailing);
 
