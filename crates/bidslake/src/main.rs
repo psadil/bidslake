@@ -102,7 +102,7 @@ enum Commands {
         schema_path: Option<PathBuf>,
 
         /// Path to a schema overlay JSON file, merged onto the base schema so bidslake
-        /// can index vocabulary it does not ship. Repeatable; applied left to right.
+        /// can index vocabulary it does not ship. Repeatable, in any order.
         /// For a pipeline or layout bidslake already knows, use `--adapter <name>`.
         #[arg(long = "overlay")]
         overlay: Vec<String>,
@@ -204,8 +204,8 @@ enum Commands {
     /// overlays), or — with `--diff` — only what the overlays add. Writes no database;
     /// for previewing how an overlay changes the catalog.
     Schema {
-        /// Path to a schema overlay JSON file to merge. Repeatable; applied left to
-        /// right. For a bundled producer, use `--adapter <name>`.
+        /// Path to a schema overlay JSON file to merge. Repeatable, in any order. For a
+        /// bundled producer, use `--adapter <name>`.
         #[arg(long = "overlay")]
         overlay: Vec<String>,
 
@@ -364,9 +364,9 @@ async fn main() -> Result<()> {
                 })
                 .transpose()?;
             // A dataset can self-describe with a `.bidslake/overlay.json` at its root
-            // (local datasets); it is applied first (lowest precedence) so explicit
-            // `--overlay` flags still take effect. Additive merge makes the order moot
-            // for the result, but it keeps provenance in dataset-then-flag order.
+            // (local datasets), which counts as one more `--overlay`. The order of the
+            // overlays is moot for the result; this one goes first to keep provenance in
+            // dataset-then-flag order.
             let overlay = discover_embedded_overlay(&input, overlay);
             let mut overlays = resolve_overlays(&overlay)?;
             // `--adapter <name>` contributes whichever of an overlay (tables), a term
@@ -787,7 +787,7 @@ fn discover_embedded(input: &str, file: &str) -> Option<String> {
 }
 
 /// Prepend a dataset-embedded overlay (`<input>/.bidslake/overlay.json`) to the
-/// `--overlay` list, so an explicit flag still wins on a conflict.
+/// `--overlay` list, so that it comes first in the catalog's provenance.
 fn discover_embedded_overlay(input: &str, mut overlay: Vec<String>) -> Vec<String> {
     if let Some(path) = discover_embedded(input, "overlay.json") {
         overlay.insert(0, path);

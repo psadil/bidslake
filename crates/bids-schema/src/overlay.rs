@@ -190,6 +190,20 @@ pub fn bundled_overlay(name: &str) -> Option<Value> {
     Some(serde_json::from_str(raw).expect("bundled overlay must be valid JSON"))
 }
 
+/// Whether bidslake ships this overlay, rather than a caller having written it.
+///
+/// It goes by the content and not by a name, as the order of [`merge_all`] does, so that the
+/// schema depends on what is merged and not on what the caller called it. A copy of a bundled
+/// overlay, such as a dataset may carry in `.bidslake/overlay.json`, is that overlay. An edited
+/// copy is the caller's.
+pub fn is_bundled(overlay: &Value) -> bool {
+    BUNDLED_OVERLAY_NAMES
+        .iter()
+        .filter_map(|name| bundled_overlay(name))
+        .chain([always_applied_overlay()])
+        .any(|bundled| bundled == *overlay)
+}
+
 /// Deep-merge `overlay` into `base`, additively.
 ///
 /// - **object ⊕ object**: recurse key-by-key; a key present only in `overlay` is
@@ -565,6 +579,18 @@ mod tests {
             values,
             [".func.gii", ".label.gii", ".shape.gii", ".surf.gii"]
         );
+    }
+
+    /// An edited copy of a bundled overlay is the caller's own. Taken for bidslake's, what the
+    /// caller added would rank with what the adapter declares.
+    #[rstest::rstest]
+    #[case::copy(json!({}), true)]
+    #[case::edited_copy(json!({ "objects": { "columns": { "lab_score": {} } } }), false)]
+    fn an_overlay_is_bundled_by_its_content(#[case] edit: Value, #[case] expected: bool) {
+        let mut overlay = bundled_overlay("fmriprep").unwrap();
+        merge_into(&mut overlay, &edit).unwrap();
+
+        assert_eq!(is_bundled(&overlay), expected);
     }
 
     #[test]

@@ -795,6 +795,54 @@ async fn an_overlay_adds_its_column_to_the_table_bids_names(
     Ok(())
 }
 
+/// The same for a file that a bundled adapter describes, whichever of the two overlays is listed
+/// first. The adapter's ingestion policy asks for the `timeseries` view by the table's name, so a
+/// renamed table would lose that view too.
+#[rstest]
+#[case::first_by_id(
+    "alab",
+    &["suffix == \"timeseries\"", "datatype == \"func\"", "extension == \".tsv\"",
+      "dataset.dataset_description.DatasetType == \"derivative\""]
+)]
+#[case::fewest_selectors(
+    "zlab",
+    &["suffix == \"timeseries\"", "datatype == \"func\"", "extension == \".tsv\""]
+)]
+#[tokio::test]
+async fn an_overlay_adds_its_column_to_the_table_an_adapter_names(
+    #[case] group: &str,
+    #[case] selectors: &[&str],
+    #[values(false, true)] adapter_first: bool,
+) -> anyhow::Result<()> {
+    let lab = lab_score_overlay(group, "LabConfounds", selectors);
+    let mut overlays = [lab, fmriprep_overlay()];
+    if adapter_first {
+        overlays.reverse();
+    }
+    let ingestion = Ingestion::from_sources(&[
+        bids_schema::bundled_ingestion_source("base").expect("base ingestion"),
+        bids_schema::bundled_ingestion_source("fmriprep").expect("fmriprep ingestion"),
+    ])?;
+    let schema = Schema::load_full(None, &overlays, ingestion, &[])?;
+    let dir = tempfile::tempdir()?;
+    write_derivative_tree(dir.path());
+    write(
+        dir.path(),
+        "sub-01/func/sub-01_task-rest_desc-confounds_timeseries.tsv",
+        b"trans_x\tlab_score\n0.10\t7\n",
+    );
+
+    let db = ingest_with_schema(dir.path(), schema).await?;
+
+    let scores: (i64, i64) = db.conn.query_row(
+        "SELECT c.lab_score, t.lab_score FROM fmriprep_confounds c, timeseries t",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(scores, (7, 7));
+    Ok(())
+}
+
 /// An overlay's table is keyed the way the base schema's are, because the key comes from the
 /// rule's `index_columns` and not from the table's name. So the second row for group 2 adds
 /// none. The key here is a number under a header that SQL reserves, so it has to be typed and

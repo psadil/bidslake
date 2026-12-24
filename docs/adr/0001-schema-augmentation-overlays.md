@@ -105,18 +105,30 @@ Each file is pinned under `third_party/` as a lean file rather than a git subtre
 included; it is explicit, not implied by `--overlay` or `--adapter`. Walking is not indexing:
 classification still decides what becomes a scan or a table, so `*.html` is walked, not indexed.
 
-### 7. BIDS names the table of a file it describes
+### 7. BIDS names a table before an adapter does, and an adapter before the caller
 
-A table is named after a rule of `rules.tabular_data`. An overlay may add a rule for a file that BIDS
-has a rule for too, to give it a column. BIDS's rule still names the table, so `events` is where a
-query finds the rows with or without the overlay, and the overlay's rule only adds its columns,
-whatever it and its group are called. A rule counts as BIDS's when the schema from before the merge
-has it. The merged one cannot tell, since the metaschema allows a rule no key to say where it came
-from.
+A table is named after a rule of `rules.tabular_data`. An overlay may add a rule for a file that is
+described already, to give it a column. The table keeps its name, so `events` is where a query finds
+the rows with or without the overlay, and the overlay's rule only adds its columns, whatever it and
+its group are called. Where the rules come from decides which of them names the table and has its
+columns first:
 
-An overlay's rule joins BIDS's table when it selects on the same `path`, `suffix`, `extension` and
+1. **BIDS**: the schema from before the merge has the rule.
+2. **An overlay bidslake ships**, such as an adapter's. The rest of the adapter knows the table by
+   this name. Called anything else, `fmriprep_confounds` would lose its ingestion policy, and with
+   it the `timeseries` view ([ADR 0002](0002-adapters-and-layouts.md)).
+3. **The caller's overlay**: an `--overlay` file, or the dataset's `.bidslake/overlay.json`.
+
+As in the merge, the order of the flags plays no part. The merged schema cannot tell where a rule
+came from, since the metaschema allows a rule no key to say so, and `Schema::load_full` therefore
+looks in the documents it merged. An overlay is bidslake's if its content is that of a bundled one.
+So a copy of an adapter's overlay in a dataset still counts as the adapter's, and an edited copy as
+the caller's.
+
+An overlay's rule joins the table when it selects on the same `path`, `suffix`, `extension` and
 `datatype`, or has the same name. A rule that does neither gets a table of its own, and only files
-that no BIDS rule matches go there. In BIDS's table its column is an undeclared one
+that no rule from higher up the list matches go there. In the table that does get the file, the
+overlay's column is an undeclared one, and `fmriprep_confounds` keeps only the names of those
 ([ADR 0004](0004-undeclared-column-policy.md)).
 
 ## Backwards Compatibility
