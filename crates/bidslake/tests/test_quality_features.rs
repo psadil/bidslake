@@ -150,3 +150,92 @@ async fn a_deprecated_metadata_spelling_reaches_its_typed_column() -> Result<()>
     );
     Ok(())
 }
+
+/// BIDS defines `DigitizedHeadPoints` in two senses: whether an MEG recording contains head
+/// points, and, in its `coordsystem.json`, which file holds them. Files spell both the same way.
+/// A path sent to the first sense's column would be lost, since a `BOOLEAN` stores it as NULL and
+/// `other_data` keeps no field that has a column.
+#[tokio::test]
+async fn each_sense_of_digitized_head_points_fills_its_own_column() -> Result<()> {
+    let db = ingest(bids_example("ds000246")).await?;
+
+    let stored: Vec<(String, Option<bool>, Option<String>)> = db
+        .conn
+        .prepare(
+            "SELECT file_path, DigitizedHeadPoints, DigitizedHeadPoints__coordsystem
+             FROM sidecars JOIN all_files USING (file_id)
+             WHERE DigitizedHeadPoints IS NOT NULL
+                OR DigitizedHeadPoints__coordsystem IS NOT NULL
+             ORDER BY file_path",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+
+    let path = "ds000246_R1.0.0/sub-0001/meg/sub-0001_headshape.pos";
+    assert_eq!(
+        stored,
+        [
+            ("sub-0001/meg/sub-0001_coordsystem.json", None, Some(path)),
+            (
+                "sub-0001/meg/sub-0001_task-AEF_run-01_meg.ds",
+                Some(true),
+                None
+            ),
+            (
+                "sub-0001/meg/sub-0001_task-AEF_run-02_meg.ds",
+                Some(true),
+                None
+            ),
+            (
+                "sub-emptyroom/meg/sub-emptyroom_task-noise_run-01_meg.ds",
+                Some(false),
+                None
+            ),
+        ]
+        .map(|(file, flag, path)| (file.to_string(), flag, path.map(str::to_string)))
+    );
+    Ok(())
+}
+
+/// Two senses can also share a type, as `EchoTime`'s do: a number for every image, which for a
+/// `phase1` or `phase2` image is when that map's echo was acquired. The value cannot say which it
+/// is, so the image has to. The sidecars here sit at the dataset's root, where their own paths say
+/// nothing about a fieldmap.
+#[tokio::test]
+async fn the_image_decides_the_sense_of_an_inherited_field() -> Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let root = dir.path();
+    let fmap = root.join("sub-01/fmap");
+    std::fs::create_dir_all(&fmap)?;
+    std::fs::write(
+        root.join("dataset_description.json"),
+        r#"{"Name": "senses", "BIDSVersion": "1.11.1"}"#,
+    )?;
+    for suffix in ["phase1", "magnitude1"] {
+        std::fs::write(
+            root.join(format!("{suffix}.json")),
+            r#"{"EchoTime": 0.00492}"#,
+        )?;
+        std::fs::write(fmap.join(format!("sub-01_{suffix}.nii.gz")), b"")?;
+    }
+
+    let db = ingest(root).await?;
+
+    let stored: Vec<(String, Option<f64>, Option<f64>)> = db
+        .conn
+        .prepare(
+            "SELECT suffix, EchoTime, EchoTime__fmap
+             FROM sidecars JOIN all_files USING (file_id) ORDER BY suffix",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+
+    assert_eq!(
+        stored,
+        [
+            ("magnitude1".to_string(), Some(0.00492), None),
+            ("phase1".to_string(), None, Some(0.00492)),
+        ]
+    );
+    Ok(())
+}

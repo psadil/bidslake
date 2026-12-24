@@ -101,10 +101,16 @@
 //!   PK `file_id` referencing `file_registry` — the *data* file's id, not the sidecar's
 //!   (the sidecar has its own registry row, under its own path).
 //!   Very wide — a column per BIDS metadata field, verbatim-named (`RepetitionTime`,
-//!   `EchoTime`, …), plus `other_data`. DuckDB cannot hold two columns whose names
-//!   differ only in case, so two such BIDS fields share one, named after the one BIDS
-//!   has not deprecated: `MiscChannelCount`, which a sidecar's `MISCChannelCount` also
-//!   fills unless the sidecar carries both.
+//!   `EchoTime`, …), plus `other_data`. A field that BIDS defines in two *senses* has a
+//!   column for each, and a row fills the one its file uses (see [`senses`]):
+//!   `DigitizedHeadPoints` is a boolean about an MEG recording, and
+//!   `DigitizedHeadPoints__coordsystem` the path a coordinate system gives. A row never
+//!   fills both, so `coalesce(EchoTime__fmap, EchoTime)` reads a field in either sense.
+//!   A few of these columns are always NULL, because the sense is of a field inside
+//!   another one: `Name__GeneratedBy` is the `Name` in an entry of `GeneratedBy`. DuckDB
+//!   cannot hold two columns whose names differ only in case, so two such BIDS fields
+//!   share one, named after the one BIDS has not deprecated: `MiscChannelCount`, which a
+//!   sidecar's `MISCChannelCount` also fills unless the sidecar carries both.
 //! - **`events`** — task-event rows from `*_events.tsv` (`onset`, `duration`,
 //!   `trial_type`, …, `other_data`); one row per line keyed by the `file_id` of the
 //!   `*_events.tsv` itself, no primary key, and — alone among the per-row tables —
@@ -251,6 +257,7 @@ mod description;
 pub mod dynamic;
 pub mod ingestion;
 pub mod recording;
+pub mod senses;
 pub mod tabular;
 pub use dynamic::{AppliedOverlay, Schema};
 pub use ingestion::Ingestion;

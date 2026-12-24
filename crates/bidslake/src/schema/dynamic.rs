@@ -57,6 +57,7 @@
 use super::description::{description_fields, field_rules};
 use super::ingestion::{Ingestion, Undeclared};
 use super::recording::Recordings;
+use super::senses::Senses;
 use super::tabular::{RowIdentity, TableSpec, Tabular};
 use crate::db::duck;
 use anyhow::{Context as _, Result, anyhow};
@@ -103,6 +104,8 @@ pub struct Schema {
     /// The headerless continuous recordings, derived from `rules.sidecars` and
     /// `meta.associations` (see [`super::recording`]).
     recordings: Recordings,
+    /// Which files use a further sense of a metadata field (see [`super::senses`]).
+    senses: Senses,
     table_definitions: HashMap<String, String>,
     /// Views over the generated tables, emitted after every table so their bases exist.
     /// Keyed by view name; `CREATE OR REPLACE`, so a later, wider run redefines rather than
@@ -231,10 +234,12 @@ impl Schema {
 
         let tabular = Tabular::load(&schema);
         let recordings = Recordings::load(&schema, &tabular);
+        let senses = Senses::load(&schema);
         let mut instance = Schema {
             schema,
             tabular,
             recordings,
+            senses,
             table_definitions: HashMap::new(),
             table_columns: HashMap::new(),
             table_claims: HashMap::new(),
@@ -304,6 +309,12 @@ impl Schema {
     /// column names are resolved from the sidecar or its channels file.
     pub fn recordings(&self) -> &Recordings {
         &self.recordings
+    }
+
+    /// Which files use a further sense of a metadata field (see [`super::senses`]). The ingest
+    /// consults this to store a sidecar's field in the column of the sense it has there.
+    pub fn senses(&self) -> &Senses {
+        &self.senses
     }
 
     /// The BIDS datatype directory names (`func`, `anat`, `eeg`, `phenotype`, …)
@@ -1041,7 +1052,8 @@ impl Schema {
             "file_id".to_string(),
         ));
 
-        // One column per field of `objects.metadata`.
+        // One column per entry of `objects.metadata`, so a field BIDS defines in two senses has
+        // two. `Senses` says which of them a file fills.
         let aliases = push_metadata_columns(
             self.extract_metadata_fields(),
             &deprecated_sidecar_fields(&self.schema),

@@ -98,6 +98,7 @@ class BidsLake:
         self._path = str(path)
         self._col_cache: dict[str, dict[str, str]] = {}
         self._root_uris: dict[str, list[str]] | None = None
+        self._sense_fields: dict[str, str] | None = None
         # Path rebasing: a stored `root_uri` is absolute to the ingest host, so a
         # moved dataset (or another machine) needs it redirected at query time.
         self._base_dir = to_uri(base_dir) if base_dir is not None else None
@@ -626,6 +627,23 @@ class BidsLake:
 
     # -- BidsFile lazy lookups --------------------------------------------
 
+    def _fields_by_sense(self) -> dict[str, str]:
+        """The field each further-sense column of `sidecars` holds: `EchoTime__fmap` → `EchoTime`.
+
+        BIDS defines some fields in two senses, which `sidecars` keeps in two columns: a field's
+        own name, and that name plus a context. A file spells both the same way. Read from the
+        catalog's own schema rather than split out of the column's name, because an overlay's
+        field may have an underscore of its own.
+        """
+        if self._sense_fields is None:
+            schema = self.effective_schema() or {}
+            entries = schema.get("objects", {}).get("metadata", {})
+            names = {key: entry.get("name", key) for key, entry in entries.items()}
+            self._sense_fields = {
+                key: name for key, name in names.items() if key.startswith(f"{name}_")
+            }
+        return self._sense_fields
+
     def _sidecar_metadata(self, file_id: str) -> dict[str, Any]:
         df = self._query("SELECT * FROM sidecars WHERE file_id = ?", [file_id])
         if df.height == 0:
@@ -643,11 +661,13 @@ class BidsLake:
             meta.update(json.loads(other))
         # `file_id` is the join key, not a metadata field (docs/adr/0006): skipping it is what
         # keeps the key itself out of the returned mapping, beside `RepetitionTime`.
+        fields = self._fields_by_sense()
         for key, value in row.items():
             if key in ("file_id", "other_data"):
                 continue
             if value is not None:
-                meta[key] = value
+                # A file uses a field in one sense, so no two columns claim the same name.
+                meta[fields.get(key, key)] = value
         return meta
 
     def _rows_for(

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
+import bidslake
 import pytest
 from bidslake import BidsFile
 
@@ -62,6 +65,35 @@ def sidecarless_file(lake):
 def test_metadata_is_empty_without_a_sidecar(sidecarless_file):
     """An empty dict, not a raise and not a partial one — "this file has no metadata"."""
     assert sidecarless_file.metadata == {}
+
+
+@pytest.fixture(scope="module")
+def nirs_lake(tmp_path_factory: pytest.TempPathFactory, bidslake_cli: Callable[..., None]):
+    """One NIRS recording. BIDS defines `SamplingFrequency` in a second sense for NIRS."""
+    root = tmp_path_factory.mktemp("nirs")
+    nirs = root / "sub-01" / "nirs"
+    nirs.mkdir(parents=True)
+    (root / "dataset_description.json").write_text('{"Name":"nirs","BIDSVersion":"1.11.1"}')
+    (nirs / "sub-01_task-rest_nirs.snirf").write_bytes(b"")
+    (nirs / "sub-01_task-rest_nirs.json").write_text('{"SamplingFrequency":10.0,"MyField":"a"}')
+
+    db = tmp_path_factory.mktemp("db") / "nirs.duckdb"
+    bidslake_cli("index", "-i", root, "-o", db)
+    with bidslake.open(str(db)) as lake:
+        yield lake
+
+
+def test_a_second_sense_has_a_column_of_its_own(nirs_lake):
+    row = nirs_lake.sql("SELECT SamplingFrequency, SamplingFrequency__nirs FROM sidecars")
+
+    assert row.rows() == [(None, 10.0)]
+
+
+def test_metadata_names_a_second_sense_as_the_file_does(nirs_lake):
+    """Which column a value is in is the catalog's business; the file says `SamplingFrequency`."""
+    recording = next(nirs_lake.get(suffix="nirs", extension=".snirf"))
+
+    assert recording.metadata == {"SamplingFrequency": 10.0, "MyField": "a"}
 
 
 def test_metadata_requires_lake():
