@@ -1486,6 +1486,8 @@ impl BidsParser {
         // `_bold.json` can run to megabytes), so those copies dominated inheritance on a
         // metadata-heavy dataset.
         let mut sidecar_entry = merged;
+        // Before the filter, which knows the fields by their columns' names.
+        self.schema.senses().rekey(file_path, &mut sidecar_entry);
         if !keep_undeclared {
             sidecar_entry.retain(|k, _| self.schema.declares("sidecars", k));
         }

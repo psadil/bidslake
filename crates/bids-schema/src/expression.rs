@@ -16,7 +16,7 @@ use oxc_parser::Parser;
 use oxc_span::SourceType;
 use serde_json::Value;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock, RwLock};
 
 // ============================================================================
@@ -189,6 +189,44 @@ pub fn do_selectors_select(selectors: Option<&[String]>, context: &EvalContext) 
         }
     }
     applies
+}
+
+/// The names an expression looks up in its [`EvalContext`], so a caller can tell what it depends
+/// on: `intersects(dataset.datatypes, ["meg"])` reads `dataset`.
+///
+/// Only the names: not the fields read off them (`datatypes`), nor the functions called
+/// (`intersects`).
+///
+/// # Errors
+///
+/// If the expression does not parse, or uses syntax [`evaluate`] does not support.
+pub fn identifiers(expr_str: &str) -> Result<BTreeSet<String>, String> {
+    fn collect(expr: &Expr, names: &mut BTreeSet<String>) {
+        match expr {
+            Expr::Bool(_) | Expr::Num(_) | Expr::Str(_) | Expr::Null => {}
+            Expr::Ident(name) => {
+                names.insert(name.clone());
+            }
+            Expr::StaticMember { object, .. } => collect(object, names),
+            Expr::Unary { argument, .. } => collect(argument, names),
+            Expr::ComputedMember {
+                object: left,
+                index: right,
+            }
+            | Expr::Binary { left, right, .. }
+            | Expr::Logical { left, right, .. } => {
+                collect(left, names);
+                collect(right, names);
+            }
+            Expr::Call { args: items, .. } | Expr::Array(items) => {
+                items.iter().for_each(|item| collect(item, names));
+            }
+            Expr::Object(fields) => fields.iter().for_each(|(_, value)| collect(value, names)),
+        }
+    }
+    let mut names = BTreeSet::new();
+    collect(&*compile_expression(expr_str)?, &mut names);
+    Ok(names)
 }
 
 // ============================================================================
@@ -1234,6 +1272,28 @@ mod tests {
         let got = evaluate(expr, &ec(&v)).unwrap();
 
         assert_eq!(got, Value::Bool(want), "`{expr}` should be {want}");
+    }
+
+    /// A name counts wherever it appears, and only names do: `length` is a function, `datatypes`
+    /// a field read off `dataset`, and `"dataset"` a string.
+    #[rstest]
+    #[case::comparison(r#"datatype == "fmap""#, &["datatype"])]
+    #[case::array_and_strings(r#"intersects([suffix], ["phase1", "phase2"])"#, &["suffix"])]
+    #[case::member(r#"intersects(dataset.datatypes, ["meg"])"#, &["dataset"])]
+    #[case::index("sidecar[suffix]", &["sidecar", "suffix"])]
+    #[case::negation(r#"!("task" in entities)"#, &["entities"])]
+    #[case::logic("entities.atlas && length(json.Authors) > 1", &["entities", "json"])]
+    #[case::object("type({a: suffix})", &["suffix"])]
+    #[case::no_names("exists('genetic_info.json', 'dataset')", &[])]
+    fn identifiers_are_the_names_an_expression_reads(#[case] expr: &str, #[case] want: &[&str]) {
+        let got = identifiers(expr).unwrap();
+
+        assert_eq!(got.iter().map(String::as_str).collect::<Vec<_>>(), want);
+    }
+
+    #[test]
+    fn identifiers_of_an_unreadable_expression_are_an_error() {
+        assert!(identifiers("datatype ==").is_err());
     }
 
     #[test]
