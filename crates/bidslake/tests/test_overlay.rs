@@ -686,11 +686,40 @@ fn an_overlay_may_declare_columns_for_a_recording_table() {
     );
 }
 
+/// An overlay with one rule, which adds a `lab_score` column to the files `selectors` pick.
+fn lab_score_overlay(group: &str, rule: &str, selectors: &[&str]) -> AppliedOverlay {
+    AppliedOverlay {
+        source: "labtest".to_string(),
+        content: serde_json::json!({
+            "objects": {
+                "columns": {
+                    "lab_score": {
+                        "name": "lab_score",
+                        "display_name": "Lab score",
+                        "description": "A score only this lab records.\n",
+                        "type": "integer"
+                    }
+                }
+            },
+            "rules": {
+                "tabular_data": {
+                    group: {
+                        rule: {
+                            "selectors": selectors,
+                            "columns": { "lab_score": "optional" },
+                            "additional_columns": "allowed"
+                        }
+                    }
+                }
+            }
+        }),
+    }
+}
+
 /// An overlay may add a column to a BIDS file with a rule of its own, and need not repeat the
 /// `index_columns` that BIDS already declares for that file, nor select it the way BIDS does.
-/// Rules are read in the order of their group's name, so this one comes before BIDS's. Taking the
-/// key from it alone would leave `participants` without one, and `sessions` with one row per
-/// subject.
+/// Taking the key from that rule alone would leave `participants` without one, and `sessions`
+/// with one row per subject.
 #[rstest]
 #[case::participants(
     "Participants",
@@ -717,38 +746,52 @@ fn an_overlay_may_add_a_column_without_repeating_the_key(
     #[case] selectors: &[&str],
     #[case] expected: &[&str],
 ) -> anyhow::Result<()> {
-    let overlay = AppliedOverlay {
-        source: "labtest".to_string(),
-        content: serde_json::json!({
-            "objects": {
-                "columns": {
-                    "lab_score": {
-                        "name": "lab_score",
-                        "display_name": "Lab score",
-                        "description": "A score only this lab records.\n",
-                        "type": "integer"
-                    }
-                }
-            },
-            "rules": {
-                "tabular_data": {
-                    "labtest": {
-                        rule: {
-                            "selectors": selectors,
-                            "columns": { "lab_score": "optional" },
-                            "additional_columns": "allowed"
-                        }
-                    }
-                }
-            }
-        }),
-    };
+    let overlay = lab_score_overlay("labtest", rule, selectors);
     let db = BidsDb::new(":memory:")?;
     db.create_tables(&Schema::load_with_overlays(None, &[overlay])?)?;
 
     let key = primary_key(&db, &rule.to_lowercase())?;
 
     assert_eq!(key, expected);
+    Ok(())
+}
+
+/// An overlay's rule may have any name, and its group may come before BIDS's in name order. The
+/// column still arrives in the table BIDS names, which is where a query looks for it. The walk
+/// writes to `participants` by that name too, so without that table the whole index aborts.
+#[rstest]
+#[case::events("LabEvents", "suffix == \"events\"", "events")]
+#[case::participants("LabParticipants", "path == \"/participants.tsv\"", "participants")]
+#[tokio::test]
+async fn an_overlay_adds_its_column_to_the_table_bids_names(
+    #[case] rule: &str,
+    #[case] selector: &str,
+    #[case] table: &str,
+) -> anyhow::Result<()> {
+    let schema = Schema::load_with_overlays(None, &[lab_score_overlay("alab", rule, &[selector])])?;
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        "dataset_description.json",
+        br#"{"Name": "labtest", "BIDSVersion": "1.11.0"}"#,
+    );
+    write(
+        dir.path(),
+        "participants.tsv",
+        b"participant_id\tlab_score\nsub-01\t7\n",
+    );
+    write(
+        dir.path(),
+        "sub-01/func/sub-01_task-rest_events.tsv",
+        b"onset\tduration\tlab_score\n1.0\t0.5\t7\n",
+    );
+
+    let db = ingest_with_schema(dir.path(), schema).await?;
+
+    let score: i64 = db
+        .conn
+        .query_row(&format!("SELECT lab_score FROM {table}"), [], |r| r.get(0))?;
+    assert_eq!(score, 7);
     Ok(())
 }
 

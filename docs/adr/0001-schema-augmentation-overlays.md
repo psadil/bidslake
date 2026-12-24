@@ -105,6 +105,20 @@ Each file is pinned under `third_party/` as a lean file rather than a git subtre
 included; it is explicit, not implied by `--overlay` or `--adapter`. Walking is not indexing:
 classification still decides what becomes a scan or a table, so `*.html` is walked, not indexed.
 
+### 7. BIDS names the table of a file it describes
+
+A table is named after a rule of `rules.tabular_data`. An overlay may add a rule for a file that BIDS
+has a rule for too, to give it a column. BIDS's rule still names the table, so `events` is where a
+query finds the rows with or without the overlay, and the overlay's rule only adds its columns,
+whatever it and its group are called. A rule counts as BIDS's when the schema from before the merge
+has it. The merged one cannot tell, since the metaschema allows a rule no key to say where it came
+from.
+
+An overlay's rule joins BIDS's table when it selects on the same `path`, `suffix`, `extension` and
+`datatype`, or has the same name. A rule that does neither gets a table of its own, and only files
+that no BIDS rule matches go there. In BIDS's table its column is an undeclared one
+([ADR 0004](0004-undeclared-column-policy.md)).
+
 ## Backwards Compatibility
 
 A catalog built without overlays is unaffected. Tables are created `IF NOT EXISTS`, so an

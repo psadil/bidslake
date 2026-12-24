@@ -211,10 +211,11 @@ impl Schema {
         }
         applied.extend(overlays.iter().cloned());
 
+        // The schema without the overlays. It is kept to validate only what they *add* (a
+        // caller's `--schema` base may deviate from the bundled release's metaschema), and to
+        // tell the tabular model which rules are BIDS's own.
+        let base = schema.clone();
         if !applied.is_empty() {
-            // Keep the pre-overlay schema to validate only what the overlays *add*
-            // (a caller's `--schema` base may deviate from the bundled release's metaschema).
-            let base = schema.clone();
             // `merge_all`, not a fold of `merge_into`: applying the overlays as a *set* is what
             // makes `--adapter fmriprep --adapter freesurfer` and the reverse produce the same
             // schema. A fold appends array elements in the order the overlays arrive, so any
@@ -232,7 +233,7 @@ impl Schema {
                 .context("validating augmented schema against the BIDS metaschema")?;
         }
 
-        let tabular = Tabular::load(&schema);
+        let tabular = Tabular::load_with_overlays(&base, &schema);
         let recordings = Recordings::load(&schema, &tabular);
         let senses = Senses::load(&schema);
         let mut instance = Schema {
