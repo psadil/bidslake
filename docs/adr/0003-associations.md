@@ -122,8 +122,9 @@ nullable because an `IntendedFor` may name a file the dataset does not ship, and
 
 Two tables key on the *described* file and are not exceptions. **`scans`** — a `scans.tsv` row
 names its target outright in a `filename` column, a 1:1 lookup with no many-to-many to model, and
-`participants`/`sessions` are the same shape. **`sidecars`** — its content is the nearest-wins
-*merge* of several JSON documents (`SidecarIndex`), so there is no single describing file to key on.
+`participants`/`samples`/`sessions` are the same shape. **`sidecars`** — its content is the
+nearest-wins *merge* of several JSON documents (`SidecarIndex`), so there is no single describing
+file to key on.
 
 ### 3. Edges come from the schema, resolved over the registry path set
 

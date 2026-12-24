@@ -75,6 +75,41 @@ async fn identical_descriptions_merge_with_no_flags() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Every root of a dataset may ship its `samples.tsv`, and each copy describes the same samples.
+/// So a sample has one row whichever root it was read from, as a participant does. Keyed by the
+/// file instead, each would be stored once per root, and this join would return it twice.
+#[tokio::test]
+async fn a_sample_two_roots_describe_is_stored_once() -> anyhow::Result<()> {
+    let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    for root in [a.path(), b.path()] {
+        shard(root, "01", json!({"Name": "x", "BIDSVersion": "1.11.0"}))?;
+        common::write(
+            root,
+            "participants.tsv",
+            b"participant_id\tspecies\nsub-01\trat\n",
+        );
+        common::write(
+            root,
+            "samples.tsv",
+            b"sample_id\tparticipant_id\nsample-A\tsub-01\nsample-B\tsub-01\n",
+        );
+    }
+    let db = common::ingest_as(a.path(), "study").await?;
+
+    common::ingest_into(&db, b.path(), "study").await?;
+
+    let joined: Vec<String> = db
+        .conn
+        .prepare(
+            "SELECT sample_id || ' ' || species FROM samples \
+             JOIN participants USING (dataset_id, participant_id) ORDER BY sample_id",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(joined, ["sample-A rat", "sample-B rat"]);
+    Ok(())
+}
+
 /// Two *studies* run through the same pipeline share a `Name` — it is the tool's — but
 /// declare different sources. With the id inferred, bidslake cannot tell a shard from an
 /// unrelated study on the name alone, so it refuses rather than silently merging them, and

@@ -531,12 +531,11 @@ COLUMNS: dict[str, dict[str, str]] = {
         "other_data": "JSON",
     },
     "samples": {
-        "file_id": "UUID",
-        "row_idx": "BIGINT",
-        "derived_from": "VARCHAR",
-        "participant_id": "VARCHAR",
-        "pathology": "VARCHAR",
+        "dataset_id": "VARCHAR",
         "sample_id": "VARCHAR",
+        "participant_id": "VARCHAR",
+        "derived_from": "VARCHAR",
+        "pathology": "VARCHAR",
         "sample_type": "VARCHAR",
         "other_data": "JSON",
     },
@@ -1474,12 +1473,11 @@ class C:
         other_data: pl.Expr = pl.col("other_data")
 
     class samples:
-        file_id: pl.Expr = pl.col("file_id")
-        row_idx: pl.Expr = pl.col("row_idx")
-        derived_from: pl.Expr = pl.col("derived_from")
-        participant_id: pl.Expr = pl.col("participant_id")
-        pathology: pl.Expr = pl.col("pathology")
+        dataset_id: pl.Expr = pl.col("dataset_id")
         sample_id: pl.Expr = pl.col("sample_id")
+        participant_id: pl.Expr = pl.col("participant_id")
+        derived_from: pl.Expr = pl.col("derived_from")
+        pathology: pl.Expr = pl.col("pathology")
         sample_type: pl.Expr = pl.col("sample_type")
         other_data: pl.Expr = pl.col("other_data")
 

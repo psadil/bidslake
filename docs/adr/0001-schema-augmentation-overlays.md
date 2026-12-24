@@ -132,8 +132,11 @@ BIDS has no way to say so, but a field declaring it makes bidslake the de facto 
 semantics; `row_order` is proposed upstream at
 [bids-2-devel#98](https://github.com/bids-standard/bids-2-devel/issues/98) and bidslake does not
 front-run it. Such a concern gets a bidslake schema of its own
-([ADR 0002](0002-adapters-and-layouts.md)), and the same refusal defers a declarable `row_identity`,
-still a hardcoded match on table name in `crates/bidslake/src/schema/tabular.rs`.
+([ADR 0002](0002-adapters-and-layouts.md)), and the same refusal defers a declarable `row_identity`.
+What BIDS does declare is `index_columns`, the columns that identify a row within one file, and they
+key a table whose rule pins that file by `path`. `sessions` and `scans` have a key although their
+rules match many files, and that is still a hardcoded match on table name in
+`crates/bidslake/src/schema/tabular.rs`.
 
 **Loosening the metaschema in memory.** The same authorship problem from the other side: it would
 let an overlay declare constructs BIDS has not adopted.

@@ -30,8 +30,8 @@ A path is not an identifier either. A dataset may span several ingest roots
 ([ADR 0005](0005-multi-root-datasets.md)), so `(dataset_id, file_path)` can name two files, and a
 `*_channels.tsv` row has no business knowing a path in the first place. The BIDS concepts (`sub`,
 `task`, `datatype`, `suffix`, …) are functions of `file_path`, so absent one relation holding every
-file each of the 26 file-keyed tables a plain-BIDS catalog builds carries its own copy: 40
-expressions apiece on BIDS schema 1.11.1, 1,040 generated columns across the catalog.
+file each of the 25 file-keyed tables a plain-BIDS catalog builds carries its own copy: 40
+expressions apiece on BIDS schema 1.11.1, 1,000 generated columns across the catalog.
 
 ## Rationale
 
@@ -184,7 +184,7 @@ companion extensions are claimed before the datatype is consulted, so a `.json` 
 `.nii.gz` is a sidecar, not a second data file. (An earlier revision stored that classification
 as a six-valued `kind` column; see Rejected Ideas.)
 
-### 3. The concepts live on `all_files`, a view — once, not 26 times
+### 3. The concepts live on `all_files`, a view — once, not 25 times
 
 ```sql
 CREATE OR REPLACE VIEW all_files AS
@@ -212,7 +212,7 @@ parts cannot run together: `("ab", "c", p)` and `("a", "bc", p)` hash differentl
 `file_id_is_stable_and_separator_safe` pins. It is computed in Rust, never by DuckDB, and `root_uri`
 is in the hash, so the same relative path under two roots of one dataset gets two ids. Every
 file-keyed table keys on `file_id`; `scans`, `sidecars`, `bvals` and `bvecs` declare
-`FOREIGN KEY (file_id) REFERENCES file_registry(file_id)`, while the 22 per-row tables and
+`FOREIGN KEY (file_id) REFERENCES file_registry(file_id)`, while the 21 per-row tables and
 `file_associations` reference the registry by convention only.
 
 ### 5. `scans` is the `scans.tsv` satellite
@@ -252,7 +252,7 @@ earlier still: 149 of the 169 extension-bearing rules list `.json` alongside a n
 extension, so that taxonomy cannot separate a data file from its sidecar.
 
 **`(dataset_id, root_uri, file_path)` as a composite key everywhere.** The same information spread
-over three columns and 26 tables' worth of index, `root_uri` being a long absolute path repeated per
+over three columns and 25 tables' worth of index, `root_uri` being a long absolute path repeated per
 satellite row.
 
 **A sequence-generated `file_id`.** It would depend on ingest order, so a re-index would insert
@@ -285,7 +285,7 @@ earn a view that could drift from `all_files`' concept expressions.
   adapter's concepts. Either union the incoming concept set with the catalog's stamped
   `bidslake_schema`, or refuse such a run too; the first needs the stamp read back at
   `create_tables` time, which nothing does.
-- **Extending the foreign key to the 22 per-row tables**, once a per-row check on the bulk
+- **Extending the foreign key to the 21 per-row tables**, once a per-row check on the bulk
   `read_csv` path has been measured against the batched-ingest benchmark.
 - **Nothing enforces that a file's subject is a subject the dataset has.** `all_files.sub` and `ses`
   are select items of a view rather than columns of a table, and a foreign key against a view is
