@@ -233,7 +233,14 @@ impl Schema {
                 .context("validating augmented schema against the BIDS metaschema")?;
         }
 
-        let tabular = Tabular::load_with_overlays(&base, &schema);
+        // Of the overlays, the tabular model has to know the ones bidslake ships, because their
+        // rules come before the caller's.
+        let bundled: Vec<&Value> = applied
+            .iter()
+            .map(|overlay| &overlay.content)
+            .filter(|content| bids_schema::overlay::is_bundled(content))
+            .collect();
+        let tabular = Tabular::load_with_overlays(&base, &bundled, &schema);
         let recordings = Recordings::load(&schema, &tabular);
         let senses = Senses::load(&schema);
         let mut instance = Schema {

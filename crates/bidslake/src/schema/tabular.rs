@@ -39,10 +39,10 @@
 //! [`TableSpec`] whose columns are the union across the group. Groups that name the
 //! same table are one group, so a table is never defined twice.
 //!
-//! A schema overlay (docs/adr/0001) can add rules of its own, for a file BIDS already
-//! describes too. That file's table keeps the name BIDS gives it, so BIDS's rules come
-//! before an overlay's wherever a single rule decides: what a table is called, and which
-//! table a file goes to.
+//! A schema overlay (docs/adr/0001) can add rules of its own, for a file that BIDS or a
+//! bundled adapter already describes too. That file's table keeps the name it has. So BIDS's
+//! rules come first, then an adapter's, then the caller's (see [`Origin`]), wherever a single
+//! rule decides: what a table is called, and which table a file goes to.
 
 use super::dynamic::{json_type_to_sql, to_snake_case};
 use serde_json::{Value, json};
@@ -178,13 +178,27 @@ impl Selector {
     }
 }
 
+/// Where a [`TabularRule`] comes from, in order of precedence. Where only one of several rules
+/// can decide, such as what the table they share is called, it is one of the first origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Origin {
+    /// BIDS itself: the schema has the rule without any overlay.
+    Bids,
+    /// An overlay that bidslake ships, such as an adapter's. It comes before the caller's
+    /// because the rest of the adapter knows a table by the name this rule gives it: the
+    /// ingestion policy, with the views it declares, and the readers.
+    Bundled,
+    /// Any other overlay, which is the caller's.
+    Caller,
+}
+
 /// One leaf rule of `rules.tabular_data`.
 #[derive(Clone, Debug)]
 pub struct TabularRule {
     /// Dotted id, e.g. `pet.Blood`, `derivatives.common_derivatives.Descriptions`.
     pub id: String,
-    /// Whether an overlay added this rule, so that it is not one of BIDS's own.
-    pub from_overlay: bool,
+    /// Where the rule comes from, and so which of the rules for a file it comes before.
+    pub origin: Origin,
     /// Parsed selectors — used **only** for structural grouping into DDL tables
     /// (`is_identity`/`identity_key`/`datatype`), not for matching.
     pub selectors: Vec<Selector>,
@@ -280,11 +294,11 @@ pub enum RowIdentity {
 #[derive(Clone, Debug)]
 pub struct TableSpec {
     /// The DuckDB table name: the base rule's leaf name, snake-cased, with a trailing
-    /// `_columns` dropped (`PhysioColumns` → `physio`). Where BIDS and an overlay both have a
-    /// rule for the table, the base is BIDS's. Unique across [`Tabular::tables`], and
-    /// it has to be — it is the key the generated definition is filed under in
-    /// [`crate::schema::Schema`], where a second spec of the same name replaces the first in
-    /// silence rather than colliding.
+    /// `_columns` dropped (`PhysioColumns` → `physio`). Where rules from more than one
+    /// [`Origin`] describe the table, the base comes from the first of them. Unique across
+    /// [`Tabular::tables`], and it has to be — it is the key the generated definition is filed
+    /// under in [`crate::schema::Schema`], where a second spec of the same name replaces the
+    /// first in silence rather than colliding.
     pub table: String,
     /// The union of the group's columns (see the module docs), deduped by resolved TSV header
     /// rather than by schema key, with a header two rules claim at different types widened to
@@ -320,25 +334,29 @@ impl Tabular {
     /// Parse the tabular model out of a BIDS `schema.json` value, taking every rule in it for
     /// one of BIDS's own.
     pub fn load(schema: &Value) -> Self {
-        Self::load_with_overlays(schema, schema)
+        Self::load_with_overlays(schema, &[], schema)
     }
 
     /// Parse the tabular model out of `merged`, which is `base` with overlays merged into it.
     ///
-    /// `base` tells BIDS's own rules from the overlays'. `merged` cannot, because a rule does
-    /// not say where it came from, and the metaschema allows it no key to say so in.
-    pub fn load_with_overlays(base: &Value, merged: &Value) -> Self {
+    /// `base` and `bundled`, the overlays among them that bidslake ships, tell each rule's
+    /// [`Origin`]. `merged` cannot, because a rule does not say where it came from, and the
+    /// metaschema allows it no key to say so in.
+    pub fn load_with_overlays(base: &Value, bundled: &[&Value], merged: &Value) -> Self {
         let columns_obj = &merged["objects"]["columns"];
-        let base_groups = &base["rules"]["tabular_data"];
+        let known: Vec<(Origin, &Value)> = std::iter::once((Origin::Bids, base))
+            .chain(bundled.iter().map(|&overlay| (Origin::Bundled, overlay)))
+            .map(|(origin, document)| (origin, &document["rules"]["tabular_data"]))
+            .collect();
         let mut rules = Vec::new();
         if let Some(td) = merged["rules"]["tabular_data"].as_object() {
             for (group, gval) in td {
-                collect_rules(group, gval, base_groups.get(group), columns_obj, &mut rules);
+                collect_rules(group, gval, &under(&known, group), columns_obj, &mut rules);
             }
         }
-        // BIDS's own rules first, because where several rules could decide, the first one does.
-        // Then by id, so that table generation is stable across runs.
-        rules.sort_by(|a, b| (a.from_overlay, &a.id).cmp(&(b.from_overlay, &b.id)));
+        // By origin, because where several rules could decide, the first one does. Then by id,
+        // so that table generation is stable across runs.
+        rules.sort_by(|a, b| (a.origin, &a.id).cmp(&(b.origin, &b.id)));
 
         let (tables, rule_table) = build_tables(&rules);
         Tabular {
@@ -350,7 +368,7 @@ impl Tabular {
 
     /// Every table `rules.tabular_data` implies — one per group of rules sharing an identity,
     /// so the 28 rules of BIDS 1.11 yield 23 specs. Deterministically ordered (rules are
-    /// sorted before grouping, BIDS's own first and then by dotted id), which is what keeps the
+    /// sorted before grouping, by [`Origin`] and then by dotted id), which is what keeps the
     /// emitted DDL byte-stable across runs.
     ///
     /// The *declared* set only, and the caller is usually the one that has to notice the gap:
@@ -394,8 +412,9 @@ impl Tabular {
     /// The table a file routes to, or `None` if no rule matches it. All of BIDS's rules
     /// that match a given file share one table (they differ only by conditions), so the
     /// first match's table is the answer. An overlay's rule may select the same file in
-    /// another way and so have another table, but it comes after BIDS's. The selector
-    /// context is loop-invariant, so it is built once here rather than per rule.
+    /// another way and so have another table, but it comes after those of an earlier
+    /// [`Origin`]. The selector context is loop-invariant, so it is built once here rather
+    /// than per rule.
     pub fn route(&self, ctx: &FileContext) -> Option<&TableSpec> {
         let (file, dataset) = ctx.eval_bindings();
         let null = Value::Null;
@@ -486,30 +505,40 @@ impl FileContext<'_> {
 // --- parsing helpers -------------------------------------------------------
 
 /// Recursively collect every rule (a node with both `selectors` and `columns`),
-/// so `derivatives.common_derivatives.*` needs no special case. `base` is what the schema
-/// without overlays has in the same place, which is nothing where an overlay added the node.
+/// so `derivatives.common_derivatives.*` needs no special case. `known` is what BIDS and the
+/// bundled overlays have in the same place, in order of [`Origin`]. The rule comes from the
+/// first of them, or from the caller where none of them has anything.
 fn collect_rules(
     prefix: &str,
     node: &Value,
-    base: Option<&Value>,
+    known: &[(Origin, &Value)],
     columns_obj: &Value,
     out: &mut Vec<TabularRule>,
 ) {
     let Some(obj) = node.as_object() else { return };
     if obj.contains_key("selectors") && obj.contains_key("columns") {
-        out.push(parse_rule(prefix, obj, base.is_none(), columns_obj));
+        let origin = known.first().map_or(Origin::Caller, |&(origin, _)| origin);
+        out.push(parse_rule(prefix, obj, origin, columns_obj));
         return;
     }
     for (k, v) in obj {
-        let base = base.and_then(|b| b.get(k));
-        collect_rules(&format!("{prefix}.{k}"), v, base, columns_obj, out);
+        let id = format!("{prefix}.{k}");
+        collect_rules(&id, v, &under(known, k), columns_obj, out);
     }
+}
+
+/// What each of `known` has under `key`, leaving out those that have nothing there.
+fn under<'a>(known: &[(Origin, &'a Value)], key: &str) -> Vec<(Origin, &'a Value)> {
+    known
+        .iter()
+        .filter_map(|&(origin, node)| Some((origin, node.get(key)?)))
+        .collect()
 }
 
 fn parse_rule(
     id: &str,
     rule: &serde_json::Map<String, Value>,
-    from_overlay: bool,
+    origin: Origin,
     columns_obj: &Value,
 ) -> TabularRule {
     let selectors = rule
@@ -571,7 +600,7 @@ fn parse_rule(
 
     TabularRule {
         id: id.to_string(),
-        from_overlay,
+        origin,
         selectors,
         selectors_raw,
         columns,
@@ -619,11 +648,11 @@ fn build_tables(rules: &[TabularRule]) -> (Vec<TableSpec>, HashMap<String, usize
 
     // Base rule = fewest selectors (i.e. no conditions); it names the table
     // and its columns come first. An overlay's rule is the base only of a table that
-    // BIDS has no rule for, however few selectors it has.
+    // no earlier origin has a rule for, however few selectors it has.
     let base_rule = |members: &[usize]| {
         *members
             .iter()
-            .min_by_key(|&&i| (rules[i].from_overlay, rules[i].selectors.len()))
+            .min_by_key(|&&i| (rules[i].origin, rules[i].selectors.len()))
             .unwrap()
     };
     let mut named: Vec<(String, Vec<usize>)> = Vec::new();
@@ -800,14 +829,35 @@ mod tests {
         serde_json::from_str(bids_schema::SCHEMA_JSON).unwrap()
     }
 
-    /// The bundled schema's model with one more rule from an overlay. By id, that rule comes
-    /// before all of BIDS's.
+    /// The model of the bundled schema and the `fmriprep` adapter, with one more rule from a
+    /// caller's overlay. By id, that rule comes before all the others.
     fn with_overlay_rule(selectors: &[&str]) -> Tabular {
         let base = schema();
+        let adapter = bids_schema::overlay::bundled_overlay("fmriprep").unwrap();
         let mut merged = base.clone();
+        bids_schema::overlay::merge_into(&mut merged, &adapter).unwrap();
         merged["rules"]["tabular_data"]["a_lab"]["Lab"] =
             json!({"selectors": selectors, "columns": {}});
-        Tabular::load_with_overlays(&base, &merged)
+        Tabular::load_with_overlays(&base, &[&adapter], &merged)
+    }
+
+    /// A schema with one rule, which gives the files of suffix `lab` the column `a`.
+    fn lab_schema() -> Value {
+        json!({
+            "objects": {"columns": {"a": {"name": "a"}, "b": {"name": "b"}}},
+            "rules": {"tabular_data": {"lab": {"Lab": {
+                "selectors": ["suffix == \"lab\"", "sidecar.Lab == true"],
+                "columns": {"a": "required"},
+            }}}},
+        })
+    }
+
+    /// [`lab_schema`] with a rule from a caller's overlay, which adds the column `b`.
+    fn lab_schema_with(group: &str, selectors: &[&str]) -> Value {
+        let mut merged = lab_schema();
+        merged["rules"]["tabular_data"][group]["ALab"] =
+            json!({"selectors": selectors, "columns": {"b": "optional"}});
+        merged
     }
 
     /// Every table with the names of its columns.
@@ -937,43 +987,61 @@ mod tests {
     /// selectors.
     #[rstest::rstest]
     #[case::first_by_id("a_lab", &["suffix == \"lab\"", "sidecar.Lab == true"])]
-    #[case::first_in_a_bids_group("bids", &["suffix == \"lab\"", "sidecar.Lab == true"])]
+    #[case::first_in_a_bids_group("lab", &["suffix == \"lab\"", "sidecar.Lab == true"])]
     #[case::fewest_selectors("z_lab", &["suffix == \"lab\""])]
     fn bids_names_the_table_an_overlay_adds_to(#[case] group: &str, #[case] selectors: &[&str]) {
-        let base = json!({
-            "objects": {"columns": {"a": {"name": "a"}, "b": {"name": "b"}}},
-            "rules": {"tabular_data": {"bids": {"Lab": {
-                "selectors": ["suffix == \"lab\"", "sidecar.Lab == true"],
-                "columns": {"a": "required"},
-            }}}},
-        });
-        let mut merged = base.clone();
-        merged["rules"]["tabular_data"][group]["ALab"] =
-            json!({"selectors": selectors, "columns": {"b": "optional"}});
+        let merged = lab_schema_with(group, selectors);
 
-        let tabular = Tabular::load_with_overlays(&base, &merged);
+        let tabular = Tabular::load_with_overlays(&lab_schema(), &[], &merged);
 
         assert_eq!(columns_by_table(&tabular), [("lab", vec!["a", "b"])]);
     }
 
-    /// An overlay's rule that selects a BIDS file in another way than BIDS does has a table of
-    /// its own. The file still goes to BIDS's.
+    /// The same for a file that a bundled adapter describes and BIDS does not. Its columns have to
+    /// stay first in particular: FEAT's motion parameters come without a header, so the table's
+    /// first column takes whatever is first on the line.
     #[rstest::rstest]
-    #[case::narrower(&["suffix == \"events\"", "datatype == \"func\""])]
-    #[case::broader(&["extension == \".tsv\""])]
-    fn a_bids_file_goes_to_the_table_bids_names(#[case] selectors: &[&str]) {
+    #[case::first_by_id("a_lab", &["suffix == \"lab\"", "sidecar.Lab == true"])]
+    #[case::first_in_the_adapters_group("lab", &["suffix == \"lab\"", "sidecar.Lab == true"])]
+    #[case::fewest_selectors("z_lab", &["suffix == \"lab\""])]
+    fn an_adapter_names_the_table_a_caller_adds_to(
+        #[case] group: &str,
+        #[case] selectors: &[&str],
+    ) {
+        let merged = lab_schema_with(group, selectors);
+
+        let tabular = Tabular::load_with_overlays(&Value::Null, &[&lab_schema()], &merged);
+
+        assert_eq!(columns_by_table(&tabular), [("lab", vec!["a", "b"])]);
+    }
+
+    /// A caller's rule that selects a file in another way than BIDS or an adapter does has a table
+    /// of its own. The file still goes to theirs.
+    #[rstest::rstest]
+    #[case::narrower_than_bids(
+        &["suffix == \"events\"", "datatype == \"func\""], "events", "events"
+    )]
+    #[case::broader_than_bids(&["extension == \".tsv\""], "events", "events")]
+    #[case::broader_than_an_adapter(
+        &["extension == \".tsv\""], "timeseries", "fmriprep_confounds"
+    )]
+    fn a_file_goes_to_the_table_bids_or_an_adapter_names(
+        #[case] selectors: &[&str],
+        #[case] suffix: &str,
+        #[case] expected: &str,
+    ) {
         let tabular = with_overlay_rule(selectors);
-        let events = FileContext {
-            path: "/sub-01/func/sub-01_task-x_events.tsv",
+        let file = FileContext {
             datatype: Some("func"),
-            suffix: Some("events"),
+            suffix: Some(suffix),
             extension: Some(".tsv"),
+            dataset_type: Some("derivative"),
             ..Default::default()
         };
 
-        let table = tabular.route(&events).map(|t| t.table.as_str());
+        let table = tabular.route(&file).map(|t| t.table.as_str());
 
-        assert_eq!(table, Some("events"));
+        assert_eq!(table, Some(expected));
     }
 
     /// The same for a recording, whose table is looked up by its suffix alone.
