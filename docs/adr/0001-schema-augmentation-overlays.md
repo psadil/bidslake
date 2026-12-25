@@ -131,6 +131,25 @@ that no rule from higher up the list matches go there. In the table that does ge
 overlay's column is an undeclared one, and `fmriprep_confounds` keeps only the names of those
 ([ADR 0004](0004-undeclared-column-policy.md)).
 
+### 8. BIDS decides how a file it describes is read
+
+An overlay's rule gives a file columns. It does not change what the file is. The pipeline works that
+out from which rules match, and in two places a caller's rules do not count:
+
+- **Whether the file has a header.** A `motion` recording has none, because the `_channels.tsv`
+  beside it names its columns. bidslake can tell because BIDS has no column rule for the recording.
+  If an overlay's rule counted, the first sample would be read as a header and lost without a
+  warning. This holds where BIDS stores the recording, in `motion/`. A pipeline's own
+  `func/*_motion.tsv` is the overlay's to describe, and is read with its header.
+- **Which datatype a file above the datatype directories belongs to.** A `channels.tsv` in a
+  subject's directory belongs to `eeg` if BIDS has a channels rule for no other datatype below that
+  directory. A caller's rule that names no datatype matches under every one of them, so if it
+  counted, the file could belong to any. The rules of a bundled adapter do count, as in §7.
+
+BIDS has no column rule for `motion` and `stim`, and so none that could name their tables (§7).
+Those are called after the suffix. An overlay's rule joins one when it names that suffix and no
+other, and no datatype or extension that the recording does not have.
+
 ## Backwards Compatibility
 
 A catalog built without overlays is unaffected. Tables are created `IF NOT EXISTS`, so an

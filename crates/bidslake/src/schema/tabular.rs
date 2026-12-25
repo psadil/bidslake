@@ -43,8 +43,13 @@
 //! bundled adapter already describes too. That file's table keeps the name it has. So BIDS's
 //! rules come first, then an adapter's, then the caller's (see [`Origin`]), wherever a single
 //! rule decides: what a table is called, and which table a file goes to.
+//!
+//! BIDS describes two recordings, `motion` and `stim`, without a rule for their columns. Their
+//! tables have the name of the suffix instead, and an overlay's rule for just such a recording
+//! gives its columns to that table.
 
 use super::dynamic::{json_type_to_sql, to_snake_case};
+use super::recording::{Recording, Recordings};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -248,6 +253,21 @@ impl TabularRule {
         })
     }
 
+    /// Whether this rule describes `recording`, so that its columns belong in that table: it names
+    /// the suffix and no other, and no datatype or extension the recording does not have. As in
+    /// [`Self::identity_key`], a condition makes no difference. A rule that selects by `path` is
+    /// about one file, and may key its table by what is unique in that file.
+    fn describes(&self, recording: &Recording) -> bool {
+        self.selects_suffix(&recording.suffix)
+            && self.selectors.iter().all(|s| match s {
+                Selector::SuffixIn(suffixes) => suffixes.len() == 1,
+                Selector::Extension(extension) => extension.starts_with(".tsv"),
+                Selector::Datatype(datatype) => recording.is_under(Some(datatype)),
+                Selector::Path(_) => false,
+                _ => true,
+            })
+    }
+
     /// A canonical string of just the identity selectors, so rules that differ
     /// only by a `sidecar.*`/`DatasetType` condition group to the same table.
     fn identity_key(&self) -> String {
@@ -295,10 +315,11 @@ pub enum RowIdentity {
 pub struct TableSpec {
     /// The DuckDB table name: the base rule's leaf name, snake-cased, with a trailing
     /// `_columns` dropped (`PhysioColumns` → `physio`). Where rules from more than one
-    /// [`Origin`] describe the table, the base comes from the first of them. Unique across
-    /// [`Tabular::tables`], and it has to be — it is the key the generated definition is filed
-    /// under in [`crate::schema::Schema`], where a second spec of the same name replaces the
-    /// first in silence rather than colliding.
+    /// [`Origin`] describe the table, the base comes from the first of them. Where BIDS describes
+    /// a recording but has no rule for its columns, the name is the recording's suffix. Unique
+    /// across [`Tabular::tables`], and it has to be — it is the key the generated definition is
+    /// filed under in [`crate::schema::Schema`], where a second spec of the same name replaces
+    /// the first in silence rather than colliding.
     pub table: String,
     /// The union of the group's columns (see the module docs), deduped by resolved TSV header
     /// rather than by schema key, with a header two rules claim at different types widened to
@@ -334,7 +355,7 @@ impl Tabular {
     /// Parse the tabular model out of a BIDS `schema.json` value, taking every rule in it for
     /// one of BIDS's own.
     pub fn load(schema: &Value) -> Self {
-        Self::load_with_overlays(schema, &[], schema)
+        Self::build(schema, &[], schema, &[])
     }
 
     /// Parse the tabular model out of `merged`, which is `base` with overlays merged into it.
@@ -343,6 +364,22 @@ impl Tabular {
     /// [`Origin`]. `merged` cannot, because a rule does not say where it came from, and the
     /// metaschema allows it no key to say so in.
     pub fn load_with_overlays(base: &Value, bundled: &[&Value], merged: &Value) -> Self {
+        let bids = Self::load(base);
+        let without_columns: Vec<Recording> = Recordings::load(base, &bids)
+            .iter()
+            .filter(|r| bids.table_for_suffix(&r.suffix).is_none())
+            .cloned()
+            .collect();
+        Self::build(base, bundled, merged, &without_columns)
+    }
+
+    /// `without_columns` are the recordings BIDS describes but has no column rule for.
+    fn build(
+        base: &Value,
+        bundled: &[&Value],
+        merged: &Value,
+        without_columns: &[Recording],
+    ) -> Self {
         let columns_obj = &merged["objects"]["columns"];
         let known: Vec<(Origin, &Value)> = std::iter::once((Origin::Bids, base))
             .chain(bundled.iter().map(|&overlay| (Origin::Bundled, overlay)))
@@ -358,7 +395,7 @@ impl Tabular {
         // so that table generation is stable across runs.
         rules.sort_by(|a, b| (a.origin, &a.id).cmp(&(b.origin, &b.id)));
 
-        let (tables, rule_table) = build_tables(&rules);
+        let (tables, rule_table) = build_tables(&rules, without_columns);
         Tabular {
             rules,
             tables,
@@ -413,20 +450,50 @@ impl Tabular {
     /// that match a given file share one table (they differ only by conditions), so the
     /// first match's table is the answer. An overlay's rule may select the same file in
     /// another way and so have another table, but it comes after those of an earlier
-    /// [`Origin`]. The selector context is loop-invariant, so it is built once here rather
-    /// than per rule.
+    /// [`Origin`].
     pub fn route(&self, ctx: &FileContext) -> Option<&TableSpec> {
+        let rule = self.first_match(ctx)?;
+        self.rule_table.get(&rule.id).map(|&i| &self.tables[i])
+    }
+
+    /// The first rule that matches a file, in order of [`Origin`]. The selector context is
+    /// loop-invariant, so it is built once here rather than per rule.
+    fn first_match(&self, ctx: &FileContext) -> Option<&TabularRule> {
         let (file, dataset) = ctx.eval_bindings();
         let null = Value::Null;
         let eval = bids_schema::expression::EvalContext::new(&file, &dataset, &null, &null);
-        for r in &self.rules {
-            if r.matches_with(&eval)
-                && let Some(&idx) = self.rule_table.get(&r.id)
-            {
-                return Some(&self.tables[idx]);
-            }
+        self.rules.iter().find(|r| r.matches_with(&eval))
+    }
+
+    /// Which of `datatypes` a file belongs to whose own path names none, such as a
+    /// `channels.tsv` that applies to the runs in the directories below it. `None` where more
+    /// than one is possible, so that the file is left unrouted rather than put in the wrong table.
+    ///
+    /// If BIDS or a bundled adapter has a rule for the file's suffix under any of them, only such
+    /// rules count. The others can match under a datatype that has nothing to do with the file: a
+    /// caller's rule that names no datatype matches under every one, and BIDS's `Phenotype` rule,
+    /// which selects on nothing else, matches whatever it is asked about under `phenotype`.
+    pub fn infer_datatype<'d>(&self, file: &FileContext, datatypes: &[&'d str]) -> Option<&'d str> {
+        let suffix = file.suffix?;
+        let mut matches: Vec<(&'d str, &TabularRule)> = datatypes
+            .iter()
+            .filter_map(|&datatype| {
+                let datatype_in = FileContext {
+                    datatype: Some(datatype),
+                    ..*file
+                };
+                Some((datatype, self.first_match(&datatype_in)?))
+            })
+            .collect();
+        let describes =
+            |rule: &TabularRule| rule.origin != Origin::Caller && rule.selects_suffix(suffix);
+        if matches.iter().any(|(_, rule)| describes(rule)) {
+            matches.retain(|(_, rule)| describes(rule));
         }
-        None
+        match matches[..] {
+            [(datatype, _)] => Some(datatype),
+            _ => None,
+        }
     }
 }
 
@@ -444,8 +511,8 @@ pub struct FileContext<'a> {
     /// path names none. This is the field that separates `eeg_channels` from `meg_channels`,
     /// so a `_channels.tsv` arriving with `None` matches no modality rule and routes nowhere.
     /// That is why the ingest pipeline infers one for a table sitting *above* a datatype
-    /// directory (a session-level `channels.tsv`) from the datatype directories beneath it,
-    /// and deliberately leaves this `None` when more than one candidate would route.
+    /// directory (a session-level `channels.tsv`) from the datatype directories beneath it
+    /// ([`Tabular::infer_datatype`]), and deliberately leaves this `None` when that is ambiguous.
     pub datatype: Option<&'a str>,
     /// The BIDS suffix, without the leading underscore and without the extension — `events`,
     /// `channels`, and `participants` for a bare `participants.tsv`. Every rule but
@@ -633,7 +700,13 @@ fn id_prefix(pattern: &str) -> Option<String> {
 ///
 /// Rules belong together when they select the same files, and also when they name the same table:
 /// an overlay's `Participants` rule may select `participants.tsv` in another way than BIDS's.
-fn build_tables(rules: &[TabularRule]) -> (Vec<TableSpec>, HashMap<String, usize>) {
+///
+/// `without_columns` are the recordings BIDS has no rule for. The tables of the rules that
+/// describe just one of them get its name, because there is no rule of BIDS's to give it.
+fn build_tables(
+    rules: &[TabularRule],
+    without_columns: &[Recording],
+) -> (Vec<TableSpec>, HashMap<String, usize>) {
     // Preserve first-seen order of identity keys for stable output.
     let mut order: Vec<String> = Vec::new();
     let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
@@ -659,7 +732,10 @@ fn build_tables(rules: &[TabularRule]) -> (Vec<TableSpec>, HashMap<String, usize
     for key in &order {
         let members = &groups[key];
         let base = &rules[base_rule(members)];
-        let table = table_name(&base.id, base.datatype());
+        let table = match without_columns.iter().find(|r| base.describes(r)) {
+            Some(recording) => recording.table.clone(),
+            None => table_name(&base.id, base.datatype()),
+        };
         match named.iter_mut().find(|(name, _)| *name == table) {
             Some((_, all)) => all.extend(members),
             None => named.push((table, members.clone())),
@@ -1052,6 +1128,74 @@ mod tests {
         let table = tabular.table_for_suffix("physio").map(|t| t.table.as_str());
 
         assert_eq!(table, Some("physio"));
+    }
+
+    /// BIDS has no column rule for `motion` and `stim`, and so none to name the table after when an
+    /// overlay adds one. The table still has the name it has without the overlay, provided that the
+    /// rule is about that recording. A rule for other files as well, or for a pipeline's own, has a
+    /// table of its own.
+    #[rstest::rstest]
+    #[case::by_suffix(&["suffix == \"motion\""], "motion")]
+    #[case::as_bids_stores_it(
+        &["datatype == \"motion\"", "suffix == \"motion\"", "extension == \".tsv\""], "motion"
+    )]
+    #[case::in_one_of_its_datatypes(&["suffix == \"stim\"", "datatype == \"func\""], "stim")]
+    #[case::two_recordings(&["intersects([suffix], [\"motion\", \"stim\"])"], "lab")]
+    #[case::another_datatype(&["suffix == \"motion\"", "datatype == \"func\""], "lab")]
+    #[case::another_format(&["suffix == \"motion\"", "extension == \".par\""], "lab")]
+    #[case::one_file(&["suffix == \"motion\"", "path == \"/group_motion.tsv\""], "lab")]
+    fn a_rule_for_a_recording_describes_its_table(
+        #[case] selectors: &[&str],
+        #[case] expected: &str,
+    ) {
+        let tabular = with_overlay_rule(selectors);
+
+        let of_overlay = |t: &&TableSpec| t.rule_ids.iter().any(|id| id == "a_lab.Lab");
+        let table = tabular.tables().iter().find(of_overlay);
+        assert_eq!(table.map(|t| t.table.as_str()), Some(expected));
+    }
+
+    /// A `channels.tsv` above the datatype directories belongs to the one BIDS describes channels
+    /// under. Other rules match there without saying where the file belongs: an overlay's that
+    /// names no datatype, and BIDS's own `Phenotype`, which selects on nothing but the datatype.
+    /// They do decide about a file that BIDS has no rule for, and there `Phenotype` must not win
+    /// over the overlay that describes the file.
+    #[rstest::rstest]
+    #[case::overlay_matches_both(
+        &["suffix == \"channels\""], "channels", &["anat", "eeg"], Some("eeg")
+    )]
+    #[case::overlay_matches_the_other(
+        &["suffix == \"channels\"", "datatype == \"anat\""], "channels", &["anat", "eeg"],
+        Some("eeg")
+    )]
+    #[case::phenotype_matches_the_other(
+        &["suffix == \"lab\""], "channels", &["eeg", "phenotype"], Some("eeg")
+    )]
+    #[case::an_adapter_describes_it(
+        &["suffix == \"timeseries\""], "timeseries", &["anat", "func"], Some("func")
+    )]
+    #[case::bids_matches_both(&["suffix == \"channels\""], "channels", &["eeg", "meg"], None)]
+    #[case::not_bids_in_one(
+        &["suffix == \"lab\"", "datatype == \"anat\""], "lab", &["anat", "eeg"], Some("anat")
+    )]
+    #[case::not_bids_in_any(&["suffix == \"lab\""], "lab", &["anat", "eeg", "phenotype"], None)]
+    fn a_file_belongs_to_the_datatype_bids_describes_it_under(
+        #[case] selectors: &[&str],
+        #[case] suffix: &str,
+        #[case] datatypes: &[&str],
+        #[case] expected: Option<&str>,
+    ) {
+        let tabular = with_overlay_rule(selectors);
+        let file = FileContext {
+            suffix: Some(suffix),
+            extension: Some(".tsv"),
+            dataset_type: Some("derivative"),
+            ..Default::default()
+        };
+
+        let datatype = tabular.infer_datatype(&file, datatypes);
+
+        assert_eq!(datatype, expected);
     }
 
     /// Only a leading `<entity>-` is a prefix. A dash further in, or one after a character

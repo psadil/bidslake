@@ -29,10 +29,15 @@
 //! yields [`Selector::Unsupported`] for anything else. A schema that states these
 //! conditions some new way therefore drops the suffix from the set rather than
 //! guessing at it — the same fail-safe [`super::tabular`] takes.
+//!
+//! For the files BIDS describes, both conditions are about BIDS's own rules, never about an
+//! overlay's (docs/adr/0001). An overlay that declares a column for `motion` does not give the
+//! file a header. Treated like `optodes`, it would lose its first sample, which would be read as
+//! the names of the columns.
 
 use super::tabular::{Selector, Tabular};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a recording's column *names* come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +59,22 @@ pub struct Recording {
     pub table: String,
     /// Where this recording's column names come from.
     pub names: ColumnNames,
+    /// The datatypes under which a file of this suffix is the recording. Empty if it is one
+    /// wherever it is stored.
+    ///
+    /// The sidecar rules select on the suffix alone, so a `physio` or `stim` file never has a
+    /// header. A `motion` file has none because the `_channels.tsv` beside it names its columns,
+    /// and BIDS stores such a pair only under `motion/`. Any other `_motion.tsv` is a pipeline's
+    /// own, for example the head motion it estimated, and has a header like any other table.
+    pub datatypes: BTreeSet<String>,
+}
+
+impl Recording {
+    /// Whether a file of this suffix is the recording when it is stored under `datatype`, which
+    /// is `None` for a file whose path names none.
+    pub fn is_under(&self, datatype: Option<&str>) -> bool {
+        self.datatypes.is_empty() || datatype.is_some_and(|d| self.datatypes.contains(d))
+    }
 }
 
 /// The recordings a schema declares, by suffix.
@@ -63,16 +84,15 @@ pub struct Recordings {
 }
 
 impl Recordings {
-    /// Derive the set from a schema and its tabular model. Both must be
-    /// post-overlay: an overlay may declare columns for a recording, which changes
-    /// the table it routes to and stops it being generated bare.
+    /// Derive the set from a schema and its tabular model, taking every rule in it for one of
+    /// BIDS's own.
     pub fn load(schema: &Value, tabular: &Tabular) -> Self {
         let mut by_suffix: BTreeMap<String, Recording> = BTreeMap::new();
         let tabular_suffixes = tabular_suffixes(schema);
 
         // Names in the sidecar: every `rules.sidecars` rule that declares `Columns`.
         for suffix in sidecar_columns_suffixes(schema) {
-            if !tabular_suffixes.contains(&suffix) {
+            if !tabular_suffixes.contains_key(&suffix) {
                 continue;
             }
             let table = declared_table(tabular, &suffix).unwrap_or_else(|| suffix.clone());
@@ -80,6 +100,7 @@ impl Recordings {
                 suffix,
                 table,
                 names: ColumnNames::Sidecar,
+                datatypes: BTreeSet::new(),
             });
         }
 
@@ -87,16 +108,33 @@ impl Recordings {
         // file tabular, and declaring no columns of its own — which is what separates
         // `motion` from `optodes` (header-bearing) and from `eeg`/`meg`/… (binary).
         for suffix in channels_association_suffixes(schema) {
-            if !tabular_suffixes.contains(&suffix) || declared_table(tabular, &suffix).is_some() {
+            let Some(datatypes) = tabular_suffixes.get(&suffix) else {
+                continue;
+            };
+            if declared_table(tabular, &suffix).is_some() {
                 continue;
             }
             by_suffix.entry(suffix.clone()).or_insert(Recording {
                 table: suffix.clone(),
                 suffix,
                 names: ColumnNames::Channels,
+                datatypes: datatypes.clone(),
             });
         }
 
+        Recordings { by_suffix }
+    }
+
+    /// Derive the set from `merged`, which is `base` with overlays merged into it, and from the
+    /// tabular model of the two.
+    ///
+    /// BIDS alone decides about every suffix it has a tabular file for, so its recordings are the
+    /// same with and without overlays. The overlays decide about the suffixes they add.
+    pub fn load_with_overlays(base: &Value, merged: &Value, tabular: &Tabular) -> Self {
+        let Recordings { mut by_suffix } = Self::load(base, &Tabular::load(base));
+        let bids = tabular_suffixes(base);
+        let of_overlays = Self::load(merged, tabular).by_suffix.into_iter();
+        by_suffix.extend(of_overlays.filter(|(suffix, _)| !bids.contains_key(suffix)));
         Recordings { by_suffix }
     }
 
@@ -105,9 +143,10 @@ impl Recordings {
         self.by_suffix.get(suffix)
     }
 
-    /// Whether a suffix names a headerless continuous recording.
-    pub fn contains(&self, suffix: &str) -> bool {
-        self.by_suffix.contains_key(suffix)
+    /// Whether a file of this suffix, stored under `datatype`, is a headerless continuous
+    /// recording (see [`Recording::is_under`]).
+    pub fn contains(&self, suffix: &str, datatype: Option<&str>) -> bool {
+        self.get(suffix).is_some_and(|r| r.is_under(datatype))
     }
 
     /// Every recording, in suffix order.
@@ -122,34 +161,27 @@ fn declared_table(tabular: &Tabular, suffix: &str) -> Option<String> {
     tabular.table_for_suffix(suffix).map(|t| t.table.clone())
 }
 
-/// Suffixes BIDS declares with a tabular extension, from `rules.files`. A file rule
-/// is any node carrying both `suffixes` and `extensions`; the nesting above that
-/// (`raw`/`deriv`/`common` → group → rule) needs no special case.
-fn tabular_suffixes(schema: &Value) -> HashSet<String> {
-    fn walk(node: &Value, out: &mut HashSet<String>) {
+/// Suffixes BIDS declares with a tabular extension, from `rules.files`, each with the
+/// datatypes it declares them under. A file rule is any node carrying both `suffixes` and
+/// `extensions`; the nesting above that (`raw`/`deriv`/`common` → group → rule) needs no
+/// special case.
+fn tabular_suffixes(schema: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    fn strings<'a>(rule: &'a Value, key: &str) -> impl Iterator<Item = &'a str> {
+        let values = rule[key].as_array().into_iter().flatten();
+        values.filter_map(Value::as_str)
+    }
+    fn walk(node: &Value, out: &mut BTreeMap<String, BTreeSet<String>>) {
         let Some(obj) = node.as_object() else { return };
-        match (
-            obj.get("suffixes").and_then(Value::as_array),
-            obj.get("extensions").and_then(Value::as_array),
-        ) {
-            (Some(suffixes), Some(extensions)) => {
-                if extensions
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .any(|e| e.starts_with(".tsv"))
-                {
-                    out.extend(
-                        suffixes
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_string),
-                    );
-                }
+        if !(node["suffixes"].is_array() && node["extensions"].is_array()) {
+            obj.values().for_each(|v| walk(v, out));
+        } else if strings(node, "extensions").any(|e| e.starts_with(".tsv")) {
+            for suffix in strings(node, "suffixes") {
+                let datatypes = out.entry(suffix.to_string()).or_default();
+                datatypes.extend(strings(node, "datatypes").map(str::to_string));
             }
-            _ => obj.values().for_each(|v| walk(v, out)),
         }
     }
-    let mut out = HashSet::new();
+    let mut out = BTreeMap::new();
     walk(&schema["rules"]["files"], &mut out);
     out
 }
@@ -200,6 +232,7 @@ fn suffixes_from_selectors(selectors: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn schema() -> Value {
         serde_json::from_str(bids_schema::SCHEMA_JSON).unwrap()
@@ -209,6 +242,15 @@ mod tests {
         let s = schema();
         let t = Tabular::load(&s);
         Recordings::load(&s, &t)
+    }
+
+    /// The set with an overlay that adds `rules` to the bundled schema's.
+    fn with_overlay(rules: Value) -> Recordings {
+        let base = schema();
+        let mut merged = base.clone();
+        bids_schema::overlay::merge_into(&mut merged, &json!({ "rules": rules })).unwrap();
+        let tabular = Tabular::load_with_overlays(&base, &[], &merged);
+        Recordings::load_with_overlays(&base, &merged, &tabular)
     }
 
     /// Pins what the derivation currently yields for the vendored schema. The set is
@@ -239,29 +281,67 @@ mod tests {
         );
     }
 
-    /// An overlay that declares columns for a recording changes where its rows land,
-    /// and stops it being bare — the derivation must see the merged schema.
+    /// `motion` has no header because a `_channels.tsv` names its columns, which BIDS describes
+    /// only under `motion/`. Anywhere else, the suffix is a pipeline's own, and its table has a
+    /// header that must not be read as a sample. The other recordings are named by their
+    /// sidecar, whatever directory they are in.
+    #[rstest::rstest]
+    #[case::where_bids_stores_it("motion", Some("motion"), true)]
+    #[case::under_another_datatype("motion", Some("func"), false)]
+    #[case::above_the_datatypes("motion", None, false)]
+    #[case::named_by_a_sidecar("stim", Some("fmap"), true)]
+    #[case::named_by_a_sidecar_above_the_datatypes("stim", None, true)]
+    #[case::not_a_recording("events", Some("func"), false)]
+    fn a_motion_file_is_a_recording_where_bids_stores_it(
+        #[case] suffix: &str,
+        #[case] datatype: Option<&str>,
+        #[case] expected: bool,
+    ) {
+        let recordings = recordings();
+
+        let is_recording = recordings.contains(suffix, datatype);
+
+        assert_eq!(is_recording, expected);
+    }
+
+    /// An overlay does not decide how a file that BIDS describes is read, or where its rows go. A
+    /// column rule for `motion` gives the file no header, one for `motion` and `stim` together
+    /// does not move them to its table, and a sidecar rule that declares `Columns` for `events`
+    /// does not take the header away from that file.
+    #[rstest::rstest]
+    #[case::columns_for_one(json!({ "tabular_data": { "lab": { "Lab": {
+        "selectors": ["suffix == \"motion\""], "columns": {}
+    }}}}))]
+    #[case::columns_for_two(json!({ "tabular_data": { "lab": { "Lab": {
+        "selectors": ["intersects([suffix], [\"motion\", \"stim\"])"], "columns": {}
+    }}}}))]
+    #[case::names_in_the_sidecar(json!({ "sidecars": { "lab": { "Lab": {
+        "selectors": ["suffix == \"events\""], "fields": { "Columns": "required" }
+    }}}}))]
+    fn an_overlay_does_not_change_the_bids_recordings(#[case] rules: Value) {
+        let recordings = with_overlay(rules);
+
+        assert_eq!(recordings.by_suffix, self::recordings().by_suffix);
+    }
+
+    /// About a suffix that BIDS has no tabular file for, nobody but the overlay can say whether it
+    /// is a recording.
     #[test]
-    fn an_overlay_declaring_columns_moves_the_recording_off_the_bare_path() {
-        let mut s = schema();
-        bids_schema::overlay::merge_into(
-            &mut s,
-            &serde_json::json!({
-                "objects": { "columns": {
-                    "stim_signal__test": { "name": "stim_signal", "type": "number" }
-                }},
-                "rules": { "tabular_data": { "stimtest": { "stim": {
-                    "selectors": ["suffix == \"stim\""],
-                    "columns": { "stim_signal__test": "optional" }
-                }}}}
-            }),
-        )
-        .unwrap();
-        let t = Tabular::load(&s);
-        let r = Recordings::load(&s, &t);
-        // Still a recording — it is still headerless — but no longer bare.
-        let stim = r.get("stim").expect("stim is still a recording");
-        assert_eq!(stim.table, "stim");
-        assert!(t.tables().iter().any(|spec| spec.table == "stim"));
+    fn an_overlay_may_add_a_recording() {
+        let recordings = with_overlay(json!({
+            "files": { "raw": { "lab": { "labrec": {
+                "suffixes": ["labrec"], "extensions": [".tsv"], "datatypes": ["func"]
+            }}}},
+            "sidecars": { "lab": { "LabRec": {
+                "selectors": ["suffix == \"labrec\""], "fields": { "Columns": "required" }
+            }}},
+            "tabular_data": { "lab": { "LabRec": {
+                "selectors": ["suffix == \"labrec\""], "columns": {}
+            }}}
+        }));
+
+        let table = recordings.get("labrec").map(|r| r.table.as_str());
+
+        assert_eq!(table, Some("lab_rec"));
     }
 }

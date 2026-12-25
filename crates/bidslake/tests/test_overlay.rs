@@ -637,53 +637,23 @@ async fn a_confounds_table_has_no_other_data_column(#[case] table: &str) -> anyh
     Ok(())
 }
 
-/// A recording table the schema declares columns for must keep them.
+/// BIDS describes `motion` and `stim` but declares no columns for them, so without an overlay
+/// their tables are *bare* (`file_id`, `row_idx`, `other_data`). A column that an overlay declares
+/// arrives in that same table, whatever the overlay calls its rule.
 ///
-/// `motion` and `stim` are generated as *bare* tables (`file_id`, `row_idx`, `other_data`)
-/// because base BIDS gives them no `rules.tabular_data` column rule. That set is a hardcoded
-/// literal in the generator, so it does not notice when an overlay *does* declare columns for
-/// one of them: the bare spec is generated second, and `table_definitions` is keyed by table
-/// name, so the last writer wins and the typed definition is silently replaced.
-///
-/// Reachable on plain BIDS too — the `motion` group of `rules.tabular_data` already holds
-/// `motionChannels`, so a future `motionColumns` beside it would land on the same name.
-#[test]
-fn an_overlay_may_declare_columns_for_a_recording_table() {
-    let overlay = AppliedOverlay {
-        source: "stimtest".to_string(),
-        content: serde_json::json!({
-            "objects": {
-                "columns": {
-                    "stim_signal__test": {
-                        "name": "stim_signal",
-                        "display_name": "Stimulus signal",
-                        "description": "Stimulus intensity at this sample.\n",
-                        "type": "number"
-                    }
-                }
-            },
-            "rules": {
-                "tabular_data": {
-                    "stimtest": {
-                        "stim": {
-                            "selectors": ["suffix == \"stim\""],
-                            "additional_columns": "allowed",
-                            "columns": { "stim_signal__test": "optional" }
-                        }
-                    }
-                }
-            }
-        }),
-    };
+/// `table_definitions` is keyed by table name and the last writer wins, so where the rule has the
+/// table's own name, generating the bare table after the declared one would drop the column.
+#[rstest]
+#[case::motion("LabMotion", "motion")]
+#[case::stim("LabStim", "stim")]
+#[case::named_like_the_table("stim", "stim")]
+fn an_overlay_may_declare_columns_for_a_recording_table(#[case] rule: &str, #[case] suffix: &str) {
+    let selector = format!("suffix == \"{suffix}\"");
+    let overlay = lab_score_overlay("alab", rule, &[&selector]);
 
     let schema = Schema::load_with_overlays(None, &[overlay]).expect("overlay loads");
-    let ddl = schema
-        .get_create_sql("stim")
-        .expect("the stim table is generated");
-    assert!(
-        ddl.contains("stim_signal"),
-        "the overlay's declared column was dropped; `stim` was generated bare:\n{ddl}"
-    );
+
+    assert!(schema.declares(suffix, "lab_score"));
 }
 
 /// An overlay with one rule, which adds a `lab_score` column to the files `selectors` pick.
@@ -840,6 +810,109 @@ async fn an_overlay_adds_its_column_to_the_table_an_adapter_names(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     assert_eq!(scores, (7, 7));
+    Ok(())
+}
+
+/// The first line of a `_motion.tsv` is a sample: the names of its columns are in the
+/// `_channels.tsv` beside it. An overlay that declares one of those columns does not make that
+/// line a header, which would lose the sample without a word.
+#[tokio::test]
+async fn an_overlay_leaves_a_recording_its_first_sample() -> anyhow::Result<()> {
+    let overlay = lab_score_overlay("alab", "LabMotion", &["suffix == \"motion\""]);
+    let schema = Schema::load_with_overlays(None, &[overlay])?;
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        "dataset_description.json",
+        br#"{"Name": "labtest", "BIDSVersion": "1.11.0"}"#,
+    );
+    write(
+        dir.path(),
+        "sub-01/motion/sub-01_task-walk_tracksys-imu_channels.tsv",
+        b"name\tcomponent\ttype\ttracked_point\tunits\n\
+          x\tx\tPOS\tfoot\tm\n\
+          lab_score\tn/a\tMISC\tn/a\tn/a\n",
+    );
+    write(
+        dir.path(),
+        "sub-01/motion/sub-01_task-walk_tracksys-imu_motion.tsv",
+        b"1.0\t7\n3.0\t8\n5.0\t9\n",
+    );
+
+    let db = ingest_with_schema(dir.path(), schema).await?;
+
+    let samples: Vec<(String, i64)> = db
+        .conn
+        .prepare("SELECT other_data->>'x', lab_score FROM motion ORDER BY row_idx")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        samples,
+        [("1.0".into(), 7), ("3.0".into(), 8), ("5.0".into(), 9)]
+    );
+    Ok(())
+}
+
+/// BIDS stores a `_motion.tsv` only under `motion/`. Elsewhere the name belongs to whoever wrote
+/// the file, such as a pipeline that lists the head motion it estimated, and an overlay can
+/// describe it like any table with a header.
+#[rstest]
+#[case::under_another_datatype("sub-01/func/sub-01_task-rest_motion.tsv")]
+#[case::above_the_datatypes("group_motion.tsv")]
+#[tokio::test]
+async fn an_overlay_may_describe_a_motion_table_with_a_header(
+    #[case] file: &str,
+) -> anyhow::Result<()> {
+    let overlay = lab_score_overlay("alab", "LabMotion", &["suffix == \"motion\""]);
+    let schema = Schema::load_with_overlays(None, &[overlay])?;
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        "dataset_description.json",
+        br#"{"Name": "labtest", "BIDSVersion": "1.11.0"}"#,
+    );
+    write(dir.path(), file, b"rot_x\tlab_score\n0.1\t7\n0.2\t8\n");
+
+    let db = ingest_with_schema(dir.path(), schema).await?;
+
+    let scores: Vec<i64> = db
+        .conn
+        .prepare("SELECT lab_score FROM motion ORDER BY row_idx")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(scores, [7, 8]);
+    Ok(())
+}
+
+/// A `channels.tsv` above the datatype folders applies to the EEG runs below it, so its rows
+/// belong with their channels. An overlay's rule may match it under `anat` too, or only there,
+/// and that must neither draw the file into the overlay's table nor leave it out of the catalog.
+#[rstest]
+#[case::under_every_datatype(&["suffix == \"channels\""])]
+#[case::under_another_datatype(&["suffix == \"channels\"", "datatype == \"anat\""])]
+#[tokio::test]
+async fn an_inherited_file_goes_to_the_table_bids_names(
+    #[case] selectors: &[&str],
+) -> anyhow::Result<()> {
+    let overlay = lab_score_overlay("alab", "LabChannels", selectors);
+    let schema = Schema::load_with_overlays(None, &[overlay])?;
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        "dataset_description.json",
+        br#"{"Name": "labtest", "BIDSVersion": "1.11.0"}"#,
+    );
+    write(dir.path(), "sub-01/eeg/sub-01_task-rest_eeg.edf", b"");
+    write(dir.path(), "sub-01/anat/sub-01_T1w.nii.gz", b"");
+    write(
+        dir.path(),
+        "sub-01/sub-01_task-rest_channels.tsv",
+        b"name\ttype\tunits\nCz\tEEG\tuV\n",
+    );
+
+    let db = ingest_with_schema(dir.path(), schema).await?;
+
+    assert_eq!(count(&db, "eeg_channels")?, 1);
     Ok(())
 }
 
