@@ -726,6 +726,53 @@ fn an_overlay_may_add_a_column_without_repeating_the_key(
     Ok(())
 }
 
+/// An overlay may have a file of its own and call the rule for it `Events` or `Motion`. The rule
+/// joins the table that BIDS fills from every run. The `index_columns` that identify a row in the
+/// overlay's file do not key the rows of the runs: one row would be left of two events with the
+/// same score, and none of a motion recording.
+#[rstest]
+#[case::events(
+    "Events",
+    "sub-01/func/sub-01_task-rest_events.tsv",
+    "onset\tduration\tlab_score\n1.0\t0.5\t7\n2.0\t0.5\t7\n"
+)]
+#[case::motion(
+    "Motion",
+    "sub-01/motion/sub-01_task-walk_tracksys-imu_motion.tsv",
+    "1.0\t7\n3.0\t7\n"
+)]
+#[tokio::test]
+async fn an_overlays_key_for_its_own_file_costs_bids_no_rows(
+    #[case] rule: &str,
+    #[case] file: &str,
+    #[case] tsv: &str,
+) -> anyhow::Result<()> {
+    let table = rule.to_lowercase();
+    let mut overlay = lab_score_overlay("alab", rule, &[&format!("path == \"/lab_{table}.tsv\"")]);
+    overlay.content["rules"]["tabular_data"]["alab"][rule]["index_columns"] =
+        serde_json::json!(["lab_score"]);
+    let schema = Schema::load_with_overlays(None, &[overlay])?;
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        "dataset_description.json",
+        br#"{"Name": "labtest", "BIDSVersion": "1.11.0"}"#,
+    );
+    write(
+        dir.path(),
+        "sub-01/motion/sub-01_task-walk_tracksys-imu_channels.tsv",
+        b"name\tcomponent\ttype\ttracked_point\tunits\n\
+          x\tx\tPOS\tfoot\tm\n\
+          lab_score\tn/a\tMISC\tn/a\tn/a\n",
+    );
+    write(dir.path(), file, tsv.as_bytes());
+
+    let db = ingest_with_schema(dir.path(), schema).await?;
+
+    assert_eq!(count(&db, &table)?, 2);
+    Ok(())
+}
+
 /// An overlay's rule may have any name, and its group may come before BIDS's in name order. The
 /// column still arrives in the table BIDS names, which is where a query looks for it. The walk
 /// writes to `participants` by that name too, so without that table the whole index aborts.

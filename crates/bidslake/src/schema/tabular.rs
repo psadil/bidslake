@@ -19,8 +19,8 @@
 //! - `initial_columns` — the columns a file must start with, in order. Here they only
 //!   order the table's columns.
 //! - `index_columns` — the columns that uniquely identify a row *within one file*. They
-//!   are the table's key only where the rule also pins that one file by `path`, as for
-//!   `participants.tsv` and `samples.tsv` (see [`RowIdentity`]).
+//!   are the table's key only where that file fills the table, because the rule pins it by
+//!   `path`, as for `participants.tsv` and `samples.tsv` (see [`RowIdentity`]).
 //!
 //! The lone structural wrinkle: the `derivatives` group nests one level deeper
 //! (`derivatives.common_derivatives.{SegmentationLookup,Descriptions}`). [`Tabular`]
@@ -42,7 +42,8 @@
 //! A schema overlay (docs/adr/0001) can add rules of its own, for a file that BIDS or a
 //! bundled adapter already describes too. That file's table keeps the name it has. So BIDS's
 //! rules come first, then an adapter's, then the caller's (see [`Origin`]), wherever a single
-//! rule decides: what a table is called, and which table a file goes to.
+//! rule decides: what a table is called, whether one file fills it, and which table a file goes
+//! to.
 //!
 //! BIDS describes two recordings, `motion` and `stim`, without a rule for their columns. Their
 //! tables have the name of the suffix instead, and an overlay's rule for just such a recording
@@ -246,11 +247,13 @@ impl TabularRule {
         })
     }
 
-    /// Whether this rule can match only one file per root, because it names that file by `path`.
-    fn pins_one_file(&self) -> bool {
-        self.selectors
-            .iter()
-            .any(|s| matches!(s, Selector::Path(_)))
+    /// The file this rule names by `path`, if it does. It is the only one per root that the rule
+    /// can match.
+    fn pinned_file(&self) -> Option<&str> {
+        self.selectors.iter().find_map(|s| match s {
+            Selector::Path(path) => Some(path.as_str()),
+            _ => None,
+        })
     }
 
     /// Whether this rule's selectors name `suffix` — via `suffix == "x"` or
@@ -295,11 +298,12 @@ impl TabularRule {
 /// How a table's rows are keyed. Governs the DDL (the primary key and the structural
 /// columns) and the idempotency strategy at ingest.
 ///
-/// It follows from the rules' `index_columns`, which identify a row *within one file*. A rule
-/// that pins a single file by `path` needs nothing more: its `index_columns` identify a row in
-/// the whole dataset, which may ship that file from several roots (docs/adr/0005). Any other
-/// rule matches many files, so its key needs something from outside the file that the rule does
-/// not state. `sessions` and `scans` have such a key; every other table gets a row per line.
+/// It follows from the rules' `index_columns`, which identify a row *within one file*. A table
+/// that one file fills needs nothing more: they identify a row in the whole dataset, which may
+/// ship that file from several roots (docs/adr/0005). One file fills it if every rule of the first
+/// [`Origin`] pins that file by `path`. Any other table is filled from many files, so its key
+/// needs something from outside the file that the rules do not state. `sessions` and `scans` have
+/// such a key; every other table gets a row per line.
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::enum_variant_names)] // Per{File,Entity,Row} reads clearly as a set
 pub enum RowIdentity {
@@ -710,8 +714,8 @@ fn id_prefix(pattern: &str) -> Option<String> {
 /// Rules belong together when they select the same files, and also when they name the same table:
 /// an overlay's `Participants` rule may select `participants.tsv` in another way than BIDS's.
 ///
-/// `without_columns` are the recordings BIDS has no rule for. The tables of the rules that
-/// describe just one of them get its name, because there is no rule of BIDS's to give it.
+/// `without_columns` are the recordings BIDS has no column rule for. The tables of the rules that
+/// describe just one of them get its name, because BIDS has no column rule to give it.
 fn build_tables(
     rules: &[TabularRule],
     without_columns: &[Recording],
@@ -759,12 +763,24 @@ fn build_tables(
             .chain(members.iter().copied().filter(|&i| i != base))
             .collect();
 
-        // One rule's `index_columns` hold for the whole table. The base need not be the one that
-        // declares them: BIDS leaves them out of some rules, where an overlay may state them.
+        // `index_columns` identify a row within one file, so they can key the table only if their
+        // rule's file is the one that fills it. That is for the rules of the first origin to say:
+        // an overlay's rule for a file of its own may join, by its name, a table that BIDS fills
+        // from every run. The table of a recording is filled that way too, but BIDS has no column
+        // rule that says so. The base need not be the rule that declares them: BIDS leaves them out
+        // of some rules, where an overlay may state them.
+        let is_recording = without_columns.iter().any(|r| r.table == table);
+        let fills_the_table = |file: Option<&str>| {
+            let mut first = members
+                .iter()
+                .map(|&i| &rules[i])
+                .filter(|r| r.origin == rules[base].origin);
+            !is_recording && first.all(|r| r.pinned_file() == file)
+        };
         let keyed_by = ordered_members
             .iter()
             .map(|&i| &rules[i])
-            .find(|r| !r.index_columns.is_empty());
+            .find(|r| !r.index_columns.is_empty() && fills_the_table(r.pinned_file()));
         let identity = row_identity(&table, keyed_by);
         let file_based = !matches!(identity, RowIdentity::PerEntity { .. });
 
@@ -829,7 +845,7 @@ fn row_identity(table: &str, keyed_by: Option<&TabularRule>) -> RowIdentity {
     let key = keyed_by
         .map(|r| r.index_columns.clone())
         .unwrap_or_default();
-    if keyed_by.is_some_and(TabularRule::pins_one_file) {
+    if keyed_by.is_some_and(|r| r.pinned_file().is_some()) {
         return RowIdentity::PerEntity {
             key,
             per_subject: false,
@@ -959,6 +975,16 @@ mod tests {
             .collect()
     }
 
+    /// The columns that key the first table, or `None` if it has a row per line.
+    fn key_of(tabular: &Tabular) -> Option<Vec<&str>> {
+        match &tabular.tables()[0].identity {
+            RowIdentity::PerEntity { key, .. } => {
+                Some(key.iter().map(|c| c.name.as_str()).collect())
+            }
+            _ => None,
+        }
+    }
+
     #[test]
     fn selector_parses_every_form() {
         assert_eq!(
@@ -1035,13 +1061,64 @@ mod tests {
 
         let tabular = Tabular::load(&schema);
 
-        let key = match &tabular.tables()[0].identity {
-            RowIdentity::PerEntity { key, .. } => {
-                Some(key.iter().map(|c| c.name.as_str()).collect())
-            }
-            _ => None,
-        };
-        assert_eq!(key, expected);
+        assert_eq!(key_of(&tabular), expected);
+    }
+
+    /// BIDS leaves `index_columns` out of some rules, and an overlay may state them. They key the
+    /// table if the overlay means the one file that BIDS has there. An overlay's rule for another
+    /// file joins the table by its name alone, and what identifies a row of that file may not
+    /// identify one of BIDS's: as the key, it would make one row of several.
+    #[rstest::rstest]
+    #[case::the_same_file("path == \"/lab.tsv\"", "path == \"/lab.tsv\"", Some(vec!["b"]))]
+    #[case::one_of_many_files("suffix == \"lab\"", "path == \"/lab.tsv\"", None)]
+    #[case::another_file("path == \"/lab.tsv\"", "path == \"/other.tsv\"", None)]
+    #[case::many_files("path == \"/lab.tsv\"", "suffix == \"lab\"", None)]
+    fn an_overlay_may_key_the_one_file_bids_describes(
+        #[case] bids: &str,
+        #[case] overlay: &str,
+        #[case] expected: Option<Vec<&str>>,
+    ) {
+        let base = json!({
+            "objects": {"columns": {"a": {"name": "a"}, "b": {"name": "b"}}},
+            "rules": {"tabular_data": {"lab": {"Lab": {
+                "selectors": [bids], "columns": {"a": "required"},
+            }}}},
+        });
+        let mut merged = base.clone();
+        merged["rules"]["tabular_data"]["overlay"]["Lab"] = json!({
+            "selectors": [overlay], "columns": {"b": "required"}, "index_columns": ["b"],
+        });
+
+        let tabular = Tabular::load_with_overlays(&base, &[], &merged);
+
+        assert_eq!(key_of(&tabular), expected);
+    }
+
+    /// Two rules of the same origin may name one table as well. Neither comes before the other,
+    /// so the key that one of them states for its file has to leave room for the other's rows.
+    #[rstest::rstest]
+    #[case::many_files("suffix == \"lab\"")]
+    #[case::another_file("path == \"/other.tsv\"")]
+    fn a_table_of_more_than_one_file_has_no_key(#[case] selector: &str) {
+        let schema = json!({
+            "objects": {"columns": {"a": {"name": "a"}}},
+            "rules": {"tabular_data": {
+                "first": {"Lab": {
+                    "selectors": ["path == \"/lab.tsv\""],
+                    "columns": {"a": "required"},
+                    "index_columns": ["a"],
+                }},
+                "second": {"Lab": {
+                    "selectors": [selector],
+                    "columns": {"a": "required"},
+                    "index_columns": ["a"],
+                }},
+            }},
+        });
+
+        let tabular = Tabular::load(&schema);
+
+        assert_eq!(key_of(&tabular), None);
     }
 
     /// An overlay may select a BIDS file in its own way, here by suffix instead of by path. Both
@@ -1166,9 +1243,9 @@ mod tests {
 
     /// A `channels.tsv` above the datatype directories belongs to the one BIDS describes channels
     /// under. Other rules match there without saying where the file belongs. An overlay's that
-    /// names no datatype decides only about a file that BIDS has no rule for. One that looks at
-    /// neither the file's suffix nor its path never does, because it matches any file: BIDS's own
-    /// `Phenotype`, or an overlay's for every TSV of a datatype.
+    /// names no datatype decides only about a file that BIDS has no column rule for. One that looks
+    /// at neither the file's suffix nor its path never does, because it matches any file: BIDS's
+    /// own `Phenotype`, or an overlay's for every TSV of a datatype.
     #[rstest::rstest]
     #[case::overlay_matches_both(
         &["suffix == \"channels\""], "channels", &["anat", "eeg"], Some("eeg")

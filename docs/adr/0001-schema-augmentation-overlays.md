@@ -131,6 +131,13 @@ that no rule from higher up the list matches go there. In the table that does ge
 overlay's column is an undeclared one, and `fmriprep_confounds` keeps only the names of those
 ([ADR 0004](0004-undeclared-column-policy.md)).
 
+The same list decides how a table is keyed. A rule's `index_columns` identify a row within one file,
+so they key a table only if that file fills it: if every rule from the highest place on the list
+pins the file by `path`. An overlay's rule named `Events`, for a file of its own, joins a table that
+BIDS fills from every run. With that rule's `index_columns` as the key, two events with the same
+values there would become one row, without a warning. Where BIDS pins a file and leaves out its
+`index_columns`, an overlay may state them.
+
 ### 8. BIDS decides how a file it describes is read
 
 An overlay's rule gives a file columns. It does not change what the file is. The pipeline works that
