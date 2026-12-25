@@ -26,7 +26,7 @@
 //! through the DuckDB `Appender` (see [`BidsDb::append_rows`]). And the entire parse runs
 //! inside a single transaction (opened by the caller in `main`), so it commits atomically.
 
-use crate::db::{BidsDb, BvalFile, BvecFile, FileAssociation, TabularStatus, Upsert};
+use crate::db::{BidsDb, BvalFile, BvecFile, FileAssociation, RemovedRows, TabularStatus, Upsert};
 use crate::fs::BidsFileSystem;
 use crate::links;
 use crate::readers::{
@@ -228,10 +228,10 @@ pub struct BidsParser {
     pending_recordings: Vec<PendingRecording>,
     /// Per-row tabular files deferred for batched ingestion (Lever 1b).
     pending_tabular: Vec<PendingTabular>,
-    /// Rows produced by adapter [`ContentReader`]s, accumulated per target table so the
-    /// `DELETE` + append pair is paid once per window rather than once per file. See
-    /// [`BidsParser::flush_reader_rows`].
-    pending_reader_rows: HashMap<String, PendingReaderRows>,
+    /// Rows produced by adapter [`ContentReader`]s, accumulated per target table in arrival
+    /// order, and appended once per window rather than once per file. See
+    /// [`BidsParser::flush_reader_table`].
+    pending_reader_rows: HashMap<String, Vec<Value>>,
     /// Matrix-engine files deferred for batched ingestion. See
     /// [`BidsParser::flush_matrix`].
     pending_matrix: Vec<PendingMatrix>,
@@ -530,28 +530,11 @@ struct PendingMatrix {
     concepts: Vec<Option<String>>,
 }
 
-/// Adapter-reader rows waiting to be written, for one target table.
+/// How many accumulated adapter-reader rows force an early flush of one table.
 ///
-/// Accumulated rather than written per file because each write pair costs two DuckDB
-/// statements, and DuckDB re-plans both on every execution — the catalog changes inside the
-/// ingest's open transaction, which invalidates any cached plan. Profiling a 43,500-file
-/// FreeSurfer tree put 64% of the run inside these two calls, and only ~7% of *that* in the
-/// actual insert; the rest was the binder and the optimizer. Batching amortizes the planning
-/// over a whole window.
-struct PendingReaderRows {
-    /// The files these rows came from, whose prior rows the flush deletes first. These
-    /// tables are per-row and carry no primary key, so a re-index would otherwise double
-    /// them.
-    file_ids: Vec<Uuid>,
-    /// The rows themselves, in arrival order.
-    rows: Vec<Value>,
-}
-
-/// How many accumulated rows force an early flush of one table.
-///
-/// A bound on memory, not on correctness: a window is deleted and appended as a unit, and a
-/// file's rows never span two windows, so flushing early is equivalent to flushing at the
-/// end. Sized so a wide FreeSurfer tree holds tens of MB, not the whole dataset.
+/// A bound on memory, not on correctness: the rows are only ever appended, so flushing early is
+/// equivalent to flushing at the end. Sized so a wide FreeSurfer tree holds tens of MB, not the
+/// whole dataset.
 const READER_ROW_WINDOW: usize = 20_000;
 
 /// A header-bearing tabular file deferred so it can be ingested in a **batch** with its
@@ -844,8 +827,15 @@ impl BidsParser {
     /// must agree on [`IDENTITY_FIELDS`] before the roots merge; `SourceDatasets` is what
     /// actually separates those two studies.
     ///
-    /// Returns this run's `root_uri`, now registered.
-    fn resolve_root(&self, db: &BidsDb, dataset_id: &str, id_was_asserted: bool) -> Result<String> {
+    /// Returns this run's `root_uri`, now registered, and whether an earlier run had registered it
+    /// already. If none had, the catalog holds no rows of this root's files, because a run
+    /// registers its root in the same transaction that it writes them in.
+    fn resolve_root(
+        &self,
+        db: &BidsDb,
+        dataset_id: &str,
+        id_was_asserted: bool,
+    ) -> Result<(String, bool)> {
         let root_uri = self.fs.root();
         let existing = db.dataset_roots(dataset_id)?;
 
@@ -854,7 +844,7 @@ impl BidsParser {
         // has to take effect, and the attached default is a no-op here by construction.
         if existing.iter().any(|uri| uri == &root_uri) {
             db.register_dataset_root(dataset_id, &root_uri, self.tenure)?;
-            return Ok(root_uri);
+            return Ok((root_uri, true));
         }
 
         // A new root joining an existing dataset — the one genuinely ambiguous case.
@@ -893,7 +883,7 @@ impl BidsParser {
         }
 
         db.register_dataset_root(dataset_id, &root_uri, self.tenure)?;
-        Ok(root_uri)
+        Ok((root_uri, false))
     }
 
     /// Which of [`IDENTITY_FIELDS`] differ between this run's root
@@ -956,11 +946,12 @@ impl BidsParser {
     /// unambiguously (see [`Self::new`]).
     ///
     /// The ordering is load-bearing rather than incidental. The root is registered as soon as
-    /// the id is settled, before any per-file pass, so a refused id costs no writes; the
-    /// registry is written before anything that foreign-keys into it, which is what lets the
-    /// batched tabular flush resolve `file_id`s by joining it; and inheritance runs last,
-    /// because a merged sidecar row cannot be built until every sidecar in the dataset has been
-    /// seen.
+    /// the id is settled, before any per-file pass, so a refused id costs no writes; a re-index
+    /// clears what earlier runs wrote for the files it found before it writes a row of its own,
+    /// because the clear could not tell the two apart; the registry is written before anything
+    /// that foreign-keys into it, which is what lets the batched tabular flush resolve `file_id`s
+    /// by joining it; and inheritance runs last, because a merged sidecar row cannot be built
+    /// until every sidecar in the dataset has been seen.
     pub async fn parse(&mut self, db: &BidsDb) -> Result<()> {
         // Whether the caller named the dataset. Captured before the walk resolves an
         // inferred one, because `resolve_root` treats the two differently: an asserted id
@@ -1160,7 +1151,26 @@ impl BidsParser {
         // The id is settled, so this root can be bound to it — additively, since a dataset
         // may have many roots. Deliberately here rather than before the walk: an inferred
         // id does not exist until now, and it is the inferred case that needs deciding.
-        self.root_uri = self.resolve_root(db, &dataset_id, id_was_asserted)?;
+        let (root_uri, indexed_before) = self.resolve_root(db, &dataset_id, id_was_asserted)?;
+        self.root_uri = root_uri;
+
+        // A first index of a root has no earlier rows to clear, and does not pay for looking.
+        let cleared = if indexed_before {
+            let _t = timing::scope(Phase::ClearOldRows);
+            let found: Vec<Uuid> = [
+                &dataset_description,
+                &participants_tsv,
+                &sessions_tsv,
+                &other_files,
+            ]
+            .into_iter()
+            .flatten()
+            .map(|path| self.file_key(&dataset_id, &path.to_string_lossy()))
+            .collect();
+            Some(db.clear_files(&self.schema, &found)?)
+        } else {
+            None
+        };
 
         // Process dataset_description.json again to insert it
         for path in dataset_description {
@@ -1317,9 +1327,8 @@ impl BidsParser {
         // `(source_file_id, target_file_path, association_type)` under a different name:
         // `dataset_id` is fixed here, so `file_key` maps source paths to ids one-for-one.
         //
-        // A row this dataset already has from a previous run is a different matter, and is
-        // what the `OR REPLACE` is for (see `BidsDb::upsert_file_associations`), so a re-index
-        // refreshes rather than colliding.
+        // A row that this dataset has from an earlier run is not in the way: a re-index has
+        // cleared the links of every file it found (see `BidsDb::clear_files`).
         //
         // One statement for the whole dataset, so a failure here loses every association
         // it has — with nothing in the catalog to say so. Fatal, like the registry.
@@ -1421,7 +1430,39 @@ impl BidsParser {
 
         drop(flush_phase);
 
+        if let Some(cleared) = cleared {
+            let _t = timing::scope(Phase::Finalize);
+            self.report_removed_rows(&db.rows_not_replaced(cleared)?);
+        }
+
         Ok(())
+    }
+
+    /// Say which rows a re-index removed without writing any for the same files again.
+    ///
+    /// They are gone from the catalog, and it may be this run that is wrong and not the last one:
+    /// leaving out an `--adapter` removes everything the adapter had added for the dataset. So a
+    /// table that this run's schema does not have gets a hint about that.
+    fn report_removed_rows(&self, removed: &[RemovedRows]) {
+        if removed.is_empty() {
+            return;
+        }
+        eprintln!("Removed old rows that this run did not replace:");
+        for r in removed {
+            eprintln!("  {}: {} row(s) of {} file(s)", r.table, r.rows, r.files);
+        }
+        let unknown: Vec<&str> = removed
+            .iter()
+            .map(|r| r.table.as_str())
+            .filter(|table| !self.schema.has_table(table))
+            .collect();
+        if !unknown.is_empty() {
+            eprintln!(
+                "This run's schema has no table {}. If an earlier run used an --adapter or \
+                 --overlay that this one did not, index again with it to get those rows back.",
+                unknown.join(", ")
+            );
+        }
     }
 
     /// Build one merged-sidecar row: the merged metadata as `other_data`, plus each
@@ -1627,10 +1668,9 @@ impl BidsParser {
         }
         drop(merge_phase);
         let _append_phase = timing::scope(Phase::InheritAppend);
-        // Upserted, not appended: every row here is rebuilt from the sidecars on disk, so a
-        // re-index rewrites rows it already wrote. It cannot lean on `scans`' read-back `seen`
-        // set either — a file's metadata can change without its path changing, so a row already
-        // present still has to be replaced rather than skipped.
+        // Upserted, not appended, so that the write does not depend on a re-index having cleared
+        // these rows (see `BidsDb::clear_files`). A file's metadata can change without its path
+        // changing, so a row already present has to be replaced rather than skipped.
         //
         // Delete-then-insert, the only table that uses it: at about 450 columns `sidecars` is
         // wide enough for `INSERT OR REPLACE` to dominate the write, and no foreign key points
@@ -2132,23 +2172,15 @@ impl BidsParser {
             declared,
         ) {
             Ok(batches) => {
-                // Accumulated, not written here. The prior rows of these files still have to
-                // be cleared before the new ones land — they are per-row tables and carry no
-                // primary key, so a re-index would silently double them rather than fail —
-                // but both halves are paid per *window* now. See `flush_reader_rows`.
-                let file_id = self.file_key(dataset_id, rel_path);
+                // Accumulated, not written here. See `flush_reader_table`.
                 let mut ready: Vec<String> = Vec::new();
                 for batch in batches {
                     let pending = self
                         .pending_reader_rows
                         .entry(batch.table.clone())
-                        .or_insert_with(|| PendingReaderRows {
-                            file_ids: Vec::new(),
-                            rows: Vec::new(),
-                        });
-                    pending.file_ids.push(file_id);
-                    pending.rows.extend(batch.rows);
-                    if pending.rows.len() >= READER_ROW_WINDOW {
+                        .or_default();
+                    pending.extend(batch.rows);
+                    if pending.len() >= READER_ROW_WINDOW {
                         ready.push(batch.table);
                     }
                 }
@@ -2571,11 +2603,11 @@ impl BidsParser {
     /// the authority on tabular malformation. Because a read cannot error, there is no
     /// dry-run and no per-file fallback.
     ///
-    /// The trade-off that buys: each group is one pre-`DELETE` plus one batch `INSERT`, so if
-    /// the `INSERT` itself fails (an IO or read error, say) the whole group's rows are dropped
-    /// for this run with no per-file isolation. The affected files are recorded with
-    /// `status = "failed"` rather than `"ingested"` on their registry rows, so the loss is
-    /// visible instead of looking like an empty-but-successful ingest.
+    /// The trade-off that buys: each group is one batch `INSERT`, so if it fails (an IO or read
+    /// error, say) the whole group's rows are dropped for this run with no per-file isolation.
+    /// The affected files are recorded with `status = "failed"` rather than `"ingested"` on their
+    /// registry rows, so the loss is visible instead of looking like an empty-but-successful
+    /// ingest.
     async fn flush_tabular(&mut self, db: &BidsDb) -> Result<()> {
         if self.pending_tabular.is_empty() {
             return Ok(());
@@ -2609,13 +2641,13 @@ impl BidsParser {
         );
 
         // Each group is ingested in windows rather than one statement, to bound the size of
-        // the SQL text: every member's path is embedded more than once — in the DELETE, in
-        // the `read_csv` list, and in the `__src` join map — so a group of tens of thousands
-        // of files would otherwise be a statement tens of megabytes long.
+        // the SQL text: every member's path is embedded more than once — in the `read_csv` list
+        // and in the `__src` join map — so a group of tens of thousands of files would otherwise
+        // be a statement tens of megabytes long.
         //
         // Safe to split because nothing in the body is group-wide: `row_idx` is partitioned
-        // by `__src`, so it is already per file, and the DELETE and the count-back are both
-        // scoped to the window's own paths.
+        // by `__src`, so it is already per file, and the statuses are recorded for the window's
+        // own files.
         for (&(_, columns), idxs) in &groups {
             // A name the header repeats in exactly the same spelling is read once (see
             // `ReadColumns`). Said once per header, not once per window.
@@ -2636,23 +2668,6 @@ impl BidsParser {
                     .iter()
                     .map(|m| (m.source.as_str(), m.rel_path.as_str(), m.aux.as_str()))
                     .collect();
-
-                // Re-index idempotency for keyless row tables: clear these files' prior rows
-                // in one DELETE before re-inserting. Keyed tables have a primary key to collide
-                // on instead, and resolve it on insert with `INSERT OR REPLACE` — see the verb
-                // below.
-                if matches!(spec.identity, RowIdentity::PerRow) {
-                    // Scoped by `file_id`, which already carries the dataset and the root —
-                    // so a re-index of one root of a multi-root dataset cannot reach another
-                    // root's rows, even where the two hold the same relative path.
-                    let id_list = members
-                        .iter()
-                        .map(|m| sql_uuid_lit(self.file_key(&dataset_id, &m.rel_path)))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let del = format!("DELETE FROM {} WHERE file_id IN ({id_list})", spec.table);
-                    db.conn.execute(&del, [])?;
-                }
 
                 // Write the batch directly — no dry-run. `read_csv`'s non-erroring relaxations
                 // (see `non_poisoning_read_flags!`) mean a malformed row is padded or dropped
@@ -2699,7 +2714,9 @@ impl BidsParser {
                 // key, and the verb is what decides the winner. `OR REPLACE` states that
                 // precedence outright rather than leaving it to whichever row is written first.
                 // It decides between two roots' copies of one `participants.tsv` or
-                // `samples.tsv` too: the root indexed last wins.
+                // `samples.tsv` too: the root indexed last wins. A per-row table has no key to
+                // collide on, and a re-index has cleared its earlier rows already (see
+                // `BidsDb::clear_files`).
                 let verb = match spec.identity {
                     RowIdentity::PerRow => "INSERT",
                     _ => "INSERT OR REPLACE",
@@ -2731,13 +2748,13 @@ impl BidsParser {
         Ok(())
     }
 
-    /// Write one table's accumulated adapter-reader rows: delete the contributing files'
-    /// prior rows, then append the new ones.
+    /// Append one table's accumulated adapter-reader rows.
     ///
-    /// Deleting the whole window in one statement is what makes this cheap. It is also what
-    /// makes it *correct* to flush early: a file's rows are pushed in a single call, so no
-    /// file spans two windows, and delete-then-append over a window has the same effect as
-    /// delete-then-append over each of its files in turn.
+    /// Accumulated over many files because DuckDB plans a statement again on every execution: the
+    /// catalog changes inside the ingest's open transaction, which invalidates any cached plan.
+    /// When each file still had a `DELETE` and an insert of its own, profiling a 43,500-file
+    /// FreeSurfer tree put 64% of the run inside those two calls, and only ~7% of *that* in the
+    /// actual insert; the rest was the binder and the optimizer.
     ///
     /// Errors are logged, not propagated — matching what the per-file writes did, so a table
     /// an overlay names but the schema does not declare still leaves its file recorded
@@ -2746,21 +2763,14 @@ impl BidsParser {
         let Some(pending) = self.pending_reader_rows.get_mut(table) else {
             return;
         };
-        if pending.rows.is_empty() && pending.file_ids.is_empty() {
-            return;
-        }
-        let file_ids = std::mem::take(&mut pending.file_ids);
-        let rows = std::mem::take(&mut pending.rows);
-        if let Err(e) = db.clear_file_rows_many(table, &file_ids) {
-            eprintln!("Warning: clearing previous {table} rows: {e}");
-        }
+        let rows = std::mem::take(pending);
         if let Err(e) = db.append_rows(&self.schema, table, &rows) {
             eprintln!("Warning: insert into {table} failed: {e}");
         }
     }
 
-    /// Ingest the deferred matrix files, one batch of statements per table window instead of
-    /// three statements per file.
+    /// Ingest the deferred matrix files, with one batch of statements per table window instead of
+    /// one per file.
     ///
     /// Grouped by table alone: a matrix file's SQL varies with its target table's column
     /// mapping and ordering policy, and with two per-file values — its `file_id` and its
@@ -2818,22 +2828,19 @@ impl BidsParser {
                     continue;
                 }
 
-                let ids: Vec<Uuid> = members.iter().map(|m| m.file_key).collect();
-                db.clear_file_rows_many(table, &ids)?;
-
                 let read_from = matrix_read_from(&read_csv, preserve_order);
                 let sql = matrix_batch_sql(spec, &members, concepts, preserve_order, &read_from);
-                // The window's old rows were cleared above and no new ones landed, so every
-                // member is `failed`, as `flush_tabular` records a failed batch. That status
-                // reaches the catalog only after an error the transaction survives, such as a
-                // binder error (see `TRANSACTION_INVALIDATION_POLICY`). An error that poisons
-                // the transaction fails the whole run at its next statement anyway.
+                // No rows landed, so every member is `failed`, as `flush_tabular` records a
+                // failed batch. That status reaches the catalog only after an error the
+                // transaction survives, such as a binder error (see
+                // `TRANSACTION_INVALIDATION_POLICY`). An error that poisons the transaction fails
+                // the whole run at its next statement anyway.
                 if let Err(e) = db.conn.execute(&sql, []) {
                     eprintln!(
                         "Warning: batched matrix insert into {table} failed ({} files): {e}",
                         members.len()
                     );
-                    failed.extend(ids);
+                    failed.extend(members.iter().map(|m| m.file_key));
                 }
             }
         }
@@ -3032,14 +3039,6 @@ impl BidsParser {
             return Ok(Some(table.to_string()));
         }
 
-        // Re-index idempotency.
-        let del = format!(
-            "DELETE FROM {} WHERE file_id = {}",
-            table,
-            sql_uuid_lit(self.file_key(&rec.dataset_id, &rec.rel_path))
-        );
-        db.conn.execute(&del, [])?;
-
         // Recordings are positional (row N is sample N), so preserve line order.
         let preserve_order = self.schema.ingestion().ordered(&spec.table);
         let store_undeclared = self.schema.ingestion().undeclared(&spec.table) == Undeclared::Store;
@@ -3156,15 +3155,6 @@ impl BidsParser {
         let rel_path = &pending.rel_path;
         let source = pending.source.clone();
         let file_key = sql_uuid_lit(pending.file_key);
-
-        // Re-index idempotency. A per-row table has no primary key, so a second ingest does not
-        // conflict — it doubles the table, and a third triples it. Cleared before the preflight,
-        // not after it, so a file that can no longer be read is left with no rows under its
-        // `failed` status, not with the rows an earlier index read from it.
-        db.conn.execute(
-            &format!("DELETE FROM {} WHERE file_id = {file_key}", spec.table),
-            [],
-        )?;
 
         // An order-preserving read of one file stays sequential: `row_number()` is assigned in
         // physical read order, and a sequential read makes that line order. The batched path
@@ -3698,9 +3688,6 @@ fn build_tabular_insert_sql(
     }
     let extras: Vec<&str> = stored.iter().map(|&(c, _)| c).collect();
 
-    // Re-index dedup for these tables is a DELETE by `file_path` in the caller, so the insert
-    // itself needs no conflict clause.
-    //
     // Order matters here: a recording is positional, so the read must be sequential for the
     // `row_number()` above to reproduce file line order — a parallel read would scramble
     // `row_idx` and with it the sample order. See bids-standard/bids-2-devel#98.

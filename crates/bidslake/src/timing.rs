@@ -54,6 +54,10 @@ pub enum Phase {
     Prefetch,
     /// The serial per-file passes (prefetch excluded).
     Process,
+    /// The slice of `Process` in which a re-index removes the rows that earlier runs wrote for
+    /// the files it found. It scans every per-file table, so it grows with the whole catalog and
+    /// not with the dataset. A first index skips it.
+    ClearOldRows,
     /// The slice of `Process` spent in the tabular `read_csv` ingest.
     TabularReadCsv,
     /// Resolving the schema's structural associations over the file tree.
@@ -65,7 +69,8 @@ pub enum Phase {
     /// dedup and the gradient partition are deliberately outside it.
     Writes,
     /// Everything else between the passes and inheritance: links, associations,
-    /// gradients, the `.bidsignore` warning.
+    /// gradients, the `.bidsignore` warning. After a re-index also the last step of the run,
+    /// which finds the old rows that were not replaced.
     Finalize,
     /// Sidecar inheritance and the `sidecars` append.
     Inherit,
@@ -90,6 +95,7 @@ const PHASES: &[Phase] = &[
     Phase::Stat,
     Phase::Prefetch,
     Phase::Process,
+    Phase::ClearOldRows,
     Phase::TabularReadCsv,
     Phase::Finalize,
     Phase::Associations,
@@ -111,6 +117,7 @@ impl Phase {
             Phase::Stat => "stat",
             Phase::Prefetch => "prefetch",
             Phase::Process => "process",
+            Phase::ClearOldRows => "  clear old rows",
             Phase::TabularReadCsv => "  tabular read_csv",
             Phase::Associations => "  associations",
             Phase::Writes => "  writes",
@@ -128,7 +135,8 @@ impl Phase {
     fn is_nested(self) -> bool {
         matches!(
             self,
-            Phase::TabularReadCsv
+            Phase::ClearOldRows
+                | Phase::TabularReadCsv
                 | Phase::Associations
                 | Phase::Writes
                 | Phase::InheritMerge
@@ -365,6 +373,7 @@ mod tests {
             Phase::Stat,
             Phase::Prefetch,
             Phase::Process,
+            Phase::ClearOldRows,
             Phase::TabularReadCsv,
             Phase::Associations,
             Phase::Writes,

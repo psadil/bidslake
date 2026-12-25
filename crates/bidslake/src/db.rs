@@ -9,8 +9,8 @@
 //!
 //! Note that the tabular ingest in [`crate::bids`] (and the driver in `main`) also
 //! execute their own hand-built SQL directly against the public [`BidsDb::conn`] —
-//! the batched `read_csv` inserts, re-index `DELETE`s, and count-back `SELECT`s — by
-//! design; this module deliberately does not gate every statement.
+//! the batched `read_csv` inserts and count-back `SELECT`s — by design; this module
+//! deliberately does not gate every statement.
 
 use crate::links::Identity;
 use crate::schema::{self, Schema};
@@ -18,6 +18,7 @@ use anyhow::{Context as _, Result};
 use duckdb::{Connection, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// A [`duckdb::Error`] as a *leaf* [`anyhow::Error`], discarding its `source()`.
@@ -162,14 +163,54 @@ pub enum Upsert {
     DeleteThenInsert,
 }
 
+/// A table in which each row belongs to one file.
+struct FileTable {
+    name: String,
+    /// The column that holds that file's `file_id`.
+    file_column: &'static str,
+}
+
+/// The tables that [`BidsDb::clear_files`] took rows out of. [`BidsDb::rows_not_replaced`] looks
+/// at them again once the run has written its own rows.
+pub struct ClearedTables(Vec<FileTable>);
+
+/// Rows of one table that a re-index removed without writing any for the same files again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemovedRows {
+    /// The table they were in.
+    pub table: String,
+    /// How many rows were removed.
+    pub rows: i64,
+    /// How many files they belonged to. None of these files has a row in the table any more.
+    pub files: i64,
+}
+
+/// A query for the rows that the files in `reindexed_files` have in `tables`. It returns the
+/// table's name and the file's id once for each row.
+fn rows_of_reindexed_files(tables: &[FileTable]) -> String {
+    tables
+        .iter()
+        .map(|t| {
+            format!(
+                "SELECT {} AS table_name, {file} AS file_id FROM {} \
+                 WHERE {file} IN (SELECT file_id FROM reindexed_files)",
+                schema::dynamic::sql_lit(&t.name),
+                schema::dynamic::quote_ident(&t.name),
+                file = t.file_column,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ")
+}
+
 /// Owns the DuckDB connection bidslake writes to and queries.
 pub struct BidsDb {
     /// The open DuckDB connection, public deliberately.
     ///
     /// The ingest in [`crate::bids`] and the CLI both run SQL this type has no method for —
-    /// the batched `read_csv` inserts, the re-index `DELETE`s, the count-back `SELECT`s — and
-    /// this module does not try to gate every statement, so the connection is part of the
-    /// API. What a caller gets is a connection the constructors have already configured:
+    /// the batched `read_csv` inserts, the count-back `SELECT`s — and this module does not try
+    /// to gate every statement, so the connection is part of the API. What a caller gets is a
+    /// connection the constructors have already configured:
     /// [`BidsDb::open_with_temp_dir`] has pointed its spill directory somewhere local, and
     /// restored the rule that lets a per-file failure inside the ingest's one transaction
     /// leave the rest of it standing.
@@ -543,9 +584,8 @@ impl BidsDb {
     /// The scan does not go away here; it is amortized. One statement per batch window turns
     /// `files × registry_rows` into `windows × registry_rows`.
     ///
-    /// Literals rather than bound parameters because the list is variadic — the same shape
-    /// the batched `DELETE ... WHERE file_id IN (…)` in `flush_tabular` already uses, and
-    /// `sql_uuid_lit` renders a `Uuid` whose spelling has nothing for escaping to do.
+    /// Literals rather than bound parameters because the list is variadic, and `sql_uuid_lit`
+    /// renders a `Uuid` whose spelling has nothing for escaping to do.
     pub fn record_file_statuses(&self, file_ids: &[Uuid], status: TabularStatus) -> Result<()> {
         if file_ids.is_empty() {
             return Ok(());
@@ -825,44 +865,170 @@ impl BidsDb {
         Ok(())
     }
 
-    /// Drop the rows one file contributed to `table`, so re-reading that file replaces them.
+    /// Remove every row that earlier runs wrote for `file_ids`, whichever table it is in, so
+    /// that all the catalog holds of these files is what this run reads from them
+    /// (docs/adr/0006 §7).
     ///
-    /// For the per-row tables a content reader fills during the walk. These carry **no primary
-    /// key** — that is what a per-row table is — so there is nothing for an upsert to conflict
-    /// on, and without this a re-index does not fail: it doubles the table, and doubles it again
-    /// next run. Scoped per file because the reader is invoked once per file, and because that
-    /// is how the batched tabular path already clears the same class of table (see
-    /// `bids::BidsParser::flush_tabular`'s pre-`DELETE`), so all per-row tables behave alike.
+    /// A re-index calls this once, with every file it found and before it writes anything.
+    /// Clearing only the tables that it writes to is not enough. Which table a file's rows go to
+    /// depends on the BIDS schema, the overlays and the code, so a file can leave a table between
+    /// two runs, and a file that is skipped now goes to none. It also has to happen for the tables
+    /// that are written to: the per-row ones have no primary key, so rows written a second time
+    /// would not conflict but double.
     ///
-    /// Note the scope: rows belonging to a file that has since been *deleted* are not reached,
-    /// because this only runs for files the walk still finds. Pruning those is an integrity
-    /// question, deliberately not one the write path answers.
-    pub fn clear_file_rows(&self, table: &str, file_id: Uuid) -> Result<()> {
-        self.clear_file_rows_many(table, std::slice::from_ref(&file_id))
+    /// The tables are looked up in the catalog, because the one a file has left may belong to an
+    /// overlay that this run was not given. A catalog is also a DuckDB file that people can add
+    /// tables of their own to, and a rating per image or a flag per volume must not be deleted for
+    /// having a `file_id`. So a table that `schema` does not have is cleared only if it bears the
+    /// mark of a table made for an overlay: columns that nobody declared go to its `other_data`,
+    /// or else their names are in `tabular_undeclared_columns` (docs/adr/0004). A copy of such
+    /// a table that keeps `other_data` bears it too, and is safe only in a schema or a file of its
+    /// own.
+    ///
+    /// What stays:
+    ///
+    /// - Rows of a file that the walk did not find, because it was deleted or is in `.bidsignore`
+    ///   now. `bidslake verify` reports the deleted ones (docs/adr/0007).
+    /// - Rows keyed by an entity (`participants`, `samples`, `sessions`). They have no `file_id`,
+    ///   so nothing says which file they came from.
+    /// - The files' rows in `file_registry`. DuckDB does not let a row go in the transaction that
+    ///   deletes the rows referencing it. The run replaces the row of every file that it
+    ///   registers, but not that of a file which an `ignore` rule claims now. Its status is
+    ///   therefore set to NULL here, or it would go on saying `ingested` about rows that are gone.
+    ///
+    /// One `DELETE` per table for the whole run, since the per-row tables have no index on
+    /// `file_id` and every `DELETE` scans.
+    pub fn clear_files(&self, schema: &Schema, file_ids: &[Uuid]) -> Result<ClearedTables> {
+        // `OR REPLACE` here and below, so that an earlier parse on this connection that stopped
+        // half way leaves nothing to trip over.
+        self.conn
+            .execute_batch("CREATE OR REPLACE TEMP TABLE reindexed_files (file_id UUID)")
+            .map_err(duck)
+            .context("creating the list of files to clear")?;
+        {
+            let mut appender = self
+                .conn
+                .appender("reindexed_files")
+                .map_err(duck)
+                .context("opening an appender on the list of files to clear")?;
+            for id in file_ids {
+                // As text, which the Appender casts to `UUID` (see `upsert_staged`).
+                appender
+                    .append_row(params![id.to_string()])
+                    .map_err(duck)
+                    .context("listing the files to clear")?;
+            }
+            appender
+                .flush()
+                .map_err(duck)
+                .context("listing the files to clear")?;
+        }
+
+        // How many rows each file has in each table, for `rows_not_replaced`.
+        let mut tables = self.file_tables(schema)?;
+        self.conn
+            .execute_batch(&format!(
+                "CREATE OR REPLACE TEMP TABLE reindexed_rows AS \
+                 SELECT table_name, file_id, count(*) AS n FROM ({}) GROUP BY ALL",
+                rows_of_reindexed_files(&tables)
+            ))
+            .map_err(duck)
+            .context("counting the rows that earlier runs wrote for these files")?;
+        let filled: HashSet<String> = self
+            .conn
+            .prepare("SELECT DISTINCT table_name FROM reindexed_rows")?
+            .query_map([], |r| r.get(0))?
+            .collect::<duckdb::Result<_>>()?;
+        tables.retain(|t| filled.contains(&t.name));
+
+        for t in &tables {
+            self.conn
+                .execute(
+                    &format!(
+                        "DELETE FROM {} WHERE {} IN (SELECT file_id FROM reindexed_files)",
+                        schema::dynamic::quote_ident(&t.name),
+                        t.file_column,
+                    ),
+                    [],
+                )
+                .map_err(duck)
+                .with_context(|| format!("clearing earlier rows from {}", t.name))?;
+        }
+        self.conn
+            .execute(
+                "UPDATE file_registry SET status = NULL \
+                 WHERE status IS NOT NULL AND file_id IN (SELECT file_id FROM reindexed_files)",
+                [],
+            )
+            .map_err(duck)
+            .context("clearing earlier file statuses")?;
+        Ok(ClearedTables(tables))
     }
 
-    /// [`Self::clear_file_rows`] for many files, in one statement.
-    ///
-    /// These tables carry no index on `file_id`, so each `DELETE` scans; issuing one per file
-    /// therefore costs `files × rows_written_so_far`, against a table the same loop is
-    /// growing. Batching turns that into one scan per window. Literals rather than bound
-    /// parameters because the list is variadic, matching `flush_tabular`'s own batched
-    /// `DELETE`.
-    pub fn clear_file_rows_many(&self, table: &str, file_ids: &[Uuid]) -> Result<()> {
-        if file_ids.is_empty() {
-            return Ok(());
+    /// The rows that [`Self::clear_files`] removed and that this run has not replaced: those of a
+    /// file that has no row in the same table now. Called once the run has written everything.
+    pub fn rows_not_replaced(&self, cleared: ClearedTables) -> Result<Vec<RemovedRows>> {
+        let ClearedTables(tables) = cleared;
+        let mut removed = Vec::new();
+        if !tables.is_empty() {
+            removed = self
+                .conn
+                .prepare(&format!(
+                    "SELECT table_name, sum(n)::BIGINT, count(*) FROM reindexed_rows \
+                     ANTI JOIN ({}) USING (table_name, file_id) \
+                     GROUP BY table_name ORDER BY table_name",
+                    rows_of_reindexed_files(&tables)
+                ))?
+                .query_map([], |r| {
+                    Ok(RemovedRows {
+                        table: r.get(0)?,
+                        rows: r.get(1)?,
+                        files: r.get(2)?,
+                    })
+                })?
+                .collect::<duckdb::Result<_>>()
+                .map_err(duck)
+                .context("looking for rows that were not replaced")?;
         }
-        // `table` is always an internal literal, never user input.
-        let id_list = file_ids
-            .iter()
-            .map(|id| schema::dynamic::sql_uuid_lit(*id))
-            .collect::<Vec<_>>()
-            .join(", ");
-        self.conn.execute(
-            &format!("DELETE FROM {table} WHERE file_id IN ({id_list})"),
-            [],
+        self.conn
+            .execute_batch("DROP TABLE reindexed_rows; DROP TABLE reindexed_files;")
+            .map_err(duck)
+            .context("dropping the lists of cleared files and rows")?;
+        Ok(removed)
+    }
+
+    /// The tables that [`Self::clear_files`] clears, as it describes them, in name order.
+    fn file_tables(&self, schema: &Schema) -> Result<Vec<FileTable>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT table_name, \
+                    bool_or(column_name = 'other_data') \
+                    OR table_name IN (SELECT table_name FROM tabular_undeclared_columns) \
+             FROM duckdb_tables() \
+             JOIN duckdb_columns() USING (database_name, schema_name, table_name) \
+             WHERE database_name = current_database() AND schema_name = current_schema() \
+               AND table_name <> 'file_registry' \
+             GROUP BY table_name HAVING bool_or(column_name = 'file_id') \
+             ORDER BY table_name",
         )?;
-        Ok(())
+        let with_file_id: Vec<(String, bool)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<duckdb::Result<_>>()
+            .map_err(duck)
+            .context("listing the tables that have a file_id")?;
+        let mut tables: Vec<FileTable> = with_file_id
+            .into_iter()
+            .filter(|(name, for_an_overlay)| *for_an_overlay || schema.has_table(name))
+            .map(|(name, _)| FileTable {
+                name,
+                file_column: "file_id",
+            })
+            .collect();
+        // A link between two files is the source's: the run that finds the source writes it.
+        tables.push(FileTable {
+            name: "file_associations".to_string(),
+            file_column: "source_file_id",
+        });
+        Ok(tables)
     }
 
     /// Bulk-insert many rows into a schema-generated table via the DuckDB **Appender**,
@@ -915,11 +1081,11 @@ impl BidsDb {
     /// path — measured on `sidecars` over ds000117 (1,492 imaging files, 2026-08), the
     /// append went 21 ms → 759 ms and the whole run 1.8 s → 2.6 s.
     ///
-    /// Upsert rather than clear-then-append so the write is self-contained: nothing has to keep
-    /// a deletion's scope in step with what the run produces, and re-indexing one dataset can
-    /// never reach another's rows. It does leave behind rows whose source file has since been
-    /// deleted — as `scans` already does — which is a question for an integrity pass, not for
-    /// the write path.
+    /// Upsert rather than append, so the write is self-contained: it replaces what is under its
+    /// keys whether or not [`Self::clear_files`] ran first, and re-indexing one dataset can never
+    /// reach another's rows. It does leave behind rows whose source file has since been deleted —
+    /// as `scans` already does — which is a question for an integrity pass, not for the write
+    /// path.
     ///
     /// `sidecars` and `file_registry` qualify for the staging requirements in
     /// `upsert_staged`; `scans` has generated columns and uses [`Self::append_rows`] behind
@@ -1085,9 +1251,10 @@ impl BidsDb {
 
     /// Bulk-upsert derived file associations into `file_associations`.
     ///
-    /// `INSERT OR REPLACE`, because a re-index recomputes these rows and an identical row
-    /// through a bare Appender would be a primary-key violation — which aborts the ingest
-    /// transaction and takes every later write with it.
+    /// `INSERT OR REPLACE`, so that the write does not depend on [`Self::clear_files`] having
+    /// removed the rows of an earlier run. An identical row through a bare Appender would be a
+    /// primary-key violation — which aborts the ingest transaction and takes every later write
+    /// with it.
     ///
     /// `OR REPLACE` rather than `OR IGNORE`, because one column sits *outside* the primary
     /// key and is exactly the one that changes between runs: `target_file_id` is the
@@ -1140,9 +1307,9 @@ impl BidsDb {
     /// per file would cost more than the row-at-a-time path it replaces, and the rows across
     /// files are independent, so there is nothing to keep them apart.
     ///
-    /// `INSERT OR REPLACE` for the same reason as the associations above — a re-index
-    /// recomputes these rows — and upserting keeps the write self-contained, with no clearing
-    /// step whose scope has to be kept in step with what the run produces.
+    /// `INSERT OR REPLACE` for the same reason as the associations above. It does not make
+    /// [`Self::clear_files`] redundant: a file that has got shorter leaves its last volumes
+    /// behind, because no new row conflicts with them.
     pub fn upsert_bvals(&self, files: &[BvalFile<'_>]) -> Result<()> {
         if files.is_empty() {
             return Ok(());
