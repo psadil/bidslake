@@ -213,7 +213,7 @@ impl Schema {
 
         // The schema without the overlays. It is kept to validate only what they *add* (a
         // caller's `--schema` base may deviate from the bundled release's metaschema), and to
-        // tell the tabular model which rules are BIDS's own.
+        // tell BIDS's own rules from theirs.
         let base = schema.clone();
         if !applied.is_empty() {
             // `merge_all`, not a fold of `merge_into`: applying the overlays as a *set* is what
@@ -241,7 +241,7 @@ impl Schema {
             .filter(|content| bids_schema::overlay::is_bundled(content))
             .collect();
         let tabular = Tabular::load_with_overlays(&base, &bundled, &schema);
-        let recordings = Recordings::load(&schema, &tabular);
+        let recordings = Recordings::load_with_overlays(&base, &schema, &tabular);
         let senses = Senses::load(&schema);
         let mut instance = Schema {
             schema,

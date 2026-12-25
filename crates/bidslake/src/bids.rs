@@ -2437,7 +2437,9 @@ impl BidsParser {
         // are still ingested. They have no header row; their column names come from
         // the merged sidecar `Columns` or the associated channels file, so they are
         // deferred to the flush once every sidecar has been collected.
-        if self.schema.recordings().contains(&suffix) {
+        let datatype_dir = self.datatype_dir_in_path(rel_path);
+        let recordings = self.schema.recordings();
+        if recordings.contains(&suffix, datatype_dir.as_deref()) {
             self.pending_recordings.push(PendingRecording {
                 dataset_id: dataset_id.to_string(),
                 rel_path: rel_path.to_string(),
@@ -2449,9 +2451,7 @@ impl BidsParser {
 
         // Datatype from the path, or — for a file above a datatype directory, like
         // a session-level channels.tsv — inferred from the datatype dirs beneath it.
-        let datatype = self
-            .datatype_dir_in_path(rel_path)
-            .or_else(|| self.infer_datatype(rel_path, &suffix, &extension));
+        let datatype = datatype_dir.or_else(|| self.infer_datatype(rel_path, &suffix, &extension));
         // BIDS selector paths are dataset-relative with a leading slash.
         let path_with_slash = format!("/{rel_path}");
         let sidecar = Value::Null;
@@ -2879,9 +2879,9 @@ impl BidsParser {
 
     /// Infer the datatype of a tabular file that has no datatype directory of its
     /// own (a session-/subject-level `channels.tsv`/`electrodes.tsv` that applies
-    /// to the runs below it). Among the datatypes appearing in directories *below*
-    /// the file, pick the one under which the file actually routes — unique or
-    /// nothing, so an ambiguous layout is left unrouted rather than guessed.
+    /// to the runs below it). The candidates are the datatypes appearing in directories
+    /// *below* the file, and the schema's rules decide between them
+    /// ([`Tabular::infer_datatype`](crate::schema::tabular::Tabular::infer_datatype)).
     fn infer_datatype(&self, rel_path: &str, suffix: &str, extension: &str) -> Option<String> {
         let dir = Path::new(rel_path)
             .parent()
@@ -2905,22 +2905,16 @@ impl BidsParser {
 
         let path_with_slash = format!("/{rel_path}");
         let sidecar = Value::Null;
-        let mut routable = candidates.into_iter().filter(|dt| {
-            let ctx = FileContext {
-                path: &path_with_slash,
-                datatype: Some(dt),
-                suffix: Some(suffix),
-                extension: Some(extension),
-                sidecar: &sidecar,
-                dataset_type: self.dataset_type.as_deref(),
-            };
-            self.schema.tabular().route(&ctx).is_some()
-        });
-        let first = routable.next()?;
-        match routable.next() {
-            None => Some(first.to_string()), // exactly one datatype routes
-            Some(_) => None,                 // ambiguous — leave unrouted
-        }
+        let file = FileContext {
+            path: &path_with_slash,
+            datatype: None,
+            suffix: Some(suffix),
+            extension: Some(extension),
+            sidecar: &sidecar,
+            dataset_type: self.dataset_type.as_deref(),
+        };
+        let datatype = self.schema.tabular().infer_datatype(&file, &candidates)?;
+        Some(datatype.to_string())
     }
 
     /// Ingest the deferred headerless recordings. Run in the flush phase, after all
