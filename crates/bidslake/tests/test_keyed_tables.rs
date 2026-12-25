@@ -39,6 +39,45 @@ fn a_table_is_keyed_by_what_identifies_its_rows(
     Ok(())
 }
 
+/// BIDS's rule for `phenotype` takes every file in `phenotype/`, whatever it is called. It must not
+/// take a file beside that directory, even if there is no other datatype directory: `samples.tsv`
+/// has a table of its own, and one that BIDS does not describe has to be reported as skipped.
+#[rstest]
+#[case::bids_describes_it(
+    "samples.tsv",
+    "sample_id\tparticipant_id\nsample-A\tsub-01\n",
+    "SELECT sample_id FROM samples",
+    "sample-A"
+)]
+#[case::bids_does_not(
+    "groups.tsv",
+    "group\tlabel\n1\ta\n",
+    "SELECT status FROM file_registry WHERE file_path = 'groups.tsv'",
+    "skipped"
+)]
+#[tokio::test]
+async fn a_file_beside_phenotype_is_not_phenotype_data(
+    #[case] file: &str,
+    #[case] tsv: &str,
+    #[case] query: &str,
+    #[case] expected: &str,
+) -> Result<()> {
+    let dir = TempDir::new()?;
+    write(dir.path(), "dataset_description.json", DESCRIPTION);
+    write(
+        dir.path(),
+        "phenotype/survey.tsv",
+        b"participant_id\tq1\nsub-01\t3\n",
+    );
+    write(dir.path(), file, tsv.as_bytes());
+
+    let db = ingest(dir.path()).await?;
+
+    let found: String = db.conn.query_row(query, [], |r| r.get(0))?;
+    assert_eq!(found, expected);
+    Ok(())
+}
+
 /// A primary key holds no NULL, and violating it would abort the whole index rather than cost
 /// one row. So a row that lacks part of its key is left out, and the file's other row stays.
 #[rstest]

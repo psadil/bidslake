@@ -50,6 +50,7 @@
 
 use super::dynamic::{json_type_to_sql, to_snake_case};
 use super::recording::{Recording, Recordings};
+use bids_schema::expression::identifiers;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -225,6 +226,15 @@ impl TabularRule {
     /// and reuse it across every rule.
     pub fn matches_with(&self, eval: &bids_schema::expression::EvalContext) -> bool {
         bids_schema::expression::do_selectors_select(Some(self.selectors_raw.as_slice()), eval)
+    }
+
+    /// Whether the rule selects by what a file is called, its suffix or its path. One that does
+    /// not, like BIDS's `Phenotype`, takes every TSV of a datatype.
+    fn selects_by_name(&self) -> bool {
+        self.selectors_raw.iter().any(|selector| {
+            identifiers(selector)
+                .is_ok_and(|names| names.contains("suffix") || names.contains("path"))
+        })
     }
 
     /// The `datatype ==` selector's value, if the rule has one (used to
@@ -466,29 +476,28 @@ impl Tabular {
     }
 
     /// Which of `datatypes` a file belongs to whose own path names none, such as a
-    /// `channels.tsv` that applies to the runs in the directories below it. `None` where more
-    /// than one is possible, so that the file is left unrouted rather than put in the wrong table.
+    /// `channels.tsv` that applies to the runs in the directories below it. `None` where no rule
+    /// tells, or where more than one is possible, so that the file is left unrouted rather than
+    /// put in the wrong table.
     ///
-    /// If BIDS or a bundled adapter has a rule for the file's suffix under any of them, only such
-    /// rules count. The others can match under a datatype that has nothing to do with the file: a
-    /// caller's rule that names no datatype matches under every one, and BIDS's `Phenotype` rule,
-    /// which selects on nothing else, matches whatever it is asked about under `phenotype`.
+    /// Only a rule that selects by name tells. BIDS's `Phenotype` selects on nothing but the
+    /// datatype, so it matches whatever it is asked about under `phenotype`. And if BIDS or a
+    /// bundled adapter has a rule that tells, the caller's do not count: one that names no
+    /// datatype matches under every one of them.
     pub fn infer_datatype<'d>(&self, file: &FileContext, datatypes: &[&'d str]) -> Option<&'d str> {
-        let suffix = file.suffix?;
-        let mut matches: Vec<(&'d str, &TabularRule)> = datatypes
+        let mut matches: Vec<(&'d str, Origin)> = datatypes
             .iter()
             .filter_map(|&datatype| {
                 let datatype_in = FileContext {
                     datatype: Some(datatype),
                     ..*file
                 };
-                Some((datatype, self.first_match(&datatype_in)?))
+                let rule = self.first_match(&datatype_in)?;
+                rule.selects_by_name().then_some((datatype, rule.origin))
             })
             .collect();
-        let describes =
-            |rule: &TabularRule| rule.origin != Origin::Caller && rule.selects_suffix(suffix);
-        if matches.iter().any(|(_, rule)| describes(rule)) {
-            matches.retain(|(_, rule)| describes(rule));
+        if matches.iter().any(|&(_, origin)| origin != Origin::Caller) {
+            matches.retain(|&(_, origin)| origin != Origin::Caller);
         }
         match matches[..] {
             [(datatype, _)] => Some(datatype),
@@ -1156,10 +1165,10 @@ mod tests {
     }
 
     /// A `channels.tsv` above the datatype directories belongs to the one BIDS describes channels
-    /// under. Other rules match there without saying where the file belongs: an overlay's that
-    /// names no datatype, and BIDS's own `Phenotype`, which selects on nothing but the datatype.
-    /// They do decide about a file that BIDS has no rule for, and there `Phenotype` must not win
-    /// over the overlay that describes the file.
+    /// under. Other rules match there without saying where the file belongs. An overlay's that
+    /// names no datatype decides only about a file that BIDS has no rule for. One that looks at
+    /// neither the file's suffix nor its path never does, because it matches any file: BIDS's own
+    /// `Phenotype`, or an overlay's for every TSV of a datatype.
     #[rstest::rstest]
     #[case::overlay_matches_both(
         &["suffix == \"channels\""], "channels", &["anat", "eeg"], Some("eeg")
@@ -1179,6 +1188,17 @@ mod tests {
         &["suffix == \"lab\"", "datatype == \"anat\""], "lab", &["anat", "eeg"], Some("anat")
     )]
     #[case::not_bids_in_any(&["suffix == \"lab\""], "lab", &["anat", "eeg", "phenotype"], None)]
+    #[case::only_phenotype_matches(&["suffix == \"lab\""], "groups", &["func", "phenotype"], None)]
+    #[case::overlay_matches_any_tsv(
+        &["datatype == \"anat\"", "extension == \".tsv\""], "groups", &["anat", "func"], None
+    )]
+    #[case::overlay_gives_the_path(
+        &["path == \"/lab.tsv\"", "datatype == \"anat\""], "lab", &["anat", "func"], Some("anat")
+    )]
+    #[case::overlay_gives_a_pattern(
+        &["match(suffix, \"^lab\")", "datatype == \"anat\""], "lab", &["anat", "func"],
+        Some("anat")
+    )]
     fn a_file_belongs_to_the_datatype_bids_describes_it_under(
         #[case] selectors: &[&str],
         #[case] suffix: &str,
@@ -1186,7 +1206,9 @@ mod tests {
         #[case] expected: Option<&str>,
     ) {
         let tabular = with_overlay_rule(selectors);
+        let path = format!("/{suffix}.tsv");
         let file = FileContext {
+            path: &path,
             suffix: Some(suffix),
             extension: Some(".tsv"),
             dataset_type: Some("derivative"),

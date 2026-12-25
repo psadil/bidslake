@@ -144,7 +144,10 @@ out from which rules match, and in two places a caller's rules do not count:
 - **Which datatype a file above the datatype directories belongs to.** A `channels.tsv` in a
   subject's directory belongs to `eeg` if BIDS has a channels rule for no other datatype below that
   directory. A caller's rule that names no datatype matches under every one of them, so if it
-  counted, the file could belong to any. The rules of a bundled adapter do count, as in §7.
+  counted, the file could belong to any. The rules of a bundled adapter do count, as in §7. A rule
+  that selects by neither `suffix` nor `path` never counts, not even one of BIDS's: `Phenotype`
+  takes every file in `phenotype/`, whatever it is called, and so would take a `groups.tsv` beside
+  that directory.
 
 BIDS has no column rule for `motion` and `stim`, and so none that could name their tables (§7).
 Those are called after the suffix. An overlay's rule joins one when it names that suffix and no
