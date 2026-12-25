@@ -560,11 +560,7 @@ impl Schema {
             // An adapter can declare a policy for a table its overlay does not create — a
             // fragment applied without its overlay, or a rule the schema no longer carries.
             // Emitting a view over a missing table would fail `create_tables` for everyone.
-            // Static tables are absent from `table_definitions` but always exist, hence the
-            // second arm.
-            if !self.table_definitions.contains_key(&table)
-                && !super::STATIC_TABLES.contains(&table.as_str())
-            {
+            if !self.has_table(&table) {
                 continue;
             }
             // `row_idx` is absent on an unordered table; `validate_describes` already refuses
@@ -1181,6 +1177,13 @@ impl Schema {
     /// generated table. The schema-shape tests use it to assert what the generator emitted.
     pub fn get_create_sql(&self, table_name: &str) -> Option<&str> {
         self.table_definitions.get(table_name).map(String::as_str)
+    }
+
+    /// Whether a catalog built with this schema has a table called `table_name`. Static tables
+    /// count too: they are absent from `table_definitions`, but every catalog has them.
+    pub fn has_table(&self, table_name: &str) -> bool {
+        self.table_definitions.contains_key(table_name)
+            || super::STATIC_TABLES.contains(&table_name)
     }
 
     /// Write one row — `data`, a JSON object — into a schema-generated table, through the

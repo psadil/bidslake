@@ -78,13 +78,24 @@ pub async fn ingest_as(dataset_path: impl AsRef<Path>, dataset_id: &str) -> Resu
 /// `Schema::load_with_overlays` so tests can exercise overlay-augmented indexing.
 pub async fn ingest_with_schema(dataset_path: impl AsRef<Path>, schema: Schema) -> Result<BidsDb> {
     let db = BidsDb::new(":memory:")?;
+    ingest_with_schema_into(&db, dataset_path, schema).await?;
+    Ok(db)
+}
+
+/// [`ingest_with_schema`] into an *existing* catalog — for tests in which the schema changes
+/// between two runs over the same dataset.
+pub async fn ingest_with_schema_into(
+    db: &BidsDb,
+    dataset_path: impl AsRef<Path>,
+    schema: Schema,
+) -> Result<()> {
     db.create_tables(&schema)?;
     let fs = Box::new(LocalFileSystem::new(dataset_path.as_ref().to_path_buf()));
     let mut parser = BidsParser::new(fs, None, schema, None, true, true);
     let txn = db.conn.unchecked_transaction()?;
-    parser.parse(&db).await?;
+    parser.parse(db).await?;
     txn.commit()?;
-    Ok(db)
+    Ok(())
 }
 
 /// Ingest a standardized *non-BIDS* dataset with one or more bundled adapters (e.g.

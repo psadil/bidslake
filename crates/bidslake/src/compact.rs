@@ -1,9 +1,10 @@
 //! Rewriting a catalog into a fresh file to reclaim space.
 //!
-//! Re-indexing a dataset `DELETE`s its rows and re-inserts them (see the batch path
-//! in [`crate::bids`]). DuckDB reuses the vacated blocks for later writes but never
-//! returns them to the OS, and `CHECKPOINT` does not shrink the file — only writing a
-//! new one does. How much that costs a re-indexed catalog is in `docs/roadmap.md`.
+//! Re-indexing a dataset `DELETE`s its rows and re-inserts them (see
+//! [`BidsDb::clear_files`](crate::db::BidsDb::clear_files)). DuckDB reuses the vacated
+//! blocks for later writes but never returns them to the OS, and `CHECKPOINT` does not
+//! shrink the file — only writing a new one does. How much that costs a re-indexed catalog
+//! is in `docs/roadmap.md`.
 //!
 //! `COPY FROM DATABASE src TO dst` alone does not work here, for two reasons this
 //! module works around:

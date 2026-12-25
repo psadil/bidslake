@@ -15,6 +15,8 @@ Requires: 0002, 0005
 `SHA-256(dataset_id ␟ root_uri ␟ file_path)`, stored as a `UUID`. Every file-keyed table keys on that id, four of them
 through a real foreign key. `all_files` is a view over the registry adding the BIDS-concept columns
 computed from `file_path`, defined once rather than per table. `scans` is the `scans.tsv` satellite.
+A re-index removes every row that earlier runs wrote for the files it finds, whichever table it is
+in, before it writes its own.
 
 ## Motivation
 
@@ -139,6 +141,19 @@ and the payload keys on the gradient file itself, where the constraint holds by 
 ([ADR 0003](0003-associations.md)). `file_associations` cannot take one at all: `target_file_id` is
 nullable by design.
 
+### On a re-index clearing every table
+
+Which table a file's rows go to is decided anew by every run, from the BIDS schema, the overlays and
+bidslake's own code. A `groups.tsv` that an overlay describes is `skipped` once the overlay is
+dropped, and its rows would go on answering queries from the overlay's table if the run cleared
+only the tables it writes to.
+
+The per-row tables have no index on `file_id`, so every `DELETE` from them is a scan. Clearing all
+tables is still cheap, because it happens once for the whole run and not once per file. In a catalog
+of 1 million files and 107 million rows, finding, counting and deleting the old rows in 34 tables
+takes 32 ms for a root of 1,841 files, in a run of 317 ms, and 65 ms for a root of 27,503 files, in
+a run of 2.1 s.
+
 ### On the DuckDB constraints that fix this shape
 
 None of the three is documented upstream; all hold on DuckDB 2.0.1, the bundled engine, as they
@@ -228,6 +243,36 @@ registry row carries its `status`, and which table its rows landed in is a join 
 reports the union, so `lake.get(table="scans", suffix="bold")` works against a table storing neither
 `sub` nor `suffix`. `get()` defaults to `all_files`, hence to every walked file.
 
+### 7. A re-index replaces all that the catalog holds of the files it finds
+
+A run over a root that is registered already starts by deleting the rows of every file it found,
+from every table in which a row belongs to one file: the tables with a `file_id`, and
+`file_associations` by its `source_file_id`. A first index of a root has nothing to clear and skips
+the step.
+
+The tables are looked up in the catalog and not in the run's schema, which lacks those of an overlay
+that was left out. A table that the schema does not have is cleared only if it was made for an
+overlay. That shows in its `other_data` column or, where undeclared columns are not stored, in
+`tabular_undeclared_columns` ([ADR 0004](0004-undeclared-column-policy.md)). A table that a user
+added to the catalog is therefore left alone, even one with a `file_id`. The exception is a copy of
+one of bidslake's tables that keeps `other_data`. It cannot be told from the original, so it needs a
+schema or a file of its own.
+
+What stays:
+
+- Rows of a file that the walk did not find, because it is gone or because `.bidsignore` hides it
+  now. `bidslake verify` reports the ones that are gone ([ADR 0007](0007-root-tenure.md)).
+- Rows keyed by an entity: those of `participants`, `samples` and `sessions`, and of an overlay's
+  tables of that kind. They have no `file_id`, so nothing says which file they came from. Such a row
+  is replaced when its key is read again, and stays when it is not.
+- The registry row of a file that an `ignore` disposition rejects now. DuckDB refuses to delete a
+  row in the transaction that deletes the rows referencing it, so only its `status` is reset, to
+  NULL.
+
+The run ends with a list of the rows that it removed and did not replace: how many, of how many
+files, from which table. Indexing a dataset again without one of its adapters removes what that
+adapter had added for it, and this list is what says so.
+
 ## Backwards Compatibility
 
 What is frozen is the registry's shape, tables being created `IF NOT EXISTS` — in practice one
@@ -236,6 +281,9 @@ would store a projection has nowhere to put it. `BidsDb::check_registry_shape` r
 names the missing column, rather than letting `IF NOT EXISTS` drop the difference in silence. Pass
 every adapter the catalog uses on every index run (order does not matter), or index into a new
 catalog.
+
+A catalog that holds rows in tables their files have left needs no rebuild. Indexing its roots again
+removes them.
 
 ## Rejected Ideas
 
@@ -274,6 +322,18 @@ the stubs would be rows claiming to describe acquisitions nothing describes — 
 run is not a property of the file; a row count is `SELECT count(*) … WHERE file_id = ?` against the
 table the rows landed in.
 
+**Recording on the registry which table a file's rows went to.** A re-index could then clear that
+table alone. That would save part of the 32 ms above, and every existing catalog would need a
+rebuild to gain the column. Nor does one column fit an image, whose rows can be in both `scans` and
+`sidecars`.
+
+**Clearing a table right before writing to it.** It never reaches the table that a file has left. It
+also costs a scan for every window of 512 files that is written, about 14 ms in the catalog above.
+
+**Asking for a rebuild when a file's table may have changed.** The catalog stores the schema and the
+overlays of the last run, so a change in those can be detected. A change in bidslake's own code
+looks like any other new build, so every upgrade would ask for a rebuild.
+
 **A second view for the data files.** An `extension`/`datatype` predicate is short enough not to
 earn a view that could drift from `all_files`' concept expressions.
 
@@ -285,6 +345,10 @@ earn a view that could drift from `all_files`' concept expressions.
   adapter's concepts. Either union the incoming concept set with the catalog's stamped
   `bidslake_schema`, or refuse such a run too; the first needs the stamp read back at
   `create_tables` time, which nothing does.
+- **A row keyed by an entity can outlive its line in the file.** A participant who is taken out of
+  `participants.tsv` stays in `participants` after a re-index (§7). A column naming the file that a
+  row was read from would let the re-index clear it, at the price of a rebuild for every catalog,
+  and of a rule for a key that two roots both provide.
 - **Extending the foreign key to the 21 per-row tables**, once a per-row check on the bulk
   `read_csv` path has been measured against the batched-ingest benchmark.
 - **Nothing enforces that a file's subject is a subject the dataset has.** `all_files.sub` and `ses`

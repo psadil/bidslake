@@ -104,6 +104,9 @@ enum Commands {
         /// Path to a schema overlay JSON file, merged onto the base schema so bidslake
         /// can index vocabulary it does not ship. Repeatable, in any order.
         /// For a pipeline or layout bidslake already knows, use `--adapter <name>`.
+        ///
+        /// Name the same overlays when you index a dataset again. Leaving one out removes the
+        /// rows that it had added for the dataset's files; the run lists them.
         #[arg(long = "overlay")]
         overlay: Vec<String>,
 
@@ -117,7 +120,9 @@ enum Commands {
         /// the catalog uses on every run and order stops mattering: a run needing the term-map
         /// projection column an existing registry lacks is refused rather than silently
         /// dropping it, and a run *narrower* than the catalog redefines the `all_files` view
-        /// without the concepts the wider one added.
+        /// without the concepts the wider one added. Indexing a dataset again without one of
+        /// its adapters also removes the rows that the adapter had added for the dataset's files;
+        /// the run lists them.
         #[arg(long = "adapter")]
         adapter: Vec<String>,
 
