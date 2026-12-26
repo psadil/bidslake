@@ -42,7 +42,7 @@ cargo run --release -- index \
     --output dataset.duckdb
 ```
 
-The input may also be an S3 URI (`s3://bucket/prefix`). Pass `--no-sign-request` for anonymous access to public buckets like OpenNeuro; otherwise requests are signed with credentials from the standard AWS chain (environment, `~/.aws` profiles, SSO, instance role). S3 ingest is full-fidelity, so working with a dataset on S3 is the same as one on local disk. All of it goes through DuckDB's `httpfs` extension: one flat listing for the keys, sizes and modification times, then one GET per file bidslake reads (a `.tsv`'s `read_csv` is served from the copy its header read already fetched). The first S3 ingest installs `httpfs`, plus `aws` for signed access, which needs network. The region is the bucket's own, asked of S3 up front; `AWS_REGION` is only the first guess.
+The input may also be an S3 URI (`s3://bucket/prefix`). Pass `--no-sign-request` for anonymous access to public buckets like OpenNeuro; otherwise requests are signed with credentials from the standard AWS chain (environment, `~/.aws` profiles, SSO, instance role). S3 ingest is full-fidelity, so working with a dataset on S3 is the same as one on local disk. All of it goes through DuckDB's `httpfs` extension: one flat listing for the names, further ones side by side for sizes and modification times (each for up to 1,000 files), then about one GET per file bidslake reads: the `read_csv` of a `.tsv` is served from the copy that reading its header already fetched. The listing of the names holds about a kilobyte of memory per file until it ends. For a dataset with millions of files, that is what decides how much memory a run from S3 needs. Leave the dataset as it is while it is indexed. A table that is replaced after the listing is read as if it still had its old size: the end of a longer one is missing, and a shorter one is not read at all, mostly without a message. So index the dataset again if it has changed. The first S3 ingest installs `httpfs`, plus `aws` for signed access, which needs network. The region is the bucket's own, asked of S3 up front; `AWS_REGION` is only the first guess.
 
 Then open it and query:
 
@@ -161,7 +161,8 @@ gain it later ([ADR 0006](../../docs/adr/0006-file-registry.md)). Do that and ru
 mattering, with one exception: name `feat` last, because it catalogs every functional and
 anatomical file that no adapter before it has claimed. Indexing a dataset again without one of its
 adapters or overlays also removes the rows that it had added for the dataset's files; the run lists
-them.
+them. Values in the columns that it had added to a table of BIDS, such as MRIQC's metrics in
+`sidecars`, move to `other_data` without being listed.
 
 Adding another adapter is authoring those documents, not writing an ingester — see
 [ADR 0002](../../docs/adr/0002-adapters-and-layouts.md). Which table its rows go to depends on what
@@ -197,7 +198,7 @@ git submodule update --init
 cargo test
 ```
 
-`cargo test` runs the curated deep tests and the unit tests. The two whole-corpus tests — the broad smoke test that ingests *every* dataset, and the tabular-coverage invariant — take minutes, so they are `#[ignore]`d and excluded from the default run (and from CI):
+`cargo test` runs the curated deep tests and the unit tests. The three whole-corpus tests — the broad smoke test that ingests *every* dataset, the tabular-coverage invariant, and the one that indexes every dataset both whole and in parts — take minutes, so they are `#[ignore]`d and excluded from the default run (and from CI):
 
 ```bash
 cargo test -- --ignored

@@ -1102,15 +1102,17 @@ async fn an_overlay_may_describe_a_motion_table_with_a_header(
     Ok(())
 }
 
-/// A `channels.tsv` above the datatype folders applies to the EEG runs below it, so its rows
-/// belong with their channels. An overlay's rule may match it under `anat` too, or only there,
-/// and that must neither draw the file into the overlay's table nor leave it out of the catalog.
+/// A `channels.tsv` above the datatype folders applies to the EEG runs below it, however far, so
+/// its rows belong with their channels. An overlay's rule may match it under `anat` too, or only
+/// there, and that must neither draw the file into the overlay's table nor leave it out of the
+/// catalog.
 #[rstest]
 #[case::under_every_datatype(&["suffix == \"channels\""])]
 #[case::under_another_datatype(&["suffix == \"channels\"", "datatype == \"anat\""])]
 #[tokio::test]
 async fn an_inherited_file_goes_to_the_table_bids_names(
     #[case] selectors: &[&str],
+    #[values("eeg", "anat/eeg")] eeg: &str,
 ) -> anyhow::Result<()> {
     let overlay = lab_score_overlay("alab", "LabChannels", selectors);
     let schema = Schema::load_with_overlays(None, &[overlay])?;
@@ -1120,7 +1122,8 @@ async fn an_inherited_file_goes_to_the_table_bids_names(
         "dataset_description.json",
         br#"{"Name": "labtest", "BIDSVersion": "1.11.0"}"#,
     );
-    write(dir.path(), "sub-01/eeg/sub-01_task-rest_eeg.edf", b"");
+    let run = format!("sub-01/{eeg}/sub-01_task-rest_eeg.edf");
+    write(dir.path(), &run, b"");
     write(dir.path(), "sub-01/anat/sub-01_T1w.nii.gz", b"");
     write(
         dir.path(),

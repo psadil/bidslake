@@ -170,6 +170,7 @@ pub mod concurrency;
 pub mod db;
 pub mod fs;
 pub mod links;
+mod parts;
 pub mod readers;
 pub mod s3;
 pub mod schema;

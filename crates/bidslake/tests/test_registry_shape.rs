@@ -130,11 +130,8 @@ fn reindexing_with_the_same_adapters_is_allowed() -> anyhow::Result<()> {
 }
 
 /// Narrowing — indexing into an adapter-built catalog while naming no adapter — is refused
-/// with the same remedy as the missing-column direction. It *used* to be allowed, but the
-/// allowance was a trap: `create_tables` succeeded and the run then died at the registry
-/// upsert, whose appender feeds one value per column the run writes into a stage created
-/// from the wider physical table — after the whole walk, naming neither the column nor a
-/// remedy.
+/// with the same remedy as the missing-column direction. Such a run would succeed, and leave
+/// `projected` NULL for its files, as if no adapter had anything to say about them.
 #[test]
 fn narrowing_is_refused_with_the_adapter_remedy() -> anyhow::Result<()> {
     let db = BidsDb::new(":memory:")?;
@@ -142,7 +139,7 @@ fn narrowing_is_refused_with_the_adapter_remedy() -> anyhow::Result<()> {
 
     let err = db
         .create_tables(&Schema::load(None)?)
-        .expect_err("a run without the catalog's adapters cannot write its registry");
+        .expect_err("a run without the catalog's adapters is refused");
     let msg = err.to_string();
     assert!(
         msg.contains("projected") && msg.contains("every adapter"),
@@ -153,9 +150,8 @@ fn narrowing_is_refused_with_the_adapter_remedy() -> anyhow::Result<()> {
 
 /// A registry column this build does not write — a catalog written by an older bidslake,
 /// e.g. one whose registry still carried the removed `kind` — is refused up front, by
-/// name. Left unchecked, the run would instead die at the registry upsert's appender
-/// (fewer values per row than the stage, created from the wider physical table, has
-/// columns), after the whole walk and with nothing naming the actual difference.
+/// name. Left unchecked, the column would be NULL for the files of this run, and nothing would
+/// name the difference.
 #[test]
 fn an_extra_registry_column_is_refused_by_name() -> anyhow::Result<()> {
     let db = BidsDb::new(":memory:")?;

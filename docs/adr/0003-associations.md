@@ -77,10 +77,13 @@ right (`test_diffusion_inherited.rs`, `curated.rs`).
 ### On resolving structural edges over the registry path set
 
 Sound because the resolver is pure path matching: it reads no file content and never touches
-`absolute_path`, so a content-less `FileTree::from_paths` is enough. Safe because the registry
-equals the walk — `test_file_registry.rs::every_walked_file_has_a_registry_row` asserts it on
-`ds000117` — differing only where an ingestion `ignore` rule fired, and excluding such a file as a
-target is the right reading of "neither read nor register it". Not an optimization either:
+`absolute_path`, so a content-less `FileTree::from_paths` is enough. Safe because an association is
+looked for in a file's own folder and in those above it, and the tree has every registered file there
+that one can name: those of the part of the dataset that is being indexed, and those that lie directly
+in the folders above it. The registry equals the walk —
+`test_file_registry.rs::every_walked_file_has_a_registry_row` asserts it on `ds000117` — differing
+only where an ingestion `ignore` rule fired, and excluding such a file as a target is the right
+reading of "neither read nor register it". Not an optimization either:
 `diffusion` is a view over the edges, so a backend producing no edges would have no diffusion.
 
 ### On namespacing an overlay's association key

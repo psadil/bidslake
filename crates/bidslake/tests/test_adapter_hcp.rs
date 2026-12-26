@@ -14,7 +14,10 @@
 mod common;
 
 use bidslake::db::BidsDb;
-use common::{count, ingest_with_adapters, ingest_with_adapters_as, ingest_with_adapters_into};
+use common::{
+    assert_intended_files_are_linked, assert_same_contents, contents, count, ingest_in_parts_into,
+    ingest_with_adapters, ingest_with_adapters_as, ingest_with_adapters_into, texts,
+};
 use rstest::rstest;
 use std::path::Path;
 
@@ -238,15 +241,6 @@ async fn young_adult() -> anyhow::Result<BidsDb> {
     let dir = tempfile::tempdir()?;
     write_young_adult(dir.path());
     ingest_with_adapters(dir.path(), &ADAPTERS).await
-}
-
-/// The rows of a query with one column of text.
-fn texts(db: &BidsDb, sql: &str) -> anyhow::Result<Vec<String>> {
-    Ok(db
-        .conn
-        .prepare(sql)?
-        .query_map([], |r| r.get(0))?
-        .collect::<Result<_, _>>()?)
 }
 
 /// What the labels are for: one question in BIDS terms finds one file, whatever HCP calls it.
@@ -597,19 +591,32 @@ async fn every_desc_label_is_explained() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Every row of every table, as text. A table that is not in the list is empty.
-fn contents(db: &BidsDb) -> anyhow::Result<Vec<(String, Vec<String>)>> {
-    let mut tables = Vec::new();
-    for table in texts(db, "SELECT table_name FROM duckdb_tables() ORDER BY ALL")? {
-        let rows = texts(
-            db,
-            &format!("SELECT CAST(t AS VARCHAR) FROM \"{table}\" t ORDER BY ALL"),
-        )?;
-        if !rows.is_empty() {
-            tables.push((table, rows));
-        }
-    }
-    Ok(tables)
+/// HCP's files look for each other within a folder and in those above it, as BIDS files do. With
+/// parts this small, the timing files of a run are not in the part of its images, which lie above
+/// them.
+#[rstest]
+#[tokio::test]
+async fn indexing_in_parts_changes_nothing(
+    #[values(1, 4, 9)] part_files: usize,
+) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_young_adult(dir.path());
+    write_aging_raw(dir.path());
+    write_aging_processed(dir.path());
+    // One that is intended for everything there is, for a link to each file.
+    let files = common::walk_all(dir.path());
+    let field_map = serde_json::json!({ "IntendedFor": files }).to_string();
+    common::write(dir.path(), "epi.json", field_map.as_bytes());
+
+    let (whole, parts) = (BidsDb::new(":memory:")?, BidsDb::new(":memory:")?);
+    ingest_in_parts_into(&whole, dir.path(), &ADAPTERS, 1_000_000).await?;
+    ingest_in_parts_into(&parts, dir.path(), &ADAPTERS, part_files).await?;
+
+    assert_same_contents(&whole, &parts)?;
+    // All but the six that `files_of_no_use_are_left_out` is about.
+    let linked = assert_intended_files_are_linked(&parts)?;
+    assert_eq!(linked, (files.len() - 6, 6));
+    Ok(())
 }
 
 /// A second run over the same files leaves the catalog as it was.

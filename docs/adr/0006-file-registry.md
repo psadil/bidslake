@@ -46,12 +46,11 @@ non-hidden files on disk, its two `.bidsignore` patterns accounting for the 238 
 
 ### On the concepts living on a view
 
-A view over a table with no generated columns buys two things: widening the concept set is free, and
-the bulk staged upsert can write the base table, which a table full of generated columns refuses.
-The same mechanism cuts the other way: a later *narrower* run redefines the view without the
-concepts the wider run added. A catalog built with the `fmriprep` and `freesurfer` adapters,
-indexed again with **neither**, is refused up front — the run would not write `projected`, so it
-could not write a single registry row (`check_registry_shape` names the column and the remedy).
+With a view over a table that has no generated columns, widening the concept set is free. The same
+mechanism cuts the other way: a later *narrower* run redefines the view without the concepts the
+wider run added. A catalog built with the `fmriprep` and `freesurfer` adapters, indexed again with
+**neither**, is refused up front — the run would leave `projected` NULL for its files, as if no
+adapter had anything to say about them (`check_registry_shape` names the column and the remedy).
 A run with only `fmriprep`, which has no term map, is refused as well. Indexed again with only
 `freesurfer`, the physical shape matches, the run proceeds, and the view silently loses
 `fmriprep`'s concepts (`from`, `to`, `mode`) — which no check can see, no physical column being
@@ -98,9 +97,10 @@ arbitrary, and sometimes a confident, wrong `4` or `6`. The remaining 122 bits l
 bound at `n² / 2^123` — ≈ 9 × 10⁻²² at 10⁸ files, against 3 × 10⁻⁴ for the 64-bit key.
 
 That last figure is what closes this ADR's longest-standing open issue rather than answering it.
-A collision is still written with replace-on-conflict, so two files sharing an id would still become
-one row silently — but at `9 × 10⁻²²` there is no scale at which to worry about it, where at 64 bits
-`3 × 10⁻⁴` at 10⁸ files was a real number.
+A first index would fail on a collision, but a re-index still writes the registry with
+replace-on-conflict, so there two files sharing an id would become one row silently. At `9 × 10⁻²²`
+there is no scale at which to worry about it, where at 64 bits `3 × 10⁻⁴` at 10⁸ files was a real
+number.
 
 Detecting one anyway was built and then removed, and the reason is worth recording so it is not
 rebuilt. The argument for it was never the birthday bound; it was that a *derivation* bug — hashing
@@ -281,7 +281,9 @@ What stays:
 
 The run ends with a list of the rows that it removed and did not replace: how many, of how many
 files, from which table. Indexing a dataset again without one of its adapters removes what that
-adapter had added for it, and this list is what says so.
+adapter had added for it, and this list is what says so. The exception is a column that the adapter
+adds to a table of BIDS, as MRIQC's metrics are added to `sidecars`. Its values move to the row's
+`other_data`, and the list does not mention them.
 
 ## Backwards Compatibility
 

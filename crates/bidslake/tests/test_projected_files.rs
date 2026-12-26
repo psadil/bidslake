@@ -217,6 +217,31 @@ async fn a_malformed_gradient_file_costs_only_its_own_rows() -> anyhow::Result<(
     Ok(())
 }
 
+/// A producer can give one of its files the name that BIDS has for the description of a dataset. If
+/// it cannot be read, that is no reason to end the run, as it is for the dataset's own.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_file_named_like_a_description_is_skipped() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let description = "01/rest_LR/dataset_description.json";
+    write(dir.path(), description, b"{}");
+    let file = dir.path().join(description);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000))?;
+    if std::fs::File::open(&file).is_ok() {
+        // Permissions do not bind this user (root), so the file is not unreadable after all.
+        return Ok(());
+    }
+
+    let db = BidsDb::new(":memory:")?;
+    index_into(&db, dir.path(), &[(MOTION, "1 0 0 0 0 0\n")]).await?;
+
+    assert_eq!(count(&db, "file_registry")?, 2);
+    assert_eq!(count(&db, "scanner_motion")?, 1);
+    Ok(())
+}
+
 /// Read as BIDS names, the first two images have no entities and the same suffix, so each would
 /// inherit from the `.json` of the other.
 #[tokio::test]

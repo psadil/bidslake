@@ -207,13 +207,18 @@ impl BidsFileSystem for SlowFs {
         })
     }
 
-    fn read_head(&self, path: &Path, max_bytes: usize) -> BoxFuture<'_, Result<String>> {
+    fn read_head(
+        &self,
+        path: &Path,
+        max_bytes: usize,
+        stat: Option<bidslake::fs::FileStat>,
+    ) -> BoxFuture<'_, Result<String>> {
         let delay = self.delay;
         let inner = &self.inner;
         let path = path.to_path_buf();
         Box::pin(async move {
             tokio::time::sleep(delay).await;
-            inner.read_head(&path, max_bytes).await
+            inner.read_head(&path, max_bytes, stat).await
         })
     }
 

@@ -57,6 +57,35 @@ pub fn free_entities<'s>(meta_associations: &'s Value, name: &str) -> Vec<&'s st
         .unwrap_or_default()
 }
 
+/// Whether an association can lead to a file called `file_name`, going by the suffix and the
+/// extension in the entries' `target`s.
+///
+/// [`resolve_associations`] finds the same files if the ones this rules out are not in its tree. A
+/// caller can leave them out to save time, where it has many that no association is about.
+pub fn can_be_target(meta_associations: &Value, file_name: &str) -> bool {
+    let parts = read_entities(file_name);
+    let mut entries = meta_associations.as_object().into_iter().flatten();
+    entries.any(|(_, entry)| {
+        let Some(target) = entry.get("target") else {
+            return false;
+        };
+        // One without a suffix has that of the file it goes with.
+        let suffix = target.get("suffix").and_then(Value::as_str);
+        let extensions = target_extensions(target);
+        suffix.is_none_or(|suffix| suffix == parts.suffix)
+            && (extensions.is_empty() || extensions.contains(&parts.extension.as_str()))
+    })
+}
+
+/// The `extension` of a `target`, which can be a string or an array of strings.
+fn target_extensions(target: &Value) -> Vec<&str> {
+    match target.get("extension") {
+        Some(Value::String(extension)) => vec![extension],
+        Some(Value::Array(extensions)) => extensions.iter().filter_map(Value::as_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Whether the `selectors` of a `meta.associations` entry pass. An entry without any covers no
 /// file.
 fn selects(entry: &Value, context: &EvalContext<'_>) -> bool {
@@ -106,20 +135,7 @@ pub fn resolve_associations(
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let target_suffix = target.get("suffix").and_then(|v| v.as_str());
-
-        // Target extension can be a string or an array of strings.
-        let mut target_extensions: Vec<&str> = Vec::new();
-        if let Some(ext) = target.get("extension") {
-            if let Some(s) = ext.as_str() {
-                target_extensions.push(s);
-            } else if let Some(arr) = ext.as_array() {
-                for v in arr {
-                    if let Some(s) = v.as_str() {
-                        target_extensions.push(s);
-                    }
-                }
-            }
-        }
+        let target_extensions = target_extensions(target);
 
         // A `target.entities` list marks a free-entity (multi-file) association.
         let free_entities = free_entities(meta_associations, assoc_name);
@@ -235,6 +251,26 @@ mod tests {
         assert!(
             dwi_hits.iter().any(|h| h.name == "bvec"),
             "DWI should resolve its bvec"
+        );
+    }
+
+    #[rstest::rstest]
+    #[case::one_extension("task-rest_events.tsv", true)]
+    #[case::one_of_several_extensions("sub-01_magnitude1.nii.gz", true)]
+    // The schema gives no suffix for the gradients.
+    #[case::any_suffix("dwi.bval", true)]
+    #[case::other_extension("task-rest_events.json", false)]
+    #[case::other_suffix("task-rest_bold.nii.gz", false)]
+    #[case::report("sub-01_task-rest_bold.html", false)]
+    #[case::not_bids("README", false)]
+    fn the_target_says_which_files_an_association_can_lead_to(
+        #[case] file_name: &str,
+        #[case] expected: bool,
+    ) {
+        let schema: Value = serde_json::from_str(crate::SCHEMA_JSON).unwrap();
+        assert_eq!(
+            can_be_target(&schema["meta"]["associations"], file_name),
+            expected
         );
     }
 

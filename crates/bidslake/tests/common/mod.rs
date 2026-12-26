@@ -200,6 +200,45 @@ pub async fn ingest_with_documents_into(
     dataset_id: Option<&str>,
     extra_ingestion: &[&str],
 ) -> Result<()> {
+    ingest_adjusted(
+        db,
+        dataset_path,
+        adapters,
+        dataset_id,
+        extra_ingestion,
+        |parser| parser,
+    )
+    .await
+}
+
+/// Ingest `part_files` files at a time (`BidsParser::with_part_files`).
+pub async fn ingest_in_parts_into(
+    db: &BidsDb,
+    dataset_path: impl AsRef<Path>,
+    adapter_names: &[&str],
+    part_files: usize,
+) -> Result<()> {
+    let adapters: Vec<Adapter> = adapter_names.iter().map(|n| Adapter::bundled(n)).collect();
+    ingest_adjusted(
+        db,
+        dataset_path,
+        &adapters,
+        Some("dataset"),
+        &[],
+        |parser| parser.with_part_files(part_files),
+    )
+    .await
+}
+
+/// [`ingest_with_documents_into`], with a last change to the parser before it runs.
+async fn ingest_adjusted(
+    db: &BidsDb,
+    dataset_path: impl AsRef<Path>,
+    adapters: &[Adapter],
+    dataset_id: Option<&str>,
+    extra_ingestion: &[&str],
+    adjust: impl FnOnce(BidsParser) -> BidsParser,
+) -> Result<()> {
     fn named(
         adapters: &[Adapter],
         document: fn(&Adapter) -> Option<&serde_json::Value>,
@@ -239,8 +278,9 @@ pub async fn ingest_with_documents_into(
     db.stamp_ingestion(&ingestion_documents)?;
 
     let fs = Box::new(LocalFileSystem::new(dataset_path.as_ref().to_path_buf()));
-    let mut parser = BidsParser::new(fs, dataset_id.map(str::to_string), schema, None, true, true)
+    let parser = BidsParser::new(fs, dataset_id.map(str::to_string), schema, None, true, true)
         .with_term_maps(term_maps);
+    let mut parser = adjust(parser);
     let txn = db.conn.unchecked_transaction()?;
     parser.parse(db).await?;
     txn.commit()?;
@@ -256,6 +296,78 @@ pub fn write(root: &Path, rel: &str, content: &[u8]) {
     std::fs::create_dir_all(path.parent().expect("a relative path has a parent"))
         .unwrap_or_else(|e| panic!("mkdir for {}: {e}", path.display()));
     std::fs::write(&path, content).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+}
+
+/// The rows of a query with one column of text.
+pub fn texts(db: &BidsDb, sql: &str) -> Result<Vec<String>> {
+    Ok(db
+        .conn
+        .prepare(sql)?
+        .query_map([], |r| r.get(0))?
+        .collect::<duckdb::Result<_>>()?)
+}
+
+/// Every row of every table, as text. A table that is not in the list is empty.
+pub fn contents(db: &BidsDb) -> Result<Vec<(String, Vec<String>)>> {
+    let mut tables = Vec::new();
+    for table in texts(db, "SELECT table_name FROM duckdb_tables() ORDER BY ALL")? {
+        let rows = texts(
+            db,
+            &format!("SELECT CAST(t AS VARCHAR) FROM \"{table}\" t ORDER BY ALL"),
+        )?;
+        if !rows.is_empty() {
+            tables.push((table, rows));
+        }
+    }
+    Ok(tables)
+}
+
+/// Fail unless `actual` has the same rows in the same tables as `expected`.
+pub fn assert_same_contents(expected: &BidsDb, actual: &BidsDb) -> Result<()> {
+    let (expected, actual) = (contents(expected)?, contents(actual)?);
+    let names = |tables: &[(String, Vec<String>)]| -> Vec<String> {
+        tables.iter().map(|(name, _)| name.clone()).collect()
+    };
+    assert_eq!(names(&actual), names(&expected), "the tables with rows");
+    for ((table, expected), (_, actual)) in expected.iter().zip(&actual) {
+        // Both are sorted.
+        if expected != actual {
+            let missing = expected.iter().filter(|r| !actual.contains(r)).take(3);
+            let added = actual.iter().filter(|r| !expected.contains(r)).take(3);
+            panic!(
+                "{table} has {} rows, not {}\n missing {:#?}\n added {:#?}",
+                actual.len(),
+                expected.len(),
+                missing.collect::<Vec<_>>(),
+                added.collect::<Vec<_>>(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Fail unless every file that an `IntendedFor` names is linked exactly if the catalog has it.
+/// Returns how many are linked and how many are not.
+pub fn assert_intended_files_are_linked(db: &BidsDb) -> Result<(usize, usize)> {
+    let named = |condition: &str| {
+        texts(
+            db,
+            &format!(
+                "SELECT target_file_path FROM file_associations \
+                 WHERE association_type IN ('intended_for', 'fieldmap') AND {condition} \
+                 ORDER BY ALL"
+            ),
+        )
+    };
+    let registered = "target_file_path IN (SELECT file_path FROM file_registry)";
+    let nothing: [&str; 0] = [];
+    let wrong = named(&format!("(target_file_id IS NOT NULL) <> ({registered})"))?;
+    assert_eq!(
+        wrong, nothing,
+        "linked though not in the catalog, or the opposite"
+    );
+    let linked = named("target_file_id IS NOT NULL")?.len();
+    Ok((linked, named("target_file_id IS NULL")?.len()))
 }
 
 /// `COUNT(*)` for a table.

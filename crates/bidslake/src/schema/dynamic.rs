@@ -583,13 +583,12 @@ impl Schema {
     ///
     /// The registry holds identity only. The BIDS-concept columns live on the **view**, not
     /// here, which is what makes widening the concept set a `CREATE OR REPLACE VIEW` rather
-    /// than a table rebuild — and it leaves the base table free of generated columns, so the
-    /// bulk staged upsert can write it.
+    /// than a table rebuild.
     fn generate_file_registry_def(&mut self) {
         let table = "file_registry";
-        // `file_id` is a 64-bit hash of the three identity columns (see `bids::file_id`),
-        // so it is stable across runs and machines and needs no second UNIQUE constraint —
-        // which DuckDB would anyway refuse to upsert against (ADR 0006).
+        // `file_id` is a hash of the three identity columns (see `bids::file_id`), so it is
+        // stable across runs and machines and needs no second UNIQUE constraint — which DuckDB
+        // would anyway refuse to upsert against (ADR 0006).
         let mut columns = vec![
             "file_id UUID PRIMARY KEY".to_string(),
             "dataset_id TEXT".to_string(),
