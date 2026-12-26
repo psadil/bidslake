@@ -27,6 +27,8 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::descriptions::{Descriptions, bundled_descriptions_source};
+
 /// The hand-written JSON-Schema metaschema (draft 2020-12) for term-map documents.
 pub const TERM_MAPPING_METASCHEMA_JSON: &str = include_str!("../data/term-mapping-metaschema.json");
 
@@ -114,13 +116,13 @@ pub enum TermMapError {
 #[derive(Debug, Clone, Deserialize)]
 pub struct TermMapFile {
     /// The BIDS release whose entity, datatype and suffix vocabulary the mappings are written
-    /// against (`"1.11.1"` in both bundled maps). The metaschema *requires* the key; the
+    /// against (`"1.11.1"` in every bundled map). The metaschema *requires* the key; the
     /// `Option` reflects only that [`TermMap::from_file`] will compile a document that never
     /// passed through [`load_term_map`]'s validation. Nothing branches on the value — it is
     /// provenance, not a compatibility gate.
     #[serde(rename = "BIDSVersion", default)]
     pub bids_version: Option<String>,
-    /// The version of the BEP-043 *mapping format* (`"0.1.0"` in both bundled maps), distinct
+    /// The version of the BEP-043 *mapping format* (`"0.1.0"` in every bundled map), distinct
     /// from [`bids_version`](Self::bids_version): that one versions the BIDS vocabulary the
     /// mappings name, this one the grammar they are written in — the key that would select the
     /// `Template` dialect (see the [module docs](crate::term_map) for the dialect this crate
@@ -163,7 +165,7 @@ pub struct Mapping {
     pub concepts: Concepts,
     /// BEP-043 `Metadata`: free-form JSON the rule asserts about every file it matches, the way
     /// a sidecar would. The metaschema constrains it no further than `type: object`, so any
-    /// key/value shape validates. Copied verbatim into [`FileFacts::metadata`]; neither bundled
+    /// key/value shape validates. Copied verbatim into [`FileFacts::metadata`]; no bundled
     /// map sets it and no consumer reads it yet, so today it is carried, not applied.
     #[serde(rename = "Metadata", default)]
     pub metadata: Map<String, Value>,
@@ -174,7 +176,8 @@ pub struct Mapping {
 pub struct Concepts {
     /// The BIDS datatype the matched file belongs to (`"anat"`, `"func"`). Lowercase and
     /// unrenamed because it is a BIDS *concept* name, not one of BEP-043's PascalCase document
-    /// keys. Optional; `None` leaves the datatype unknown, and the concept is then absent from
+    /// keys. Optional; `None` leaves it to a group named `datatype` in the template. Without one
+    /// the datatype is unknown, and the concept is then absent from
     /// [`TermMap::projectable_concepts`] unless some other mapping supplies it. Not checked
     /// against the schema's datatype list here — an unknown datatype compiles, classifies, and
     /// only surfaces downstream.
@@ -208,38 +211,68 @@ pub struct FileFacts {
     /// group that did not participate in the match contributes no key at all, so an optional
     /// `(?:_ses-…)?` group leaves `ses` absent rather than present-and-empty.
     pub entities: BTreeMap<String, String>,
-    /// [`Concepts::datatype`] of the winning mapping, verbatim. `None` is an answer, not a
-    /// failure: it says the producer's own tooling owns this file but it is not data — a log,
-    /// a `touch` marker, a shipped template subject. What it buys is narrow, and worth stating
-    /// exactly: it keeps the bundled `datatype == "anat"` catalog rule from claiming the file,
-    /// so the file earns a plain `file_registry` row rather than a `scans` row (ADR 0006), and
-    /// the validator still counts the path as recognized. It does not mean the file leaves no
-    /// trace — that registry row still carries the projection, so any `sub` the template
-    /// captured registers a participant. Suppressing the row itself takes an `ignore` rule,
-    /// which is the ingestion schema's business, not this field's.
+    /// [`Concepts::datatype`] of the winning mapping, verbatim, or else what its template captured
+    /// as `datatype`. `None` is an answer, not a failure: it says the producer's own tooling owns
+    /// this file but it is not data — a log, a `touch` marker, a shipped template subject. What it
+    /// buys is narrow, and worth stating exactly: it keeps the bundled `datatype == "anat"`
+    /// catalog rule from claiming the file, so the file earns a plain `file_registry` row rather
+    /// than a `scans` row (ADR 0006), and the validator still counts the path as recognized. It
+    /// does not mean the file leaves no trace — that registry row still carries the projection, so
+    /// any `sub` the template captured registers a participant. Suppressing the row itself takes
+    /// an `ignore` rule, which is the ingestion schema's business, not this field's.
     pub datatype: Option<String>,
-    /// [`Concepts::suffix`] of the winning mapping, verbatim. `None` is what keeps a content
-    /// reader from being dispatched, so a catch-all match yields a file that is cataloged with
-    /// its body never opened.
+    /// [`Concepts::suffix`] of the winning mapping, verbatim, or else what its template captured
+    /// as `suffix`. `None` is what keeps a content reader from being dispatched, so a catch-all
+    /// match yields a file that is cataloged with its body never opened.
     pub suffix: Option<String>,
-    /// The final path component from its **first** `.` onward. Computed from the path, never
-    /// declared by a mapping — the filename is authoritative even for a projected path, which
-    /// is also why `extension` is never a member of [`TermMap::projectable_concepts`]. These
-    /// are BIDS filename semantics applied to names BIDS never had to parse, so a producer name
-    /// with dots in its stem gives a wide answer: `lh.aparc.a2009s.stats` yields
-    /// `.aparc.a2009s.stats`, not `.stats`. `None` when the last component has no `.` at all.
+    /// What the winning template captured as `extension`, or else the final path component from
+    /// its **first** `.` onward ([`filename_extension`]). The first `.` is where BIDS begins an
+    /// extension, because no BIDS label or suffix may contain one. A producer's name may, so
+    /// without a capture `lh.aparc.a2009s.stats` yields `.aparc.a2009s.stats`, not `.stats`: a
+    /// mapping whose files have dots in their stems has to say where the extension starts.
+    /// `None` when the last component has no `.` at all.
     pub extension: Option<String>,
     /// The winning mapping's [`Mapping::metadata`], cloned. Populated straight from the
     /// document with no merging across mappings (only one mapping ever wins) and no
-    /// interaction with BIDS sidecar inheritance. Empty for both bundled maps, and no consumer
+    /// interaction with BIDS sidecar inheritance. Empty for every bundled map, and no consumer
     /// reads it today.
     pub metadata: Map<String, Value>,
 }
 
 impl FileFacts {
+    /// What the name of a file says of it by itself, which is only where its extension starts.
+    /// [`state`](Self::state) adds to that what is known from elsewhere.
+    pub fn of_name(rel_path: &str) -> Self {
+        Self {
+            entities: BTreeMap::new(),
+            datatype: None,
+            suffix: None,
+            extension: filename_extension(rel_path).map(str::to_string),
+            metadata: Map::new(),
+        }
+    }
+
     /// Look up an entity value by (aliased) BIDS key.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.entities.get(key).map(String::as_str)
+    }
+
+    /// Record what a capture group or an `Entities` literal states under `name`.
+    ///
+    /// BEP-043 lets a template use three names that are not entities: `datatype`, `suffix` and
+    /// `extension`. Each fills the field it names, so that a selector sees it.
+    pub fn state(&mut self, name: &str, value: &str) {
+        let concept = match name {
+            "datatype" => &mut self.datatype,
+            "suffix" => &mut self.suffix,
+            "extension" => &mut self.extension,
+            _ => {
+                self.entities
+                    .insert(alias_entity(name).to_string(), value.to_string());
+                return;
+            }
+        };
+        *concept = Some(value.to_string());
     }
 }
 
@@ -256,6 +289,7 @@ struct CompiledMapping {
 pub struct TermMap {
     mappings: Vec<CompiledMapping>,
     set: regex::RegexSet,
+    descriptions: Descriptions,
 }
 
 impl TermMap {
@@ -277,13 +311,29 @@ impl TermMap {
             template: "<set>".to_string(),
             source,
         })?;
-        Ok(TermMap { mappings, set })
+        Ok(TermMap {
+            mappings,
+            set,
+            descriptions: Descriptions::default(),
+        })
+    }
+
+    /// Say what the `desc` labels that this map gives out mean. They are no part of the BEP-043
+    /// document, which has nowhere to put them.
+    pub fn with_descriptions(mut self, descriptions: Descriptions) -> Self {
+        self.descriptions = descriptions;
+        self
+    }
+
+    /// What the `desc` labels that this map gives out mean. Empty for a map that explains none.
+    pub fn descriptions(&self) -> &Descriptions {
+        &self.descriptions
     }
 
     /// Every BIDS concept this term map is capable of projecting onto some path:
     /// the literal `Entities` keys, the named capture groups of each `Template`
     /// (aliased to BIDS short keys), and whichever of `datatype`/`suffix` its
-    /// `Concepts` set.
+    /// `Concepts` set. `extension` is a member only if some template captures it.
     ///
     /// This is the *static* upper bound over all mappings, not what any one path
     /// yields, and it is deliberately derived rather than declared: a term map
@@ -292,9 +342,6 @@ impl TermMap {
     /// decide which generated concept columns must consult the stored projection
     /// (see `bidslake::schema::dynamic`) — a set worth keeping tight, because every
     /// column in it pays a `COALESCE` on read.
-    ///
-    /// `extension` is never included: it is read off the filename, which is
-    /// authoritative even for a projected path.
     pub fn projectable_concepts(&self) -> std::collections::BTreeSet<String> {
         let mut out = std::collections::BTreeSet::new();
         for m in &self.mappings {
@@ -321,11 +368,11 @@ impl TermMap {
         let mapping = &self.mappings[idx];
         let caps = mapping.regex.captures(rel_path)?;
 
-        // Named capture groups -> entities (aliased to BIDS short keys).
-        let mut entities: BTreeMap<String, String> = BTreeMap::new();
+        let mut facts = FileFacts::of_name(rel_path);
+        facts.metadata = mapping.spec.metadata.clone();
         for name in mapping.regex.capture_names().flatten() {
             if let Some(m) = caps.name(name) {
-                entities.insert(alias_entity(name).to_string(), m.as_str().to_string());
+                facts.state(name, m.as_str());
             }
         }
         // Literal Entities override/augment — aliased on the same terms as the capture groups
@@ -333,19 +380,15 @@ impl TermMap {
         // an unaliased literal produced a fact keyed `subject` while `projectable_concepts`
         // advertised `sub`. `bidslake::schema::dynamic` reads that set to decide which
         // generated columns consult the stored projection, so the column never looked and the
-        // value read NULL. Both bundled maps happen to use short keys, which is why no test
-        // over them could see it.
+        // value read NULL. Every bundled map happens to use short keys, which is why no
+        // test over them could see it.
         for (k, v) in &mapping.spec.entities {
-            entities.insert(alias_entity(k).to_string(), v.clone());
+            facts.state(k, v);
         }
-
-        Some(FileFacts {
-            entities,
-            datatype: mapping.spec.concepts.datatype.clone(),
-            suffix: mapping.spec.concepts.suffix.clone(),
-            extension: filename_extension(rel_path),
-            metadata: mapping.spec.metadata.clone(),
-        })
+        let concepts = &mapping.spec.concepts;
+        facts.datatype = concepts.datatype.clone().or(facts.datatype);
+        facts.suffix = concepts.suffix.clone().or(facts.suffix);
+        Some(facts)
     }
 
     /// Whether this term map recognizes `path` at *any* depth: the path itself, then each of its
@@ -387,9 +430,12 @@ pub fn any_recognizes_under(term_maps: &[TermMap], path: &str) -> bool {
 }
 
 /// The extension of the final path component, from its first `.` (BIDS filename semantics).
-fn filename_extension(path: &str) -> Option<String> {
+///
+/// What a file is taken to have unless a template captures an `extension`, so comparing the two
+/// tells whether [`FileFacts::extension`] says anything the name does not.
+pub fn filename_extension(path: &str) -> Option<&str> {
     let fname = path.rsplit('/').next().unwrap_or(path);
-    fname.find('.').map(|i| fname[i..].to_string())
+    fname.find('.').map(|i| &fname[i..])
 }
 
 // ---------------------------------------------------------------------------
@@ -424,11 +470,16 @@ pub fn bundled_term_map_source(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The parsed+compiled bundled term map for `name` (build-tested, hence `expect`).
+/// The parsed+compiled bundled term map for `name`, with the adapter's descriptions of its
+/// `desc` labels if it has any (build-tested, hence `expect`).
 pub fn bundled_term_map(name: &str) -> Option<TermMap> {
     let raw = bundled_term_map_source(name)?;
     let file: TermMapFile = serde_json::from_str(raw).expect("bundled term map must be valid JSON");
-    Some(TermMap::from_file(file).expect("bundled term map must compile"))
+    let map = TermMap::from_file(file).expect("bundled term map must compile");
+    Some(match bundled_descriptions_source(name) {
+        Some(tsv) => map.with_descriptions(tsv.parse().expect("bundled descriptions must parse")),
+        None => map,
+    })
 }
 
 /// Read, validate, parse, and compile a term map from disk.
@@ -476,34 +527,41 @@ mod tests {
         /// produces a key outside it, the column that key belongs to is never told to look, and
         /// the value reads NULL — a wrong answer with nothing logged.
         ///
-        /// The entity key is generated across both spellings BEP-043 allows. Both bundled maps
-        /// happen to use the short forms, so no test over them can reach this: the long forms
-        /// are exactly what a BEP-043 author writes, which is why `alias_entity` exists.
+        /// The entity key is generated across both spellings BEP-043 allows. The bundled maps
+        /// use one spelling each, so no test over them can reach this: the long forms are exactly
+        /// what a BEP-043 author writes, which is why `alias_entity` exists. The three names that
+        /// are not entities are generated too, because each fills a field instead of a key.
         #[test]
         fn every_concept_a_path_projects_was_declared_projectable(
-            declared in prop::sample::select(&["subject", "session", "sub", "ses", "desc"][..]),
+            declared in prop::sample::select(
+                &["subject", "session", "sub", "ses", "desc", "datatype", "suffix", "extension"][..]
+            ),
             captured in prop::sample::select(&["subject", "session", "desc"][..]),
+            concept in prop::sample::select(&["datatype", "suffix", "extension", "seg"][..]),
+            stated in prop::option::of(Just(
+                serde_json::json!({ "datatype": "anat", "suffix": "segstats" })
+            )),
             label in "[0-9A-Za-z]{1,6}",
         ) {
-            let doc = serde_json::json!({
-                "BIDSVersion": "1.11.1",
-                "BIDSMapVersion": "0.1.0",
-                "Mappings": [{
-                    "Template": format!("(?P<{captured}>[0-9A-Za-z]+)/stats/aseg.stats"),
-                    "Entities": { declared: "fixed" },
-                    "Concepts": { "datatype": "anat", "suffix": "segstats" }
-                }]
-            });
-            let file: TermMapFile = serde_json::from_value(doc).expect("built well-formed");
-            let map = TermMap::from_file(file).expect("template is a valid regex");
+            let map = mapping(
+                &format!(r"(?P<{captured}>[0-9A-Za-z]+)/stats/aseg.a2009s(?P<{concept}>\.stats)"),
+                serde_json::json!({ declared: "fixed" }),
+                stated.unwrap_or_else(|| serde_json::json!({})),
+            );
             let declarable = map.projectable_concepts();
+            let path = format!("{label}/stats/aseg.a2009s.stats");
 
-            let facts = map.classify(&format!("{label}/stats/aseg.stats"));
+            let facts = map
+                .classify(&path)
+                .expect("the template matches this path by construction");
 
+            let named = facts.extension.as_deref() == filename_extension(&path);
             let projected: std::collections::BTreeSet<String> = facts
-                .expect("the template matches this path by construction")
                 .entities
                 .into_keys()
+                .chain(facts.datatype.map(|_| "datatype".to_string()))
+                .chain(facts.suffix.map(|_| "suffix".to_string()))
+                .chain((!named).then(|| "extension".to_string()))
                 .collect();
             prop_assert!(
                 projected.is_subset(&declarable),
@@ -531,6 +589,65 @@ mod tests {
             bundled_term_map(name)
                 .unwrap_or_else(|| panic!("bundled term map {name:?} does not compile"));
         }
+    }
+
+    /// A one-mapping term map, for the tests of what a mapping may state.
+    fn mapping(template: &str, entities: Value, concepts: Value) -> TermMap {
+        let doc = serde_json::json!({
+            "BIDSVersion": "1.11.1",
+            "BIDSMapVersion": "0.1.0",
+            "Mappings": [{ "Template": template, "Entities": entities, "Concepts": concepts }]
+        });
+        let file: TermMapFile = serde_json::from_value(doc).expect("built well-formed");
+        TermMap::from_file(file).expect("template is a valid regex")
+    }
+
+    /// HCP separates a surface's fields with dots, so the filename rule takes most of the name
+    /// for the extension. A template that captures `extension` says where it starts.
+    #[rstest]
+    #[case::captured(
+        r"(?P<sub>[0-9]+)\.[LR]\.white\.32k(?P<extension>\.surf\.gii)",
+        ".surf.gii"
+    )]
+    #[case::not_captured(
+        r"(?P<sub>[0-9]+)\.[LR]\.white\.32k\.surf\.gii",
+        ".L.white.32k.surf.gii"
+    )]
+    // An optional group that takes no part in the match states nothing.
+    #[case::group_not_in_the_match(
+        r"(?P<sub>[0-9]+)\.[LR]\.white\.32k\.surf(?:\.gii|(?P<extension>\.gz))",
+        ".L.white.32k.surf.gii"
+    )]
+    fn an_extension_starts_where_the_template_says(#[case] template: &str, #[case] expected: &str) {
+        let map = mapping(template, serde_json::json!({}), serde_json::json!({}));
+
+        let facts = map.classify("01.L.white.32k.surf.gii").expect("match");
+
+        assert_eq!(facts.extension.as_deref(), Some(expected));
+        // It is not an entity: `extension` is one of the three names that fill a field.
+        assert_eq!(facts.entities.keys().collect::<Vec<_>>(), ["sub"]);
+    }
+
+    /// `Concepts` is where BEP-043 puts a literal datatype and suffix, so they win over a capture
+    /// of the same name, as a literal entity wins over a captured one.
+    #[rstest]
+    #[case::captured(serde_json::json!({}), "func", "bold")]
+    #[case::stated(serde_json::json!({ "datatype": "dwi", "suffix": "sbref" }), "dwi", "sbref")]
+    fn a_captured_datatype_and_suffix_give_way_to_literal_concepts(
+        #[case] concepts: Value,
+        #[case] datatype: &str,
+        #[case] suffix: &str,
+    ) {
+        let template = r"(?P<datatype>func)/(?P<suffix>bold)\.nii";
+        let map = mapping(template, serde_json::json!({}), concepts);
+
+        let facts = map.classify("func/bold.nii").expect("match");
+
+        assert_eq!(
+            (facts.datatype.as_deref(), facts.suffix.as_deref()),
+            (Some(datatype), Some(suffix))
+        );
+        assert!(facts.entities.is_empty(), "{:?}", facts.entities);
     }
 
     #[test]
@@ -907,8 +1024,8 @@ mod tests {
     /// stay tight, since every member costs a `COALESCE` on read.
     ///
     /// The exact set is what encodes two rules that are easy to get wrong. `extension` is
-    /// deliberately absent: it comes off the filename even for a projected path, so wrapping
-    /// it would buy nothing and cost a COALESCE per row. And the members are `sub`/`ses`, not
+    /// absent because no template of this map captures it: it comes off the filename then, so
+    /// wrapping it would buy nothing and cost a COALESCE per row. And the members are `sub`/`ses`, not
     /// `subject`/`session` — capture groups use BEP-043's long forms, while the DDL needs the
     /// BIDS short keys, so the aliasing has to happen before a concept lands here.
     #[test]

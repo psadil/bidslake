@@ -15,6 +15,7 @@ use super::description::field_rules;
 use bids_core::filetree::BidsFile;
 use bids_schema::context::{FileContext, SchemaIndex};
 use bids_schema::expression::{EvalContext, do_selectors_select, identifiers};
+use bids_schema::term_map::FileFacts;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -73,12 +74,18 @@ impl Senses {
     }
 
     /// Rename each field in `metadata`, the merged sidecar of the file at `file_path`, to the key
-    /// of the sense that file uses it in.
+    /// of the sense that file uses it in. `projected` is what a term map said of the file, for one
+    /// that it named. The name of any other says it.
     ///
     /// A field keeps its name unless a rule that covers the file lists a further sense of it. A
     /// file may be covered by a rule for the plain field as well, as a `phase1` image is for
     /// `EchoTime`. The further sense wins, being the more specific of the two.
-    pub fn rekey(&self, file_path: &str, metadata: &mut Map<String, Value>) {
+    pub fn rekey(
+        &self,
+        file_path: &str,
+        projected: Option<&FileFacts>,
+        metadata: &mut Map<String, Value>,
+    ) {
         // Most files have none of these fields or one of them, and parsing the path is most of the
         // work, so it waits until there is something to look up.
         let present: Vec<_> = self
@@ -89,17 +96,23 @@ impl Senses {
         if present.is_empty() {
             return;
         }
-        let file = BidsFile {
-            name: file_path
-                .rsplit('/')
-                .next()
-                .unwrap_or(file_path)
-                .to_string(),
-            // A selector's path is relative to the dataset root, with a leading slash.
-            path: format!("/{file_path}"),
-            absolute_path: PathBuf::new(),
-        };
-        let facts = FileContext::derive(&file, &self.index).to_selector_value();
+        let facts = match projected {
+            Some(facts) => FileContext::projected(file_path, facts, &self.index),
+            None => {
+                let file = BidsFile {
+                    name: file_path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(file_path)
+                        .to_string(),
+                    // A selector's path is relative to the dataset root, with a leading slash.
+                    path: format!("/{file_path}"),
+                    absolute_path: PathBuf::new(),
+                };
+                FileContext::derive(&file, &self.index)
+            }
+        }
+        .to_selector_value();
         let null = Value::Null;
         let context = EvalContext::file_only(&facts, &null);
         for (field, senses) in present {
@@ -156,7 +169,7 @@ mod tests {
     /// What `field` is called in the row of the file at `path`.
     fn key_for(schema: &Value, path: &str, field: &str) -> String {
         let mut metadata = Map::from_iter([(field.to_string(), json!(1))]);
-        Senses::load(schema).rekey(path, &mut metadata);
+        Senses::load(schema).rekey(path, None, &mut metadata);
         assert_eq!(metadata.len(), 1, "one field in, one field out");
         metadata.keys().next().unwrap().clone()
     }

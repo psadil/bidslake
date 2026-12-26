@@ -25,17 +25,13 @@
 //! the file count stays exactly linear in N, and at `--subjects 1` the tree is the examples
 //! themselves — which is the authoring case.
 
-use std::collections::BTreeMap;
-
 use anyhow::{Result, anyhow};
 use bids_schema::layout::Layout;
-use bids_schema::term_map::{TermMap, bundled_term_map};
+use bids_schema::term_map::bundled_term_map;
 use bidslake::schema::Schema;
-use bidslake::schema::ingestion::Disposition;
-use bidslake::schema::tabular::FileContext;
-use serde_json::Value;
 
-use crate::{Claim, PlannedFile, Scale, subject_label, tabular};
+use crate::producers::projected;
+use crate::{PlannedFile, Scale, subject_label};
 
 /// Every file the tree this layout describes holds, at `scale.subjects` copies per example.
 pub fn plan(schema: &Schema, layout: &Layout, scale: &Scale) -> Result<Vec<PlannedFile>> {
@@ -46,7 +42,7 @@ pub fn plan(schema: &Schema, layout: &Layout, scale: &Scale) -> Result<Vec<Plann
         )
     })?;
 
-    let mut files = Vec::new();
+    let mut paths = Vec::new();
     let examples = layout.examples();
     for round in 0..scale.subjects.max(1) {
         for (index, example) in examples.iter().enumerate() {
@@ -67,72 +63,12 @@ pub fn plan(schema: &Schema, layout: &Layout, scale: &Scale) -> Result<Vec<Plann
                         example.root
                     )
                 })?;
-                let rel_path = format!("{root}/{rendered}");
-                files.push(materialize(
-                    schema,
-                    &term_map,
-                    layout.term_map_name(),
-                    rel_path,
-                    scale,
-                ));
+                paths.push(format!("{root}/{rendered}"));
             }
         }
     }
-    Ok(files)
-}
-
-/// One rendered role: ask the term map what it is, then the ingestion schema what to do with it,
-/// then write a body the named reader can actually parse.
-fn materialize(
-    schema: &Schema,
-    term_map: &TermMap,
-    term_map_name: &str,
-    rel_path: String,
-    scale: &Scale,
-) -> PlannedFile {
-    let claim = Claim::Projected {
-        term_map: term_map_name.to_string(),
-    };
-    let Some(facts) = term_map.classify(&rel_path) else {
-        // Unreachable for a bundled layout, whose round trip proves every role classifies, but
-        // reachable for a layout under development. Claiming it as projected anyway is what
-        // makes `verify` report it, which is the answer that author needs.
-        return PlannedFile::empty(rel_path, claim);
-    };
-
-    let slashed = format!("/{rel_path}");
-    let null = Value::Null;
-    let ctx = FileContext {
-        path: &slashed,
-        datatype: facts.datatype.as_deref(),
-        suffix: facts.suffix.as_deref(),
-        extension: facts.extension.as_deref(),
-        sidecar: &null,
-        dataset_type: Some("derivative"),
-    };
-
-    let rule = schema.ingestion().classify(&ctx);
-    let reader = match rule {
-        Some(r) if r.disposition == Disposition::Read => r.reader.as_deref(),
-        _ => None,
-    };
-    let Some(reader) = reader else {
-        return PlannedFile::empty(rel_path, claim);
-    };
-
-    let Some(spec) = schema.tabular().route(&ctx) else {
-        // A `read` disposition whose file routes to no table: the reader would be handed no
-        // columns. Empty rather than invented, so the situation stays visible under `--explain`.
-        return PlannedFile::empty(rel_path, claim);
-    };
-
-    let body = match reader {
-        "fs_stats" => tabular::fs_stats(schema, spec, scale.confound_rows),
-        "matrix" => tabular::matrix(schema, spec, scale.confound_rows),
-        "csv" => tabular::tsv(schema, spec, scale.confound_rows, &BTreeMap::new()),
-        _ => return PlannedFile::empty(rel_path, claim),
-    };
-    PlannedFile::text(rel_path, claim, body)
+    let term_maps = [(layout.term_map_name(), &term_map)];
+    Ok(projected::plan(schema, &term_maps, paths, scale))
 }
 
 /// Rewrite the subject label in a unit root, leaving every other segment alone.

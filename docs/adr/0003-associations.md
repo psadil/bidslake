@@ -155,9 +155,14 @@ it lives on `tables.<name>` in the ingestion schema:
 ```
 
 One association per table: a table holds the rows of one *kind* of file, and a payload split across
-sibling files is split across tables too. `axis` and `view` are optional, which lets `events` be
-declared as the instance it is — its rows correspond to a *time*, not a position, and both sides
-would want the name `events`, so there is nothing to materialize.
+sibling files is split across tables too. That is because such files can come apart: BIDS allows a
+`.bval` at the root of a dataset and a `.bvec` beside the image. Files that cannot come apart can
+share a table, keyed by one of them, whose reader takes columns from the others
+(`ContentReader::siblings`).
+
+`axis` and `view` are optional, which lets `events` be declared as the instance it is — its rows
+correspond to a *time*, not a position, and both sides would want the name `events`, so there is
+nothing to materialize.
 
 ```sql
 CREATE OR REPLACE VIEW <view> AS
@@ -171,7 +176,8 @@ WHERE fa.association_type = '<association>';
 on the view records what that order is an order *of*. The template above is the ordered case; an
 `axis`-less declaration emits no ordinal column and `EXCLUDE (file_id)`. `t.* EXCLUDE` on a
 qualified star means the generator never needs the table's column list, and a declaration on a
-table the running schema does not create is skipped rather than fatal. Six declarations ship —
+table the running schema does not create is skipped rather than fatal. A view that several tables
+name is this `SELECT` over each of them, joined by `UNION ALL BY NAME`. Six declarations ship —
 `bvals`, `bvecs`, `asl_context` and `events` in the base ingestion schema, `fmriprep_confounds` and
 `qsiprep_confounds` in the pipeline fragments — of which `events` names no view, so five are
 materialized: `bval_volumes`, `bvec_volumes`, `asl_volumes`, `timeseries`, `dwi_timeseries`.
@@ -181,11 +187,12 @@ table has as many rows as its image has volumes, since bidslake reads no NIfTI h
 `files/nifti.rs` lives in `bids-validator-rs`, which `bidslake` does not depend on. A BIDS dataset
 is validated before indexing, so this bites non-BIDS and derivative trees.
 
-Two failures are refused at load: an `axis` on an `ordered: false` table (there is no `row_idx` to
-name), and two tables claiming one view name — `CREATE OR REPLACE VIEW` would let one silently
-shadow the other, and both confounds fragments declare a view, so this is live. A **multi**
-association — one setting `target.entities`, so several targets may resolve per source — merely
-makes `(file_id, <axis>_idx)` non-unique, `source_file_id` saying which file each row came from.
+Three failures are refused at load: an `axis` on an `ordered: false` table (there is no `row_idx` to
+name), a view with the name of a table that has a policy here (any other name of a table is refused
+by DuckDB, when the run makes its views), and two tables that name one view and do not agree on what
+its rows and columns mean. A **multi** association — one setting `target.entities`, so several
+targets may resolve per source — merely makes `(file_id, <axis>_idx)` non-unique, `source_file_id`
+saying which file each row came from.
 
 ### 5. An overlay's association key is namespaced to the table it feeds
 

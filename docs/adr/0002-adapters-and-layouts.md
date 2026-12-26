@@ -12,11 +12,12 @@ Requires: 0001
 ## Abstract
 
 bidslake knows a data producer — FreeSurfer, FSL's FEAT/MELODIC/FIX, fMRIPrep — as a *named bundle*
-of small, separately validated documents rather than as code. Three face the read direction and
-are resolved by `--adapter <name>`: an overlay supplies vocabulary, a BEP-043 term map projects a
-path onto BIDS concepts, and an ingestion fragment says what bidslake does with the file. The
-fourth faces the write direction: a layout names the slots — *roles* — of a tree a pipeline is
-about to produce, and is checked against the term map that reads that tree back.
+of small, separately validated documents rather than as code. Four face the read direction and are
+resolved by `--adapter <name>`: an overlay supplies vocabulary, a BEP-043 term map projects a path
+onto BIDS concepts, an ingestion fragment says what bidslake does with the file, and a descriptions
+file says what the term map's `desc` labels mean. The fifth faces the write direction: a layout
+names the slots — *roles* — of a tree a pipeline is about to produce, and is checked against the
+term map that reads that tree back.
 
 ## Motivation
 
@@ -181,18 +182,19 @@ that is what lets `for role in layout.roles: at[role]` enumerate a tree at all.
 
 ## Specification
 
-A producer is described by up to four documents, all under `crates/bids-schema/data/`:
+A producer is described by up to five documents, all under `crates/bids-schema/data/`:
 
 | Artifact | Document | Answers | Metaschema |
 |---|---|---|---|
 | Overlay | `overlays/<name>.json` | What vocabulary and table shapes exist? | BIDS metaschema |
 | Term map | `term-maps/<name>.json` | What concepts does this path denote? | `term-mapping-metaschema.json` |
 | Ingestion fragment | `ingestion/<name>.json` | What does bidslake do with the file? | `ingestion-metaschema.json` |
+| Descriptions | `descriptions/<name>.tsv` | What do the term map's `desc` labels mean? | none: the columns of BIDS's `descriptions.tsv` |
 | Layout | `layouts/<name>.json` | Where does a file this producer writes go? | `layout-metaschema.json` |
 
 An overlay is ordinary BIDS and is all a BIDS-named derivative needs: fMRIPrep, MRIQC and QSIPrep
-ship overlays and no term map. Overlay and term map are standards-track; the ingestion fragment and
-the layout are deliberately bidslake's own.
+ship overlays and no term map. Overlay, term map and descriptions are standards-track; the ingestion
+fragment and the layout are deliberately bidslake's own.
 
 One overlay is not a producer's: `overlays/bep011.json` is applied to every load of the embedded
 schema, the way `ingestion/base.json` is layered under every ingest, and is filtered out of the
@@ -267,7 +269,7 @@ document is stamped as `effective_schema` regardless, so nothing about reproduci
 
 ### 1. An adapter is a named bundle of optional, single-purpose artifacts
 
-`--adapter <name>` resolves whichever of the three read-side artifacts bidslake ships under that
+`--adapter <name>` resolves whichever of the four read-side artifacts bidslake ships under that
 name; a name resolves if at least one exists. `--overlay` takes file paths only, so a bundled
 producer has exactly one way in. `<input>/.bidslake/overlay.json` and
 `<input>/.bidslake/ingestion.json` are the hand-written counterpart, and the only route for a
@@ -283,8 +285,14 @@ valid BEP-043 document that could be contributed upstream. Templates are PCRE an
 `derivatives` component as a subject label. Named capture groups bind BIDS entities, aliased from
 BEP-043's long spellings to BIDS short keys (`subject`→`sub`, `session`→`ses`); literal `Entities`
 override or add to them, aliased on the same terms; `Concepts` set `datatype` and `suffix`.
-`extension` always comes from the filename. Mappings are matched as a `RegexSet` and the lowest
-matching index wins, so specificity is expressed by ordering a narrow mapping before a catch-all.
+Mappings are matched as a `RegexSet` and the lowest matching index wins, so specificity is expressed
+by ordering a narrow mapping before a catch-all.
+
+`extension` is what follows the first dot of the filename, as it is for a BIDS name. A producer with
+dots in the rest of its names needs more: read that way, `000001.L.white.32k_fs_LR.surf.gii` has the
+extension `.L.white.32k_fs_LR.surf.gii`. So a template can capture the extension in a group of that
+name. BEP-043 has groups named `datatype` and `suffix` as well, which work in the same way. A literal
+wins over any of the three: `datatype` and `suffix` in `Concepts`, and `extension` in `Entities`.
 
 The anchor has an operational consequence. A FreeSurfer tree nested at
 `<fmriprep>/sourcedata/freesurfer/` is **not** picked up by indexing the fMRIPrep root: the ingest
@@ -322,10 +330,11 @@ Rules key on the *projected* `suffix` rather than on a computed extension, and t
 
 ### 4. The schema decides; the existing engines execute
 
-A rule names a disposition and a reader *name*; the engines are unchanged. Three names are
-engines, which hand the file to DuckDB: `csv` is the batched tabular ingest, `diffusion` the
-bval/bvec accumulator, and `matrix` a headerless whitespace-delimited read. One is a per-file
-`ContentReader`: `fs_stats`.
+A rule names a disposition and a reader *name*; the engines are unchanged. Three names are engines:
+`csv` is the batched tabular ingest and `matrix` a headerless whitespace-delimited read, which both
+hand the file to DuckDB, and `diffusion` is the bval/bvec accumulator. The others are per-file
+`ContentReader`s, one for each format with something in it that a list of columns cannot say:
+`fs_stats`, `fsl_timing`, `hcp_confounds` and `hcp_contrasts`.
 
 **A reader does not name its table.** The file's projected concepts route through
 `rules.tabular_data` — the same routing the `.tsv` path does — and the reader is handed the answer,
@@ -363,6 +372,7 @@ document is validated on its own rather than after merging. BEP-043 has no offic
 Alongside `bidslake_overlays`, a catalog carries `bidslake_term_maps` and `bidslake_ingestion`:
 every document that shaped the ingest travels with the data. A layout is not among them and does not
 need to be — it contributes nothing to the DDL and is consulted before there is a catalog to stamp.
+Nor is a descriptions file, whose rows are in the catalog themselves (§12).
 
 ### 7. The validator treats a term-mapped file as expected
 
@@ -374,8 +384,8 @@ the one place the anchoring of §2 is deliberately relaxed.
 
 ### 8. A layout declares where a producer's tree puts each role
 
-A layout belongs to the same named bundle as a producer's other three documents but is not one of
-the three `--adapter` resolves. It names the term map that reads back what it writes, and is
+A layout belongs to the same named bundle as a producer's other documents but is not one of those
+that `--adapter` resolves. It names the term map that reads back what it writes, and is
 reached by name from the query side: `bidslake.layout("feat")` loads, validates and renders with no
 catalog open and no data on disk.
 
@@ -418,10 +428,27 @@ content-addressed workflow engine. A role whose placeholders nothing has bound i
 answers rather than reported absent, because unaddressable and missing are different answers. A
 role's declared extension is what will be *written* there, not what to go looking for.
 
+### 12. A `desc` label comes with what it means
+
+BIDS has a derivative explain its `desc` labels in a `descriptions.tsv`. A tree that needs an
+adapter ships none, and the labels are the term map's anyway, so the bundle explains them:
+`descriptions/<name>.tsv` has BIDS's two columns, a `desc_id` with its `desc-` prefix and a
+`description`. An ingest writes the rows of the labels that a dataset's files have to the
+`descriptions` table, under the dataset's id ([ADR 0006](0006-file-registry.md) §7):
+
+```sql
+SELECT DISTINCT f."desc", d.description
+FROM all_files f JOIN descriptions d
+  ON d.dataset_id = f.dataset_id AND d.desc_id = 'desc-' || f."desc";
+```
+
+The file is optional.
+
 ## Backwards Compatibility
 
-A plain BIDS catalog is unaffected in every byte: with no term map configured the
-projectable-concept set is empty and the emitted DDL is unchanged.
+A plain BIDS catalog is unaffected but for the column `dataset_id` in `descriptions` (§12): with no
+term map configured the projectable-concept set is empty, and the rest of the emitted DDL is
+unchanged.
 
 Adding an adapter to an existing catalog is the one migration, and the rule that makes run order
 irrelevant is that **the adapter set describes the catalog, not the dataset being added**: pass

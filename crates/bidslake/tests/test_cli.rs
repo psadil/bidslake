@@ -32,9 +32,8 @@ fn schema_diff_reports_overlay_additions() {
     );
 }
 
-/// An adapter is a *named bundle*, and its three artifacts are each optional: a name
-/// resolves if bidslake ships any of an overlay, a term map, or an ingestion fragment
-/// under it.
+/// An adapter is a *named bundle*, and its artifacts are each optional: a name resolves if
+/// bidslake ships any of an overlay, a term map, or an ingestion fragment under it.
 #[rstest]
 // An overlay and an ingestion fragment but no term map — its filenames already carry BIDS
 // entities. This is the case that used to be rejected outright.

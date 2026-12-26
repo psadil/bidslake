@@ -10,6 +10,7 @@
 //! The lookups that derivation needs depend only on the schema, so they live in
 //! [`SchemaIndex`], built once and passed in.
 
+use crate::term_map::FileFacts;
 use bids_core::entities::{BidsFileParts, read_entities, resolve_entities};
 use bids_core::filetree::BidsFile;
 use serde_json::{Value, json};
@@ -149,6 +150,43 @@ impl FileContext {
         }
     }
 
+    /// The facts for a file whose name states none of them, from the concepts a term map
+    /// projected onto its path.
+    ///
+    /// A selector sees no difference: this renders what [`derive`](Self::derive) renders for a
+    /// BIDS-named file with the same concepts, `path` aside. That is what lets a rule of the
+    /// schema be asked about a file from a layout that is not BIDS. A concept the term map left
+    /// out reads as it does for a name that lacks it, an empty suffix or extension and a null
+    /// datatype.
+    pub fn projected(rel_path: &str, facts: &FileFacts, index: &SchemaIndex) -> Self {
+        let name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+        let extension = facts.extension.clone().unwrap_or_default();
+        let parts = BidsFileParts {
+            stem: name
+                .strip_suffix(extension.as_str())
+                .unwrap_or(name)
+                .to_string(),
+            suffix: facts.suffix.clone().unwrap_or_default(),
+            extension,
+            entities: facts.entities.clone().into_iter().collect(),
+            entity_keys: facts.entities.keys().cloned().collect(),
+        };
+        let modality = facts
+            .datatype
+            .as_deref()
+            .and_then(|dt| index.modality(dt))
+            .map(str::to_string);
+
+        Self {
+            // A selector's path is relative to the dataset root, with a leading slash.
+            path: format!("/{rel_path}"),
+            entities: resolve_entities(&parts.entities, index.entity_name_to_key()),
+            parts,
+            datatype: facts.datatype.clone(),
+            modality,
+        }
+    }
+
     /// The `{ path, extension, suffix, datatype, modality, entities }` object fed to
     /// [`do_selectors_select`](crate::expression::do_selectors_select) — the *selector subset*
     /// of these facts.
@@ -172,6 +210,7 @@ impl FileContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::term_map::TermMap;
     use rstest::rstest;
     use std::path::PathBuf;
 
@@ -233,6 +272,52 @@ mod tests {
                 "suffix": "dwi",
                 "datatype": "dwi",
                 "modality": "mri",
+                "entities": { "subject": "01" },
+            })
+        );
+    }
+
+    /// What a one-mapping term map says about `rel_path`, rendered for a selector.
+    fn projected(rel_path: &str, entities: Value, concepts: Value) -> Value {
+        let document = json!({
+            "Mappings": [{ "Template": ".+", "Entities": entities, "Concepts": concepts }]
+        });
+        let map = TermMap::from_file(serde_json::from_value(document).unwrap()).unwrap();
+        let facts = map
+            .classify(rel_path)
+            .expect("the template matches any path");
+        FileContext::projected(rel_path, &facts, &SchemaIndex::new(&schema())).to_selector_value()
+    }
+
+    /// A rule cannot tell where a file's concepts came from. A term-mapped file renders the
+    /// object that a BIDS name with the same concepts does, apart from the path itself.
+    #[test]
+    fn a_projected_file_reads_like_a_bids_named_one() {
+        let bids_named = file("/sub-01/func/sub-01_task-rest_run-1_bold.nii.gz");
+        let mut expected =
+            FileContext::derive(&bids_named, &SchemaIndex::new(&schema())).to_selector_value();
+        expected["path"] = json!("/01/Results/rfMRI_REST1_LR/rfMRI_REST1_LR.nii.gz");
+
+        let actual = projected(
+            "01/Results/rfMRI_REST1_LR/rfMRI_REST1_LR.nii.gz",
+            json!({ "sub": "01", "task": "rest", "run": "1" }),
+            json!({ "datatype": "func", "suffix": "bold" }),
+        );
+
+        assert_eq!(actual, expected);
+    }
+
+    /// A concept that the term map leaves out reads as it does for a name that lacks it.
+    #[test]
+    fn a_concept_that_is_not_projected_reads_as_absent() {
+        assert_eq!(
+            projected("01/T1w/xfms/log", json!({ "sub": "01" }), json!({})),
+            json!({
+                "path": "/01/T1w/xfms/log",
+                "extension": "",
+                "suffix": "",
+                "datatype": null,
+                "modality": null,
                 "entities": { "subject": "01" },
             })
         );

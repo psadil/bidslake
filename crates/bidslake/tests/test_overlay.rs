@@ -11,8 +11,9 @@ mod common;
 
 use bidslake::db::BidsDb;
 use bidslake::schema::{AppliedOverlay, Ingestion, Schema};
-use common::{count, ingest_with_schema, primary_key, write};
+use common::{Adapter, count, ingest_with_documents_into, ingest_with_schema, primary_key, write};
 use rstest::rstest;
+use serde_json::json;
 use std::fs;
 use std::path::Path;
 
@@ -614,6 +615,176 @@ async fn fmriprep_and_qsiprep_confounds_do_not_collapse() -> anyhow::Result<()> 
     )?;
     assert_eq!(dwi_first, 0.90, "the dwi view reads the dwi file's rows");
     Ok(())
+}
+
+/// The documents of a made-up pipeline that writes one TSV of confounds per run, and lists its rows
+/// in the view `timeseries`. Its files have the given suffix, which is what tells two pipelines'
+/// tables apart, and `column` is the schema key of the one column it declares. Its association
+/// covers the images that `images` selects.
+fn pipeline(suffix: &str, column: &str, images: &[&str]) -> Adapter {
+    let table = format!("{suffix}_confounds");
+    let mut columns = serde_json::Map::new();
+    columns.insert(
+        column.to_string(),
+        json!({
+            "name": column.split("__").next().unwrap(),
+            "display_name": column,
+            "description": format!("What the overlay means by `{column}`.\n"),
+            "type": "number"
+        }),
+    );
+    Adapter {
+        name: suffix.to_string(),
+        overlay: Some(json!({
+            "objects": {
+                "suffixes": { suffix: {
+                    "value": suffix,
+                    "display_name": suffix,
+                    "description": "One row per volume of an image.\n"
+                } },
+                "columns": columns
+            },
+            "rules": { "tabular_data": { suffix: { &table: {
+                "selectors": [format!("suffix == \"{suffix}\"")],
+                "columns": { column: "optional" },
+                "additional_columns": "allowed"
+            } } } },
+            "meta": { "associations": { &table: {
+                "selectors": images,
+                "target": { "suffix": suffix, "extension": ".tsv" },
+                "inherit": true
+            } } }
+        })),
+        term_map: None,
+        ingestion: Some(json!({
+            "IngestionSchemaVersion": "0.1.0",
+            "tables": { &table: {
+                "describes": { "association": &table, "axis": "volume", "view": "timeseries" }
+            } }
+        })),
+        descriptions: None,
+    }
+}
+
+const BOLD_ONLY: &[&str] = &["suffix == 'bold'", "extension != '.json'"];
+
+/// Two pipelines that measure the same kind of thing each keep a table of their own, and a view
+/// that both name lists the rows of both (docs/adr/0003). A column that one of them lacks is NULL
+/// in its rows.
+#[tokio::test]
+async fn tables_that_name_one_view_are_listed_together() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let run = "sub-01/func/sub-01_task-rest";
+    write(dir.path(), &format!("{run}_bold.nii.gz"), b"");
+    write(
+        dir.path(),
+        &format!("{run}_timeseries.tsv"),
+        b"rmsd\n0.1\n0.2\n",
+    );
+    write(dir.path(), &format!("{run}_regressors.tsv"), b"dvars\n30\n");
+    let adapters = [
+        pipeline("timeseries", "rmsd__confounds", BOLD_ONLY),
+        pipeline("regressors", "dvars__confounds", BOLD_ONLY),
+    ];
+    let db = BidsDb::new(":memory:")?;
+
+    ingest_with_documents_into(&db, dir.path(), &adapters, None, &[]).await?;
+
+    assert_eq!(count(&db, "timeseries_confounds")?, 2);
+    assert_eq!(count(&db, "regressors_confounds")?, 1);
+    let rows: Vec<(String, i64, Option<f64>, Option<f64>)> = db
+        .conn
+        .prepare(
+            "SELECT f.file_path, t.volume_idx, t.rmsd, t.dvars \
+             FROM timeseries t JOIN file_registry f USING (file_id) ORDER BY ALL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    let bold = format!("{run}_bold.nii.gz");
+    assert_eq!(
+        rows,
+        [
+            (bold.clone(), 0, Some(0.1), None),
+            (bold.clone(), 0, None, Some(30.0)),
+            (bold, 1, Some(0.2), None),
+        ]
+    );
+    Ok(())
+}
+
+/// A catalog may be filled by several runs, each with the adapter for its own dataset. Every run
+/// makes the shared view again, and it goes on listing the rows that an earlier one wrote.
+#[tokio::test]
+async fn a_shared_view_keeps_the_table_of_an_adapter_that_a_run_was_not_given() -> anyhow::Result<()>
+{
+    let (first, second) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    write_derivative_tree(first.path());
+    let run = "sub-01/func/sub-01_task-rest";
+    write(second.path(), &format!("{run}_bold.nii.gz"), b"");
+    write(
+        second.path(),
+        &format!("{run}_regressors.tsv"),
+        b"dvars\n30\n",
+    );
+    let db = BidsDb::new(":memory:")?;
+    let fmriprep = Adapter::bundled("fmriprep");
+    let regressors = pipeline("regressors", "dvars__confounds", BOLD_ONLY);
+
+    ingest_with_documents_into(&db, first.path(), &[fmriprep], Some("first"), &[]).await?;
+    let before = rows_by_dataset(&db)?;
+    ingest_with_documents_into(&db, second.path(), &[regressors], Some("second"), &[]).await?;
+
+    assert!(before[0].1 > 0, "{before:?}");
+    assert_eq!(
+        rows_by_dataset(&db)?,
+        [before[0].clone(), ("second".to_string(), 1)]
+    );
+    Ok(())
+}
+
+/// How many rows of `timeseries` are about the images of each dataset.
+fn rows_by_dataset(db: &BidsDb) -> anyhow::Result<Vec<(String, i64)>> {
+    Ok(db
+        .conn
+        .prepare(
+            "SELECT f.dataset_id, count(*) FROM timeseries t JOIN file_registry f USING (file_id) \
+             GROUP BY ALL ORDER BY ALL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?)
+}
+
+/// A shared view has one name for its images and one for each column, so tables that mean
+/// something else by either cannot share it.
+#[rstest]
+#[case::other_images(
+    pipeline("regressors", "dvars__confounds", &["suffix == 'dwi'"]),
+    "describe different images"
+)]
+#[case::another_definition_of_a_column(
+    pipeline("regressors", "rmsd__other", BOLD_ONLY),
+    "define the column `rmsd` differently"
+)]
+fn tables_that_disagree_cannot_share_a_view(#[case] other: Adapter, #[case] why: &str) {
+    let adapters = [pipeline("timeseries", "rmsd__confounds", BOLD_ONLY), other];
+    let overlays: Vec<AppliedOverlay> = adapters
+        .iter()
+        .map(|a| AppliedOverlay {
+            source: a.name.clone(),
+            content: a.overlay.clone().unwrap(),
+        })
+        .collect();
+    let fragments: Vec<String> = adapters
+        .iter()
+        .map(|a| a.ingestion.as_ref().unwrap().to_string())
+        .collect();
+    let ingestion = Ingestion::from_sources(&[&fragments[0], &fragments[1]]).unwrap();
+
+    let error = Schema::load_full(None, &overlays, ingestion, &[]).unwrap_err();
+
+    let message = format!("{error:#}");
+    assert!(message.contains(why), "{message}");
+    assert!(message.contains("`timeseries`"), "name the view: {message}");
 }
 
 /// Both adapters ship `undeclared: catalog`, so neither table hoards the ~1,800 undeclared

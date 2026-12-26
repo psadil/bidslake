@@ -86,8 +86,9 @@ identified by its position in the tree — so no amount of added vocabulary reac
 
 An **adapter** is what does. `--adapter freesurfer` resolves whatever bidslake bundles under
 that name: an overlay (vocabulary), a BEP-043 **term map** projecting a path onto BIDS
-concepts, and an ingestion fragment (read/catalog/ignore). Bundled today: `fmriprep`,
-`mriqc`, `qsiprep`, `freesurfer`, `feat`, `dcmstack`.
+concepts, an ingestion fragment (read/catalog/ignore), and descriptions of the `desc` labels
+that the term map gives. Bundled today: `fmriprep`, `mriqc`, `qsiprep`, `freesurfer`, `feat`,
+`dcmstack`.
 
 ```bash
 bidslake index --input <study>/derivatives/freesurfer --output study.duckdb \
@@ -125,7 +126,7 @@ that it had added for the dataset's files; the run lists them.
 
 Adding another adapter is authoring those documents, not writing an ingester — see
 [ADR 0002](../../docs/adr/0002-adapters-and-layouts.md). The write direction — naming a file a
-pipeline has not produced yet — is a fourth, separate artifact, the **layout**
+pipeline has not produced yet — is a separate artifact, the **layout**
 ([ADR 0002](../../docs/adr/0002-adapters-and-layouts.md)).
 
 ## Documentation

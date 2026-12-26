@@ -107,6 +107,9 @@
 //!   inheritance (dataset-/subject-level sidecars merged, more-specific wins).
 //!   PK `file_id` referencing `file_registry` — the *data* file's id, not the sidecar's
 //!   (the sidecar has its own registry row, under its own path).
+//!   A file that a term map named inherits nothing, because its name has no entities to
+//!   inherit by. It has the metadata of the `.json` beside it that shares its name, if
+//!   there is one.
 //!   Very wide — a column per BIDS metadata field, verbatim-named (`RepetitionTime`,
 //!   `EchoTime`, …), plus `other_data`. A field that BIDS defines in two *senses* has a
 //!   column for each, and a row fills the one its file uses (see [`senses`]):
@@ -129,6 +132,16 @@
 //!   `segmentation_lookup`. Each has `(file_id, row_idx)` — the `file_id` of the `.tsv`
 //!   the rows came from — plus the rule's typed columns and `other_data`. They carry no
 //!   concept columns of their own; join `all_files` on `file_id` for those.
+//!
+//!   `descriptions` says what a `desc` label means, and has a `dataset_id` as well. An
+//!   adapter explains the labels that its term map gives a dataset's files, and those rows
+//!   come from no `descriptions.tsv`, so their `file_id` is NULL:
+//!
+//!   ```sql
+//!   SELECT DISTINCT f."desc", d.description
+//!   FROM all_files f JOIN descriptions d
+//!     ON d.dataset_id = f.dataset_id AND d.desc_id = 'desc-' || f."desc";
+//!   ```
 //!
 //!   **`row_idx` is a plain ordinal reproducing the source file's line order** — not a
 //!   key, these tables having no primary key. It is present exactly on the tables the
@@ -157,18 +170,26 @@
 //!   where each half came from. Composed from `bval_volumes` and `bvec_volumes`, the views
 //!   the `describes` declarations generate, so one stored copy of an inherited gradient set
 //!   reaches every image below it (ADR 0003). The b-values define the volume axis.
-//! - **`<describes>` views** — `timeseries` (fMRIPrep confounds), `asl_volumes`,
+//! - **`<describes>` views** — `timeseries`, `dwi_timeseries`, `asl_volumes`,
 //!   `bval_volumes`, `bvec_volumes`: a per-row table re-keyed onto the data files its rows
 //!   describe, resolved through `file_associations` at query time. Declared by the ingestion
-//!   schema's `describes` block, never hand-written, and present only when the adapter that
-//!   declares the underlying table is in use.
-//! - **`file_associations`** — best-effort cross-references (chiefly an fmap's
-//!   `IntendedFor`): `source_file_id`, nullable `target_file_id`, `target_file_path`,
-//!   `association_type` (`fieldmap`/`sbref`/`mask`/`derivative`). PK
-//!   `(source_file_id, target_file_path, association_type)`. No foreign keys, deliberately:
-//!   `target_file_id` is nullable, because an `IntendedFor` may name a file the catalog
-//!   does not hold, and such a target keeps its declared path with a NULL id rather than
-//!   being dropped (ADR 0003).
+//!   schema's `describes` block, never hand-written. The first two are present only once an
+//!   adapter that declares an underlying table has been in use, the others always.
+//!
+//!   Tables of several adapters may feed one view. It then lists the rows of all of them,
+//!   matched by column name, and holds NULL where a table lacks a column. `timeseries` is
+//!   what a pipeline measured per volume of a BOLD image, if the pipeline's table names this
+//!   view. FEAT's `feat_motion` does not.
+//! - **`file_associations`** — which files belong together, one row per edge:
+//!   `source_file_id`, nullable `target_file_id`, `target_file_path`, `association_type`.
+//!   PK `(source_file_id, target_file_path, association_type)`. The source is the data
+//!   file, and the type is the `meta.associations` key that relates the other one to it
+//!   (`events`, `bval`, …), or what a sidecar says it is (an fmap's `IntendedFor` makes a
+//!   `fieldmap` edge). Files that a term map named are related by their projected concepts,
+//!   among the images in their own folder or the nearest one above it. No foreign keys,
+//!   deliberately: `target_file_id` is nullable, because an `IntendedFor` may name a file
+//!   the catalog does not hold, and such a target keeps its declared path with a NULL id
+//!   rather than being dropped (ADR 0003).
 //! - **`dataset_links`** — what a dataset declares it came from, one row per
 //!   `SourceDatasets` entry / `--source-dataset` flag / `DatasetLinks` mapping:
 //!   `link_type`, `link_name`, `declared_ref`, and the canonicalized
@@ -251,8 +272,8 @@
 //!         ↓ source_file_id
 //!   all_files (file_id = the data file)
 //!         ⇒ <describes> VIEW: the rows, keyed by the file they are about
-//!            bvals ⨝ bvecs ⇒ diffusion · fmriprep_confounds ⇒ timeseries
-//!            asl_context ⇒ asl_volumes
+//!            bvals ⨝ bvecs ⇒ diffusion · asl_context ⇒ asl_volumes
+//!            fmriprep_confounds and other pipelines' tables ⇒ timeseries
 //! ```
 //!
 //! The registry and `participants` aren't linked by an explicit column — a file
@@ -261,6 +282,7 @@
 //! concept, join `sidecars` to `all_files` on `file_id`; entity values are raw, so join
 //! to `participants` with `'sub-' || f.sub = p.participant_id`.
 
+mod described;
 mod description;
 pub mod dynamic;
 pub mod ingestion;
@@ -438,6 +460,19 @@ CREATE TABLE IF NOT EXISTS dataset_roots (
         CHECK (tenure IN ('attached', 'managed')),
     PRIMARY KEY (dataset_id, root_uri)
 );
+";
+
+/// The table that BIDS defines for the meaning of `desc` labels, `descriptions.tsv`. It is named
+/// here because an adapter explains the labels of its term map in it, with rows that come from no
+/// file (see [`crate::db::BidsDb::replace_adapter_descriptions`]).
+pub const DESCRIPTIONS_TABLE: &str = "descriptions";
+
+/// Add `descriptions.dataset_id` to a catalog that is older than the column. The rows it has came
+/// from a `descriptions.tsv`, so the registry knows which dataset they are about.
+pub const ADD_DESCRIPTIONS_DATASET_ID: &str = "
+ALTER TABLE descriptions ADD COLUMN dataset_id TEXT;
+UPDATE descriptions SET dataset_id = r.dataset_id
+FROM file_registry r WHERE r.file_id = descriptions.file_id;
 ";
 
 /// Bring a pre-tenure `dataset_roots` up to date (docs/adr/0007).

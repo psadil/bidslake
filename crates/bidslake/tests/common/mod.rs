@@ -8,7 +8,8 @@
 #![allow(dead_code)]
 
 use anyhow::Result;
-use bids_schema::term_map::{TermMap, bundled_term_map};
+use bids_schema::descriptions::bundled_descriptions_source;
+use bids_schema::term_map::{TermMap, bundled_term_map_source};
 use bidslake::schema::{AppliedOverlay, Ingestion};
 use bidslake::{bids::BidsParser, db::BidsDb, fs::LocalFileSystem, schema::Schema};
 use std::path::{Path, PathBuf};
@@ -143,37 +144,86 @@ pub async fn ingest_with_adapters_and_ingestion_into(
     dataset_id: Option<&str>,
     extra_ingestion: &[&str],
 ) -> Result<()> {
-    let mut overlays: Vec<AppliedOverlay> = Vec::new();
-    let mut term_maps: Vec<TermMap> = Vec::new();
-    let mut ingestion_sources: Vec<String> = vec![
-        bids_schema::bundled_ingestion_source("base")
-            .unwrap()
-            .to_string(),
-    ];
-    let mut term_map_prov: Vec<(String, serde_json::Value)> = Vec::new();
-    let mut ingestion_prov: Vec<(String, serde_json::Value)> = Vec::new();
-    // Each artifact is optional, as it is for `--adapter` itself (`main::resolve_adapters`): a
-    // producer whose files are BIDS-named needs no term map (`fmriprep`), and one that only
-    // scopes a policy needs no overlay (`dcmstack`). Requiring all three here would make the
-    // helper stricter than the CLI and put a legitimate adapter combination out of test reach.
-    for name in adapter_names {
-        if let Some(content) = bids_schema::overlay::bundled_overlay(name) {
-            overlays.push(AppliedOverlay {
-                source: name.to_string(),
-                content,
-            });
-        }
-        if let Some(tm) = bundled_term_map(name) {
-            term_maps.push(tm);
-            let src = bids_schema::term_map::bundled_term_map_source(name).unwrap();
-            term_map_prov.push((name.to_string(), serde_json::from_str(src).unwrap()));
-        }
-        if let Some(ing) = bids_schema::bundled_ingestion_source(name) {
-            ingestion_sources.push(ing.to_string());
-            ingestion_prov.push((name.to_string(), serde_json::from_str(ing).unwrap()));
+    let adapters: Vec<Adapter> = adapter_names.iter().map(|n| Adapter::bundled(n)).collect();
+    ingest_with_documents_into(db, dataset_path, &adapters, dataset_id, extra_ingestion).await
+}
+
+/// The documents of one adapter.
+///
+/// Each is optional, as it is for `--adapter` itself (`main::resolve_adapters`): a producer whose
+/// files are BIDS-named needs no term map (`fmriprep`), and one that only scopes a policy needs no
+/// overlay (`dcmstack`). Requiring all of them here would make the helper stricter than the CLI
+/// and put a legitimate adapter combination out of test reach.
+///
+/// A test may write its own, to show what the pipeline does with an adapter whatever a bundled one
+/// says.
+#[derive(Clone, Default)]
+pub struct Adapter {
+    pub name: String,
+    pub overlay: Option<serde_json::Value>,
+    pub term_map: Option<serde_json::Value>,
+    pub ingestion: Option<serde_json::Value>,
+    /// The meaning of its `desc` labels, as a `descriptions.tsv`.
+    pub descriptions: Option<String>,
+}
+
+impl Adapter {
+    /// The one that `--adapter <name>` selects.
+    pub fn bundled(name: &str) -> Self {
+        let json = |source: &str| serde_json::from_str(source).unwrap();
+        Self {
+            name: name.to_string(),
+            overlay: bids_schema::overlay::bundled_overlay(name),
+            term_map: bundled_term_map_source(name).map(json),
+            ingestion: bids_schema::bundled_ingestion_source(name).map(json),
+            descriptions: bundled_descriptions_source(name).map(str::to_string),
         }
     }
-    ingestion_sources.extend(extra_ingestion.iter().map(|s| s.to_string()));
+
+    fn compile_term_map(&self) -> Option<TermMap> {
+        let file = serde_json::from_value(self.term_map.clone()?).unwrap();
+        let descriptions = self
+            .descriptions
+            .as_deref()
+            .unwrap_or("desc_id\tdescription");
+        let term_map = TermMap::from_file(file).unwrap();
+        Some(term_map.with_descriptions(descriptions.parse().unwrap()))
+    }
+}
+
+/// Ingest with adapters given by their documents, as `main::run_indexer` does once it has resolved
+/// them.
+pub async fn ingest_with_documents_into(
+    db: &BidsDb,
+    dataset_path: impl AsRef<Path>,
+    adapters: &[Adapter],
+    dataset_id: Option<&str>,
+    extra_ingestion: &[&str],
+) -> Result<()> {
+    fn named(
+        adapters: &[Adapter],
+        document: fn(&Adapter) -> Option<&serde_json::Value>,
+    ) -> Vec<(String, serde_json::Value)> {
+        adapters
+            .iter()
+            .filter_map(|a| Some((a.name.clone(), document(a)?.clone())))
+            .collect()
+    }
+    let overlays: Vec<AppliedOverlay> = named(adapters, |a| a.overlay.as_ref())
+        .into_iter()
+        .map(|(source, content)| AppliedOverlay { source, content })
+        .collect();
+    let term_maps: Vec<TermMap> = adapters
+        .iter()
+        .filter_map(Adapter::compile_term_map)
+        .collect();
+    let ingestion_documents = named(adapters, |a| a.ingestion.as_ref());
+    let base = bids_schema::bundled_ingestion_source("base").unwrap();
+    let ingestion_sources: Vec<String> = [base.to_string()]
+        .into_iter()
+        .chain(ingestion_documents.iter().map(|(_, doc)| doc.to_string()))
+        .chain(extra_ingestion.iter().map(|s| s.to_string()))
+        .collect();
     let ingestion = Ingestion::from_sources(
         &ingestion_sources
             .iter()
@@ -185,8 +235,8 @@ pub async fn ingest_with_adapters_and_ingestion_into(
     let schema = Schema::load_full(None, &overlays, ingestion, &term_maps)?;
 
     db.create_tables(&schema)?;
-    db.stamp_term_maps(&term_map_prov)?;
-    db.stamp_ingestion(&ingestion_prov)?;
+    db.stamp_term_maps(&named(adapters, |a| a.term_map.as_ref()))?;
+    db.stamp_ingestion(&ingestion_documents)?;
 
     let fs = Box::new(LocalFileSystem::new(dataset_path.as_ref().to_path_buf()));
     let mut parser = BidsParser::new(fs, dataset_id.map(str::to_string), schema, None, true, true)

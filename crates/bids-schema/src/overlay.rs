@@ -515,6 +515,32 @@ mod tests {
         }
     }
 
+    /// A bundle's tables and associations carry its name (docs/adr/0003). So two bundles cannot
+    /// have one of the same name, whose rows would then be mixed, and a table says who wrote it.
+    #[test]
+    fn a_bundled_overlay_puts_its_name_on_its_tables_and_associations() {
+        for bundle in BUNDLED_OVERLAY_NAMES {
+            let overlay = bundled_overlay(bundle).expect("bundled overlay");
+            let names = |object: Option<&Value>| -> Vec<String> {
+                let object = object.and_then(Value::as_object);
+                object
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            };
+            let groups = overlay.pointer("/rules/tabular_data");
+            let mut declared = names(overlay.pointer("/meta/associations"));
+            for group in groups.and_then(Value::as_object).into_iter().flatten() {
+                declared.extend(names(Some(group.1)));
+            }
+
+            declared.retain(|name| !name.starts_with(&format!("{bundle}_")));
+
+            assert_eq!(declared, [""; 0], "{bundle} declares these");
+        }
+    }
+
     /// The always-applied overlay is the one overlay `BUNDLED_OVERLAY_NAMES` does not cover, so
     /// nothing above reaches it. It is also the only overlay that declares `rules.files`, which
     /// is the part of the metaschema no other bundled fragment exercises.

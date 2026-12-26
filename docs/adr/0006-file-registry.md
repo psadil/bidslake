@@ -52,9 +52,10 @@ The same mechanism cuts the other way: a later *narrower* run redefines the view
 concepts the wider run added. A catalog built with the `fmriprep` and `freesurfer` adapters,
 indexed again with **neither**, is refused up front — the run would not write `projected`, so it
 could not write a single registry row (`check_registry_shape` names the column and the remedy).
-Indexed again with only *one* of the two, the physical shape matches, the run proceeds, and the
-view silently loses the other adapter's concepts (`from`, `to`, `mode` or `parc`) — which no check
-can see, no physical column being missing (Open Issues).
+A run with only `fmriprep`, which has no term map, is refused as well. Indexed again with only
+`freesurfer`, the physical shape matches, the run proceeds, and the view silently loses
+`fmriprep`'s concepts (`from`, `to`, `mode`) — which no check can see, no physical column being
+missing (Open Issues).
 
 The view spans every walked file because the concepts are functions of `file_path`, as meaningful
 for a sidecar or a `*_events.tsv` as for the image beside it — and the per-row tables key on
@@ -243,6 +244,11 @@ registry row carries its `status`, and which table its rows landed in is a join 
 reports the union, so `lake.get(table="scans", suffix="bold")` works against a table storing neither
 `sub` nor `suffix`. `get()` defaults to `all_files`, hence to every walked file.
 
+A file-keyed table leaves the dataset to the registry too. `descriptions` is the one that also has a
+`dataset_id`, because it has rows that belong to no file: those in which an adapter explains the
+`desc` labels of a dataset without a `descriptions.tsv` ([ADR 0002](0002-adapters-and-layouts.md)
+§12). Their `file_id` is NULL. The rows of a `descriptions.tsv` have both.
+
 ### 7. A re-index replaces all that the catalog holds of the files it finds
 
 A run over a root that is registered already starts by deleting the rows of every file it found,
@@ -257,6 +263,10 @@ overlay. That shows in its `other_data` column or, where undeclared columns are 
 added to the catalog is therefore left alone, even one with a `file_id`. The exception is a copy of
 one of bidslake's tables that keeps `other_data`. It cannot be told from the original, so it needs a
 schema or a file of its own.
+
+An adapter's rows in `descriptions` have no `file_id` to be found by. Each run replaces those of its
+dataset with one row for each label that the files it found have, and keeps the description of a
+label that only files under another root of the dataset have.
 
 What stays:
 
@@ -279,11 +289,12 @@ What is frozen is the registry's shape, tables being created `IF NOT EXISTS` —
 column, `projected`, which a catalog built without a term map lacks, so a later run whose term map
 would store a projection has nowhere to put it. `BidsDb::check_registry_shape` refuses that run and
 names the missing column, rather than letting `IF NOT EXISTS` drop the difference in silence. Pass
-every adapter the catalog uses on every index run (order does not matter), or index into a new
-catalog.
+every adapter the catalog uses on every index run (the order of the runs does not matter), or index
+into a new catalog.
 
 A catalog that holds rows in tables their files have left needs no rebuild. Indexing its roots again
-removes them.
+removes them. Nor does one whose `descriptions` has no `dataset_id`: the next index run adds the
+column, and fills it in from the registry for the rows that are there.
 
 ## Rejected Ideas
 

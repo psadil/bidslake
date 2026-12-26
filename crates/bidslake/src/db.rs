@@ -182,6 +182,8 @@ pub struct RemovedRows {
     /// How many rows were removed.
     pub rows: i64,
     /// How many files they belonged to. None of these files has a row in the table any more.
+    /// Zero for rows that never came from a file, which are an adapter's descriptions of `desc`
+    /// labels ([`BidsDb::replace_adapter_descriptions`]).
     pub files: i64,
 }
 
@@ -305,7 +307,18 @@ impl BidsDb {
         self.conn
             .execute(schema::CREATE_DATASET_IDENTITY_TABLE, [])?;
 
-        for sql in schema.create_views_sql() {
+        // `descriptions` got its `dataset_id` later than the rest of its columns. Checked first,
+        // because filling it in for the rows that a catalog has is needed only once.
+        if schema.has_table(schema::DESCRIPTIONS_TABLE)
+            && !self.has_column(schema::DESCRIPTIONS_TABLE, "dataset_id")?
+        {
+            self.conn
+                .execute_batch(schema::ADD_DESCRIPTIONS_DATASET_ID)
+                .map_err(duck)
+                .context("adding descriptions.dataset_id to an existing catalog")?;
+        }
+
+        for sql in schema.create_views_sql(&self.table_names()?) {
             self.conn.execute(&sql, [])?;
         }
         // The two query-time views over `dataset_links` — provenance and naming
@@ -372,7 +385,8 @@ impl BidsDb {
                  record there is dropped. Tables are created only if absent, so the registry \
                  keeps the shape of the run that created it. The adapter set describes the \
                  catalog rather than one dataset: pass every adapter this catalog uses on \
-                 every index run (order then does not matter), or index into a new catalog.",
+                 every index run (the order of the runs then does not matter), or index into \
+                 a new catalog.",
                 missing.join(", ")
             )
         }
@@ -388,7 +402,7 @@ impl BidsDb {
                     "this catalog's `file_registry` carries `projected`, which a run without \
                      a term map does not write. The adapter set describes the catalog rather \
                      than one dataset: pass every adapter this catalog uses on every index \
-                     run (order does not matter), or index into a new catalog."
+                     run (the order of the runs does not matter), or index into a new catalog."
                 )
             }
             anyhow::bail!(
@@ -500,6 +514,16 @@ impl BidsDb {
             )?;
         }
         Ok(())
+    }
+
+    /// The names of the tables this catalog has, whichever run made them.
+    fn table_names(&self) -> Result<HashSet<String>> {
+        self.conn
+            .prepare("SELECT table_name FROM duckdb_tables()")?
+            .query_map([], |r| r.get(0))?
+            .collect::<duckdb::Result<_>>()
+            .map_err(duck)
+            .context("listing the tables of the catalog")
     }
 
     /// Whether `table` exists in this catalog. Used by the provenance stamps, which must
@@ -997,6 +1021,92 @@ impl BidsDb {
         Ok(removed)
     }
 
+    /// Make the catalog say what an adapter's `desc` labels mean in one dataset: `described` is
+    /// each label that the files under `root_uri` have, without its `desc-` prefix, and what it
+    /// means. Returns the rows this removed for good.
+    ///
+    /// They go to the table of the `descriptions.tsv` that BIDS has a dataset explain its labels
+    /// in, which a dataset that needs an adapter does not have. So they come from no file: their
+    /// `file_id` is NULL, `dataset_id` says what they are about, and [`Self::clear_files`] never
+    /// sees them. This replaces them instead. What stays is the description of a label that this
+    /// run did not come across and that files under another root of the dataset have.
+    ///
+    /// Does nothing under a BIDS schema that has no `descriptions.tsv`.
+    pub fn replace_adapter_descriptions(
+        &self,
+        schema: &Schema,
+        dataset_id: &str,
+        root_uri: &str,
+        described: &[(String, String)],
+    ) -> Result<Option<RemovedRows>> {
+        let table = schema::DESCRIPTIONS_TABLE;
+        if !schema.has_table(table) {
+            return Ok(None);
+        }
+        let earlier: Vec<(String, String)> = self
+            .conn
+            .prepare(&format!(
+                "SELECT desc_id, description FROM {table} \
+                 WHERE dataset_id = ? AND file_id IS NULL ORDER BY desc_id, description"
+            ))?
+            .query_map(params![dataset_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<duckdb::Result<_>>()
+            .map_err(duck)
+            .context("reading the descriptions that adapters gave earlier")?;
+
+        let mut rows: Vec<(String, String)> = described
+            .iter()
+            .map(|(label, description)| (format!("desc-{label}"), description.clone()))
+            .collect();
+        if !earlier.is_empty() {
+            let found: HashSet<String> = rows.iter().map(|(id, _)| id.clone()).collect();
+            let elsewhere: HashSet<String> = self
+                .conn
+                .prepare(
+                    "SELECT DISTINCT 'desc-' || json_extract_string(projected, '$.desc') AS id \
+                     FROM file_registry WHERE dataset_id = ? AND root_uri <> ? \
+                     AND id IS NOT NULL",
+                )?
+                .query_map(params![dataset_id, root_uri], |r| r.get(0))?
+                .collect::<duckdb::Result<_>>()
+                .map_err(duck)
+                .context("reading the desc labels of the dataset's other roots")?;
+            rows.extend(
+                earlier
+                    .iter()
+                    .filter(|(id, _)| elsewhere.contains(id) && !found.contains(id))
+                    .cloned(),
+            );
+            self.conn
+                .execute(
+                    &format!("DELETE FROM {table} WHERE dataset_id = ? AND file_id IS NULL"),
+                    params![dataset_id],
+                )
+                .map_err(duck)
+                .context("clearing the descriptions that adapters gave earlier")?;
+        }
+        let values: Vec<Value> = rows
+            .iter()
+            .map(|(desc_id, description)| {
+                serde_json::json!({
+                    "dataset_id": dataset_id, "desc_id": desc_id, "description": description,
+                })
+            })
+            .collect();
+        self.append_rows(schema, table, &values)?;
+
+        let kept: HashSet<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+        let removed = earlier
+            .iter()
+            .filter(|(id, _)| !kept.contains(id.as_str()))
+            .count();
+        Ok((removed > 0).then(|| RemovedRows {
+            table: table.to_string(),
+            rows: removed as i64,
+            files: 0,
+        }))
+    }
+
     /// The tables that [`Self::clear_files`] clears, as it describes them, in name order.
     fn file_tables(&self, schema: &Schema) -> Result<Vec<FileTable>> {
         let mut stmt = self.conn.prepare(
@@ -1043,13 +1153,21 @@ impl BidsDb {
     ///
     /// Each row's values are shaped exactly like [`Schema::insert`] via
     /// [`Schema::row_values`], so the result is identical to inserting them one at a time.
+    ///
+    /// The columns are named to the Appender, which otherwise fills a table's columns in the
+    /// order they have there. That order belongs to the run that made the table, and a run with
+    /// other overlays may have made it with a column that this one does not know.
     pub fn append_rows(&self, schema: &Schema, table_name: &str, rows: &[Value]) -> Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
+        let columns = schema
+            .write_columns(table_name)
+            .with_context(|| format!("table {table_name} not found in schema"))?;
+        let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
         let mut appender = self
             .conn
-            .appender(table_name)
+            .appender_with_columns(table_name, &columns)
             .map_err(duck)
             .with_context(|| format!("opening an appender on {table_name}"))?;
         for (i, row) in rows.iter().enumerate() {

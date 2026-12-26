@@ -54,6 +54,7 @@
 //! The static tables `bvals`/`bvecs` and `file_associations` live in the parent
 //! [`crate::schema`] module, not here.
 
+use super::described;
 use super::description::{description_fields, field_rules};
 use super::ingestion::{Ingestion, Undeclared};
 use super::recording::Recordings;
@@ -111,6 +112,10 @@ pub struct Schema {
     /// Keyed by view name; `CREATE OR REPLACE`, so a later, wider run redefines rather than
     /// being refused (docs/adr/0006).
     view_definitions: HashMap<String, String>,
+    /// The views that list rows by the images they describe, and the tables that feed each one
+    /// (docs/adr/0003). Kept apart from `view_definitions` because their text depends on the
+    /// catalog as well: see [`Self::create_views_sql`].
+    described_views: BTreeMap<String, Vec<described::Source>>,
     table_columns: HashMap<String, Vec<(String, String, String)>>, // table -> [(col_name, col_type, json_key)]
     /// Which source keys fill which of [`Self::table_columns`], per table: see
     /// [`ColumnClaims`].
@@ -253,6 +258,7 @@ impl Schema {
             table_claims: HashMap::new(),
             primary_keys: HashMap::new(),
             view_definitions: HashMap::new(),
+            described_views: BTreeMap::new(),
             insert_sql: HashMap::new(),
             replace_sql: HashMap::new(),
             overlays: overlays.to_vec(),
@@ -522,78 +528,54 @@ impl Schema {
         self.generate_file_registry_def();
 
         // Views that re-key a table's rows onto the data files they describe (docs/adr/0003).
-        self.generate_described_views();
+        self.described_views = self.find_described_views()?;
         Ok(())
     }
 
-    /// Emit one view per table whose ingestion policy declares [`describes`] with a `view`.
+    /// The views that the ingestion policy asks for ([`describes`] with a `view`), each with the
+    /// tables that feed it.
     ///
-    /// The view answers "these rows, but keyed by the file they are *about*": a confounds
+    /// A view answers "these rows, but keyed by the file they are *about*": a confounds
     /// table's rows keyed by the BOLD image, a gradient file's rows keyed by the diffusion
-    /// image. The many-to-many lives in `file_associations` and is resolved here at query
+    /// image. The many-to-many lives in `file_associations` and is resolved there at query
     /// time, rather than being flattened at ingest by storing the rows once per described
     /// file — one inherited `dwi.bval` covers 20 images in `ds114`, and duplicating is both
     /// wasteful and a second copy to keep true.
     ///
     /// One template covers every case, because a `describes` block names exactly one
     /// association: the join is one-to-one, so there is nothing to aggregate. `t.* EXCLUDE`
-    /// carries the payload columns through without this generator needing to know them,
+    /// carries the payload columns through without the generator needing to know them,
     /// which is what lets it serve static tables (`bvals`) and schema-generated ones
     /// (`fmriprep_confounds`) with the same code.
     ///
+    /// Fails if two tables that share a view do not agree on what its rows and columns mean
+    /// (see [`described::disagreement`]).
+    ///
     /// [`describes`]: super::ingestion::Describes
-    fn generate_described_views(&mut self) {
-        let declarations: Vec<(String, String, Option<String>, String)> = self
-            .ingestion
-            .described_views()
-            .map(|(table, d)| {
-                (
-                    table.to_string(),
-                    d.association.clone(),
-                    d.axis.clone(),
-                    d.view.clone().expect("described_views filters to Some"),
-                )
-            })
-            .collect();
-
-        for (table, association, axis, view) in declarations {
+    fn find_described_views(&self) -> Result<BTreeMap<String, Vec<described::Source>>> {
+        let mut views = described::views(&self.ingestion);
+        for (view, sources) in &mut views {
             // An adapter can declare a policy for a table its overlay does not create — a
             // fragment applied without its overlay, or a rule the schema no longer carries.
             // Emitting a view over a missing table would fail `create_tables` for everyone.
-            if !self.has_table(&table) {
-                continue;
+            sources.retain(|source| self.has_table(&source.table));
+            for (i, b) in sources.iter().enumerate() {
+                for a in &sources[..i] {
+                    let spec = |table: &str| self.tabular.table(table);
+                    if let Some(why) = described::disagreement(a, b, self.associations(), spec) {
+                        return Err(anyhow!(
+                            "tables `{}` and `{}` both feed the view `{view}`, but {why}. The \
+                             view lists the rows of both under the same column names. Give one \
+                             of them a view of its own, or make them agree.",
+                            a.table,
+                            b.table
+                        ));
+                    }
+                }
             }
-            // `row_idx` is absent on an unordered table; `validate_describes` already refuses
-            // an `axis` there, so this is the ordinal-less form rather than an error.
-            let ordinal = axis
-                .as_deref()
-                .map(|a| {
-                    format!(
-                        "       t.row_idx AS {},\n",
-                        quote_ident(&format!("{a}_idx"))
-                    )
-                })
-                .unwrap_or_default();
-            let excluded = if axis.is_some() {
-                "EXCLUDE (file_id, row_idx)"
-            } else {
-                "EXCLUDE (file_id)"
-            };
-            let sql = format!(
-                "CREATE OR REPLACE VIEW {view} AS\n\
-                 SELECT fa.source_file_id AS file_id,\n\
-                 {ordinal}\
-                 \x20      t.* {excluded},\n\
-                 \x20      t.file_id AS source_file_id\n\
-                 FROM {table} t\n\
-                 JOIN file_associations fa ON fa.target_file_id = t.file_id\n\
-                 WHERE fa.association_type = {association};",
-                view = quote_ident(&view),
-                table = quote_ident(&table),
-                association = sql_lit(&association),
-            );
-            self.view_definitions.insert(view, sql);
         }
+        views.retain(|_, sources| !sources.is_empty());
+        Ok(views)
     }
 
     /// Generate `file_registry` — one row per file the walk saw — and the `all_files` view
@@ -837,6 +819,14 @@ impl Schema {
             }
         }
 
+        // Which dataset a description is about. Every other per-row table leaves that to the
+        // file its rows came from, but a `desc` label may have been explained by an adapter, and
+        // those rows come from no file of the dataset. Last, where `ALTER TABLE` puts it in a
+        // catalog that is older than the column (see `BidsDb::create_tables`).
+        if spec.table == super::DESCRIPTIONS_TABLE && spec.identity == RowIdentity::PerRow {
+            base(&mut columns, &mut fields, "dataset_id");
+        }
+
         if !pk.is_empty() {
             let quoted: Vec<String> = pk.iter().map(|name| quote_ident(name)).collect();
             columns.push(format!("PRIMARY KEY ({})", quoted.join(", ")));
@@ -965,18 +955,20 @@ impl Schema {
             cols.push(ConceptColumn::varchar("datatype", expr));
         }
 
-        // suffix (trailing _<suffix> before the extension) and extension. `extension`
-        // is never projected: the filename is authoritative for it either way.
+        // suffix (trailing _<suffix> before the extension) and extension. A projection has an
+        // `extension` only where it differs from this one, so the fallback answers for the rest.
         let suffix_expr = self.project_expr(
             "suffix",
             "NULLIF(regexp_extract(file_path, '_([A-Za-z0-9]+)\\.[^/]+$', 1), '')",
             project,
         );
         cols.push(ConceptColumn::varchar("suffix", suffix_expr));
-        cols.push(ConceptColumn::varchar(
+        let extension_expr = self.project_expr(
             "extension",
-            "NULLIF(regexp_extract(file_path, '(\\.[^/]+)$', 1), '')".to_string(),
-        ));
+            "NULLIF(regexp_extract(file_path, '(\\.[^/]+)$', 1), '')",
+            project,
+        );
+        cols.push(ConceptColumn::varchar("extension", extension_expr));
 
         // pseudofile: TRUE when the file is a BIDS "pseudo-file" — an opaque directory (`.ds`,
         // `.mefd`, `.ome.zarr`, …) that tools treat as a single file. Derived from the schema's
@@ -1164,13 +1156,31 @@ impl Schema {
     ///
     /// Run after **all** tables, generated and static alike: every view selects from at least
     /// one of them.
-    pub fn create_views_sql(&self) -> Vec<String> {
-        let mut views: Vec<&String> = self.view_definitions.keys().collect();
-        views.sort();
-        views
-            .into_iter()
-            .filter_map(|v| self.view_definitions.get(v).cloned())
-            .collect()
+    ///
+    /// `in_catalog` names the tables that the catalog has. A view that adapters share is
+    /// redefined by each run that has one of them, and that run may lack another whose rows an
+    /// earlier one wrote. Those rows are still there, so the view goes on listing them. It is
+    /// only the bundled adapters whose tables can be recognized like this. One that a dataset's
+    /// own `.bidslake/ingestion.json` declares is in the view while the run has that file.
+    pub fn create_views_sql(&self, in_catalog: &HashSet<String>) -> Vec<String> {
+        let mut views: BTreeMap<&str, String> = self
+            .view_definitions
+            .iter()
+            .map(|(view, sql)| (view.as_str(), sql.clone()))
+            .collect();
+        for (view, sources) in &self.described_views {
+            let mut sources = sources.clone();
+            for source in described::BUNDLED.get(view).into_iter().flatten() {
+                if in_catalog.contains(&source.table)
+                    && !sources.iter().any(|s| s.table == source.table)
+                {
+                    sources.push(source.clone());
+                }
+            }
+            sources.sort_by(|a, b| a.table.cmp(&b.table));
+            views.insert(view, described::create_view_sql(view, &sources));
+        }
+        views.into_values().collect()
     }
 
     /// The `CREATE TABLE` DDL generated for `table_name`, or `None` if it is not a

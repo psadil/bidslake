@@ -290,6 +290,7 @@ class Descriptions(Base):
     desc_id: Mapped[str | None] = mapped_column(String)
     description: Mapped[str | None] = mapped_column(String)
     other_data: Mapped[str | None] = mapped_column(String)
+    dataset_id: Mapped[str | None] = mapped_column(String)
 
 
 class Diffusion(Base):

@@ -97,11 +97,11 @@ pub struct Describes {
     /// The `meta.associations` key whose edges fan this table's rows out to the data files
     /// they describe.
     ///
-    /// One per table, because a table holds the rows of one *kind* of file. A payload split
-    /// across sibling files is split across tables too — a gradient set is a `.bval` and a
-    /// `.bvec`, so it is `bvals` and `bvecs` — and joining those is a view over views rather
-    /// than a case this declaration has to model. That is what keeps the generated view a
-    /// plain one-to-one join with nothing to aggregate.
+    /// One per table, because the rows of a table are keyed by one *kind* of file. A payload
+    /// split across files that can come apart is split across tables too — a gradient set is a
+    /// `.bval` and a `.bvec`, so it is `bvals` and `bvecs` — and joining those is a view over
+    /// views rather than a case this declaration has to model. That is what keeps the generated
+    /// view a plain one-to-one join with nothing to aggregate.
     pub association: String,
     /// What one step of the ordinal is a step along, on the *described* file: `volume` for a
     /// 4D image's frames.
@@ -115,6 +115,9 @@ pub struct Describes {
     #[serde(default)]
     pub axis: Option<String>,
     /// Name of the view to emit, keyed by the described data file.
+    ///
+    /// Tables that name the same view share it, and it lists the rows of all of them. So it is
+    /// named for what a row is about (`timeseries`), never for one of the pipelines.
     ///
     /// Optional: omitting it records the relation without materializing a second name for
     /// it, which is right when the payload table and the described-file view would want the
@@ -260,11 +263,14 @@ impl Ingestion {
 
     /// Refuse a `describes` declaration the view generator could not honour.
     ///
-    /// Checked after the merge rather than per fragment, because both failures are properties
+    /// Checked after the merge rather than per fragment, because the failures are properties
     /// of the *effective* policy: an adapter can declare `describes` on a table whose `ordered`
-    /// another fragment set, and two independently-authored adapters can each name a view.
+    /// another fragment set, and two independently-authored adapters can each feed a view.
+    ///
+    /// Tables that share a view have to agree on more than this can see. What the schema says of
+    /// them is compared where the views are generated.
     fn validate_describes(&self) -> anyhow::Result<()> {
-        let mut views: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut views: BTreeMap<&str, (&str, Option<&str>)> = BTreeMap::new();
         for (table, policy) in &self.tables {
             let Some(describes) = &policy.describes else {
                 continue;
@@ -282,8 +288,7 @@ impl Ingestion {
             let Some(view) = describes.view.as_deref() else {
                 continue;
             };
-            // `CREATE OR REPLACE VIEW` would otherwise let one fragment silently shadow
-            // another's view, or shadow a table outright.
+            // `CREATE OR REPLACE VIEW` would otherwise shadow the table outright.
             if self.tables.contains_key(view) {
                 anyhow::bail!(
                     "ingestion schema: table `{table}` declares view `{view}`, which is \
@@ -291,11 +296,21 @@ impl Ingestion {
                      that the payload table does not already use."
                 );
             }
-            if let Some(other) = views.insert(view, table) {
+            let axis = describes.axis.as_deref();
+            if let Some((other, other_axis)) = views.insert(view, (table, axis))
+                && other_axis != axis
+            {
+                let counts = |axis: Option<&str>| match axis {
+                    Some(axis) => format!("one row per {axis}"),
+                    None => "no axis".to_string(),
+                };
                 anyhow::bail!(
-                    "ingestion schema: tables `{other}` and `{table}` both declare the view \
-                     `{view}`. Views are emitted `CREATE OR REPLACE`, so one would silently \
-                     shadow the other."
+                    "ingestion schema: tables `{other}` and `{table}` both feed the view \
+                     `{view}`, but `{other}` declares {} and `{table}` {}. The view numbers the \
+                     rows of all its tables in one column, so they have to count the same thing. \
+                     Give one of them a view of its own.",
+                    counts(other_axis),
+                    counts(axis),
                 );
             }
         }
@@ -307,16 +322,26 @@ impl Ingestion {
         self.tables.get(table).and_then(|p| p.describes.as_ref())
     }
 
-    /// Every `(table, declaration)` pair that asks for a view, in table order.
+    /// Every declaration that asks for a view, as `(view, table, declaration)` in table order.
+    /// A view that several tables share comes up once for each of them.
     ///
     /// The generator's input. A declaration with no `view` records the relation only and is
     /// skipped here.
-    pub fn described_views(&self) -> impl Iterator<Item = (&str, &Describes)> {
+    pub fn described_views(&self) -> impl Iterator<Item = (&str, &str, &Describes)> {
         self.tables.iter().filter_map(|(table, policy)| {
             let describes = policy.describes.as_ref()?;
-            describes.view.as_ref()?;
-            Some((table.as_str(), describes))
+            Some((describes.view.as_deref()?, table.as_str(), describes))
         })
+    }
+
+    /// The policy of every bundled adapter at once, which is a combination a run may ask for.
+    /// Read when a catalog may hold a table from an adapter that this run was not given.
+    pub(super) fn all_bundled() -> Self {
+        let sources: Vec<&str> = bids_schema::BUNDLED_INGESTION_NAMES
+            .iter()
+            .filter_map(|name| bids_schema::bundled_ingestion_source(name))
+            .collect();
+        Self::from_sources(&sources).expect("the bundled fragments are tested to load together")
     }
 
     /// The base ingestion policy bidslake applies to every ingest (BIDS defaults), even
@@ -742,29 +767,56 @@ mod tests {
         assert!(msg.contains("row_idx"), "the error should say why: {msg}");
     }
 
-    /// Two fragments naming the same view is the failure mode `CREATE OR REPLACE VIEW`
-    /// cannot report: the second would silently shadow the first. fMRIPrep and QSIPrep both
-    /// declare a confounds view, so this is a live risk, not a hypothetical.
-    #[test]
-    fn two_tables_claiming_one_view_name_are_refused() {
-        let err = Ingestion::from_sources(&[r#"{
-            "IngestionSchemaVersion": "0.1.0",
-            "tables": {
-                "fmriprep_confounds": {
-                    "describes": { "association": "a", "axis": "volume", "view": "timeseries" }
-                },
-                "qsiprep_confounds": {
-                    "describes": { "association": "b", "axis": "volume", "view": "timeseries" }
-                }
+    /// Two tables may feed one view as long as they count the same thing: the view has one
+    /// column for the ordinal of both.
+    #[rstest]
+    #[case::same_axis(Some("volume"), Some("volume"), true)]
+    #[case::no_axis(None, None, true)]
+    #[case::another_axis(Some("volume"), Some("slice"), false)]
+    #[case::an_axis_and_none(Some("volume"), None, false)]
+    fn tables_that_share_a_view_count_the_same_thing(
+        #[case] a: Option<&str>,
+        #[case] b: Option<&str>,
+        #[case] loads: bool,
+    ) {
+        let describes = |axis: Option<&str>| {
+            let mut describes = serde_json::json!({ "association": "x", "view": "timeseries" });
+            if let Some(axis) = axis {
+                describes["axis"] = axis.into();
             }
-        }"#])
-        .expect_err("a duplicate view name must be refused");
-        let msg = format!("{err:#}");
-        assert!(msg.contains("timeseries"), "name the collision: {msg}");
+            serde_json::json!({ "describes": describes })
+        };
+        let fragment = serde_json::json!({
+            "IngestionSchemaVersion": "0.1.0",
+            "tables": { "a_confounds": describes(a), "b_confounds": describes(b) }
+        });
+
+        let loaded = Ingestion::from_sources(&[&fragment.to_string()]);
+
+        match loaded {
+            Ok(ingestion) => {
+                assert!(loads);
+                let views: Vec<_> = ingestion
+                    .described_views()
+                    .map(|(v, t, _)| (v, t))
+                    .collect();
+                assert_eq!(
+                    views,
+                    [("timeseries", "a_confounds"), ("timeseries", "b_confounds")]
+                );
+            }
+            Err(e) => {
+                assert!(!loads, "{e:#}");
+                assert!(
+                    e.to_string().contains("`timeseries`"),
+                    "name the view: {e:#}"
+                );
+            }
+        }
     }
 
-    /// The bundled fragments must not collide with each other, which is the whole point of
-    /// the check above — `--adapter fmriprep --adapter qsiprep` is a supported combination.
+    /// The bundled fragments must agree with each other wherever they meet —
+    /// `--adapter fmriprep --adapter qsiprep` is a supported combination.
     #[test]
     fn every_bundled_ingestion_fragment_can_be_applied_together() {
         let mut sources = vec![bids_schema::bundled_ingestion_source("base").unwrap()];
@@ -800,7 +852,11 @@ mod tests {
             "an event row is a time, not a position"
         );
         assert!(events.view.is_none());
-        assert!(!base.described_views().any(|(t, _)| t == "events"));
+        assert!(
+            !base
+                .described_views()
+                .any(|(_, table, _)| table == "events")
+        );
 
         // Whereas the gradient tables do ask for one.
         let bvals = base.describes("bvals").expect("bvals declares describes");

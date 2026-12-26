@@ -16,6 +16,22 @@ use std::collections::BTreeMap;
 use bids_schema::expression::{EvalContext, do_selectors_select};
 use serde_json::{Map, Value, json};
 
+/// The `RepetitionTime` of a run and the fourth `pixdim` of its header, for every producer but
+/// fMRIPrep's, which has its own. The two have to agree or the validator has a check for it.
+pub const REPETITION_TIME: f64 = 2.0;
+
+/// What a scanner would say of an image, for the fields that need more than a value of their type:
+/// a run's `TaskName` has to be its task, and its `RepetitionTime` one that [`REPETITION_TIME`]'s
+/// other users agree on.
+pub fn acquisition(suffix: Option<&str>, task: Option<&str>) -> BTreeMap<String, Value> {
+    let mut declared = BTreeMap::from([("EchoTime".to_string(), json!(0.03))]);
+    if suffix == Some("bold") {
+        declared.insert("TaskName".to_string(), json!(task.unwrap_or_default()));
+        declared.insert("RepetitionTime".to_string(), json!(REPETITION_TIME));
+    }
+    declared
+}
+
 /// The file facts a sidecar rule's selectors can ask about.
 pub struct SidecarContext<'a> {
     /// Dataset-relative path, leading slash.

@@ -113,16 +113,21 @@ enum Commands {
         /// Everything bidslake bundles for a data producer, by name (`fmriprep`,
         /// `mriqc`, `qsiprep`, `freesurfer`, `feat`, `dcmstack`): any of a schema overlay
         /// (vocabulary), a BEP-043 term map (path→concept projection, for layouts whose
-        /// filenames carry no BIDS entities), and an ingestion fragment (read/catalog
-        /// policy). Which of the three exist varies by producer. Repeatable.
+        /// filenames carry no BIDS entities), an ingestion fragment (read/catalog policy), and
+        /// descriptions of the `desc` labels that the term map gives. Which of the four exist
+        /// varies by producer. Repeatable.
+        ///
+        /// Where two adapters have a rule for one file, the adapter named first decides. Name
+        /// `feat` last: its rules list every functional or anatomical file that they do not
+        /// read, so nothing named after it gets to read one.
         ///
         /// The set describes the CATALOG, not the dataset being added. Name every adapter
-        /// the catalog uses on every run and order stops mattering: a run needing the term-map
-        /// projection column an existing registry lacks is refused rather than silently
-        /// dropping it, and a run *narrower* than the catalog redefines the `all_files` view
-        /// without the concepts the wider one added. Indexing a dataset again without one of
-        /// its adapters also removes the rows that the adapter had added for the dataset's files;
-        /// the run lists them.
+        /// the catalog uses on every run, and the order of the runs stops mattering: a run
+        /// needing the term-map projection column an existing registry lacks is refused rather
+        /// than silently dropping it, and a run *narrower* than the catalog redefines the
+        /// `all_files` view without the concepts the wider one added. Indexing a dataset again
+        /// without one of its adapters also removes the rows that the adapter had added for the
+        /// dataset's files; the run lists them.
         #[arg(long = "adapter")]
         adapter: Vec<String>,
 
@@ -909,7 +914,8 @@ fn bundled_artifact_names() -> Vec<&'static str> {
 }
 
 /// Resolve each `--adapter` bundled name into whatever bidslake ships under it,
-/// validating each artifact against its metaschema.
+/// validating each artifact against its metaschema. A term map brings along the adapter's
+/// descriptions of its `desc` labels, if it has any.
 ///
 /// **All three artifacts are optional**; a name resolves if at least one exists.
 /// ADR 0002 introduced adapters for standardized non-BIDS layouts, where all three

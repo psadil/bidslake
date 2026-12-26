@@ -6,7 +6,8 @@
 //! `--term-map`, `--ingestion` by path, one subject, and `--explain` to read back what each
 //! generated path classifies as before any real data exists.
 
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use bids_schema::layout::{BUNDLED_LAYOUT_NAMES, bundled_layout, load_layout};
@@ -14,7 +15,7 @@ use bids_schema::term_map::{TermMap, bundled_term_map, load_term_map};
 use bidslake::schema::ingestion::Disposition;
 use bidslake::schema::tabular::FileContext;
 use bidslake::schema::{AppliedOverlay, Ingestion, Schema};
-use bidslake_synth::{Claim, Hazards, Plan, Producer, Scale};
+use bidslake_synth::{Claim, Hazards, Listing, Plan, Producer, Scale};
 use clap::Parser;
 use serde_json::Value;
 
@@ -26,14 +27,21 @@ struct Cli {
     out: PathBuf,
 
     /// What to build: `raw`, `fmriprep`, or the name of a bundled layout (`feat`,
-    /// `freesurfer`). Repeatable; each producer gets its own subdirectory under `out`.
-    #[arg(long = "producer", default_values_t = [String::from("raw")])]
+    /// `freesurfer`). Repeatable; each producer gets its own subdirectory under `out`. `raw` is
+    /// built if this, `--layout` and `--paths` are all left out.
+    #[arg(long = "producer")]
     producers: Vec<String>,
 
     /// A layout document to build from, by path — a producer bidslake does not bundle. Its
     /// `TermMap` must still name a bundled term map, which is what the round trip needs.
     #[arg(long = "layout")]
     layouts: Vec<PathBuf>,
+
+    /// A list of file names to build a tree from, one on each line as `find . -type f` prints them
+    /// inside a dataset. Needs the `--adapter` (or `--term-map`) that knows the names, and
+    /// `--explain` reports what it makes of each. The tree is called after the list.
+    #[arg(long = "paths")]
+    listings: Vec<PathBuf>,
 
     /// A schema overlay to merge, by path. Same meaning as `bidslake index --overlay`.
     #[arg(long = "overlay")]
@@ -48,7 +56,8 @@ struct Cli {
     #[arg(long = "ingestion")]
     ingestion: Vec<PathBuf>,
 
-    /// A bundled adapter whose overlay, term map and ingestion fragment to apply, by name.
+    /// A bundled adapter whose overlay, term map and ingestion fragment to apply, by name. They
+    /// apply in the order given, but with `feat` last.
     #[arg(long = "adapter")]
     adapters: Vec<String>,
 
@@ -100,7 +109,8 @@ struct Cli {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    put_feat_last(&mut cli.adapters);
 
     let mut scale = Scale {
         subjects: cli.subjects,
@@ -125,8 +135,11 @@ fn main() -> Result<()> {
             load_layout(path).with_context(|| format!("loading layout {}", path.display()))?;
         producers.push(Producer::Layout(Box::new(layout)));
     }
+    for path in &cli.listings {
+        producers.push(Producer::Paths(Box::new(load_listing(&cli, path)?)));
+    }
     if producers.is_empty() {
-        bail!("nothing to build: pass --producer or --layout");
+        producers.push(Producer::Raw);
     }
 
     // Every adapter *any* producer needs, applied to every printed index command. ADR 0006: the
@@ -147,6 +160,7 @@ fn main() -> Result<()> {
                 all.push(adapter.clone());
             }
         }
+        put_feat_last(&mut all);
         all
     };
 
@@ -213,6 +227,12 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// `feat` catalogs every func and anat file that no adapter before it has claimed. Named sooner, it
+/// would leave the tables of the others empty.
+fn put_feat_last(adapters: &mut [String]) {
+    adapters.sort_by_key(|adapter| adapter == "feat");
+}
+
 fn named_producer(name: &str) -> Result<Producer> {
     match name {
         "raw" => Ok(Producer::Raw),
@@ -225,6 +245,31 @@ fn named_producer(name: &str) -> Result<Producer> {
             ),
         },
     }
+}
+
+/// The tree that the list of names at `path` describes, with every term map the caller gave.
+fn load_listing(cli: &Cli, path: &Path) -> Result<Listing> {
+    let bundled = cli
+        .adapters
+        .iter()
+        .filter_map(|name| Some((name.clone(), bundled_term_map(name)?)));
+    let mut term_maps: Vec<(String, TermMap)> = bundled.collect();
+    for path in &cli.term_maps {
+        let map =
+            load_term_map(path).with_context(|| format!("loading term map {}", path.display()))?;
+        term_maps.push((path.display().to_string(), map));
+    }
+    if term_maps.is_empty() {
+        bail!(
+            "nothing knows the names in {}: pass --adapter or --term-map",
+            path.display()
+        );
+    }
+    let name = path.file_stem().unwrap_or(path.as_os_str());
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("reading the list of names {}", path.display()))?;
+    Listing::new(name.to_string_lossy(), &text, term_maps)
+        .with_context(|| format!("in the list of names {}", path.display()))
 }
 
 /// Every bundled adapter this run applies: the producer's own, plus whatever `--adapter` named.
@@ -305,11 +350,20 @@ fn build_term_maps(cli: &Cli, producer: &Producer) -> Result<Vec<TermMap>> {
     Ok(maps)
 }
 
-/// Per planned file: what claims it, what it projects, and what ingest would do. Returns whether
-/// anything went unclaimed.
+/// Per planned file: what claims it, its datatype, suffix and extension, what an ingest would do
+/// with it, the table its rows go to, and its labels. A hidden file has none of these, because an
+/// ingest does not get to see it. Returns whether anything went unclaimed.
 fn explain(plan: &Plan, schema: &Schema, term_maps: &[TermMap]) -> Result<bool> {
-    let mut unclaimed = false;
-    for file in plan.paths(schema)? {
+    let files = plan.paths(schema)?;
+    let mut unclaimed = 0;
+    let mut hidden = 0;
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    for file in &files {
+        if file.claim == Claim::Hidden {
+            hidden += 1;
+            writeln!(out, "{:<70} hidden", file.rel_path)?;
+            continue;
+        }
         let facts = term_maps.iter().find_map(|tm| tm.classify(&file.rel_path));
         // A BIDS-named file has no projection, so its facts come from its own name — the same
         // two sources ingest itself uses, in the same order.
@@ -348,30 +402,62 @@ fn explain(plan: &Plan, schema: &Schema, term_maps: &[TermMap]) -> Result<bool> 
             Some(Disposition::Ignore) => "ignore".to_string(),
             None => "unmatched".to_string(),
         };
+        // The labels of a file can lead to a table whatever an ingest does with it. Only a file
+        // that is read has rows there.
+        let is_read = rule.is_some_and(|r| r.disposition == Disposition::Read);
         let table = schema
             .tabular()
             .route(&ctx)
-            .map(|s| s.table.as_str())
-            .unwrap_or("-");
+            .filter(|_| is_read)
+            .map_or("-", |s| s.table.as_str());
 
-        let claimed = match &file.claim {
-            Claim::Projected { .. } => facts.is_some(),
-            _ => true,
+        let claimed_by = match (&facts, &file.claim) {
+            (Some(_), _) => "projected",
+            (None, Claim::Projected { .. }) => {
+                unclaimed += 1;
+                "UNKNOWN"
+            }
+            (None, _) => "bids",
         };
-        if !claimed {
-            unclaimed = true;
-        }
+        let labels: Vec<String> = match &facts {
+            Some(facts) => label_list(&facts.entities),
+            None => label_list(&parts.entities),
+        };
 
-        println!(
-            "{:<70} {:<10} {:<12} {:<14} {}",
+        writeln!(
+            out,
+            "{:<70} {:<10} {:<8} {:<14} {:<14} {:<14} {:<20} {}",
             file.rel_path,
-            if facts.is_some() { "projected" } else { "bids" },
+            claimed_by,
+            datatype.unwrap_or("-"),
             suffix.unwrap_or("-"),
+            extension.unwrap_or("-"),
             disposition,
-            table
-        );
+            table,
+            labels.join(" ")
+        )?;
     }
-    Ok(unclaimed)
+    out.flush()?;
+    let hidden = match hidden {
+        0 => String::new(),
+        n => format!(", {n} hidden, which an index skips"),
+    };
+    eprintln!(
+        "{}: {} files, {unclaimed} that nothing claims{hidden}",
+        plan.producer_of().name(),
+        files.len()
+    );
+    Ok(unclaimed > 0)
+}
+
+/// Each label a file has, as `<entity>=<label>`.
+fn label_list<'a>(entities: impl IntoIterator<Item = (&'a String, &'a String)>) -> Vec<String> {
+    let mut labels: Vec<String> = entities
+        .into_iter()
+        .map(|(entity, label)| format!("{entity}={label}"))
+        .collect();
+    labels.sort_unstable();
+    labels
 }
 
 /// The `bidslake index` command this tree needs.
@@ -380,7 +466,7 @@ fn explain(plan: &Plan, schema: &Schema, term_maps: &[TermMap]) -> Result<bool> 
 /// they all land in one catalog and the adapter set describes the catalog (ADR 0006). Printing
 /// only the producer's own would give a command that works for the first tree and is refused for
 /// the second.
-fn print_index(root: &std::path::Path, producer: &Producer, catalog_adapters: &[String]) {
+fn print_index(root: &Path, producer: &Producer, catalog_adapters: &[String]) {
     let adapters: String = catalog_adapters
         .iter()
         .map(|a| format!(" --adapter {a}"))

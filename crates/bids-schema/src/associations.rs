@@ -31,6 +31,45 @@ pub struct ResolvedAssociation {
     pub multi: bool,
 }
 
+/// Whether a file can have the association called `name`, going by the `selectors` of its
+/// `meta.associations` entry.
+///
+/// [`resolve_associations`] starts from the same question, and then finds the associated file by
+/// its BIDS name. A caller that pairs files in some other way, because a term map named them,
+/// needs only the first half. `false` for an association that the schema does not have.
+///
+/// `file_ctx` is the file-level selector context from
+/// [`crate::context::FileContext::to_selector_value`].
+pub fn can_have(meta_associations: &Value, name: &str, file_ctx: &Value) -> bool {
+    meta_associations
+        .get(name)
+        .is_some_and(|entry| selects(entry, &EvalContext::file_only(file_ctx, &Value::Null)))
+}
+
+/// The entities, by short key, in which an associated file may differ from the one it goes with:
+/// the `target.entities` of the `meta.associations` entry called `name`. Empty for an entry that
+/// declares none, where every entity of the associated file has to match.
+pub fn free_entities<'s>(meta_associations: &'s Value, name: &str) -> Vec<&'s str> {
+    meta_associations
+        .get(name)
+        .and_then(|entry| entry.get("target")?.get("entities")?.as_array())
+        .map(|entities| entities.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default()
+}
+
+/// Whether the `selectors` of a `meta.associations` entry pass. An entry without any covers no
+/// file.
+fn selects(entry: &Value, context: &EvalContext<'_>) -> bool {
+    let Some(selectors) = entry.get("selectors").and_then(Value::as_array) else {
+        return false;
+    };
+    let selectors: Vec<String> = selectors
+        .iter()
+        .filter_map(|s| s.as_str().map(str::to_string))
+        .collect();
+    do_selectors_select(Some(selectors.as_slice()), context)
+}
+
 /// Resolve every `meta.associations` entry for `file` against `index`.
 ///
 /// `meta_associations` is the schema's `meta.associations` object; `file_ctx` is the file-level
@@ -55,14 +94,7 @@ pub fn resolve_associations(
     };
 
     for (assoc_name, assoc_def) in assoc_obj {
-        let Some(selectors) = assoc_def.get("selectors").and_then(|s| s.as_array()) else {
-            continue;
-        };
-        let selector_strings: Vec<String> = selectors
-            .iter()
-            .filter_map(|s| s.as_str().map(|s| s.to_string()))
-            .collect();
-        if !do_selectors_select(Some(selector_strings.as_slice()), &eval_ctx) {
+        if !selects(assoc_def, &eval_ctx) {
             continue;
         }
         let Some(target) = assoc_def.get("target") else {
@@ -90,11 +122,7 @@ pub fn resolve_associations(
         }
 
         // A `target.entities` list marks a free-entity (multi-file) association.
-        let free_entities: Vec<&str> = target
-            .get("entities")
-            .and_then(|e| e.as_array())
-            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-            .unwrap_or_default();
+        let free_entities = free_entities(meta_associations, assoc_name);
 
         if !free_entities.is_empty() {
             for f in find_all_associated_files(
@@ -208,5 +236,30 @@ mod tests {
             dwi_hits.iter().any(|h| h.name == "bvec"),
             "DWI should resolve its bvec"
         );
+    }
+
+    /// The selectors alone decide, on whatever concepts the context holds: a diffusion image can
+    /// have b-values and a mask of it cannot, neither of them being BIDS-named here.
+    #[rstest::rstest]
+    #[case::diffusion_image("bval", "dwi", ".nii.gz", true)]
+    #[case::mask("bval", "mask", ".nii.gz", false)]
+    #[case::not_in_the_schema("no-such-association", "dwi", ".nii.gz", false)]
+    fn selectors_say_which_files_can_have_an_association(
+        #[case] association: &str,
+        #[case] suffix: &str,
+        #[case] extension: &str,
+        #[case] expected: bool,
+    ) {
+        let schema: Value = serde_json::from_str(crate::SCHEMA_JSON).unwrap();
+        let file_ctx = serde_json::json!({
+            "path": "/01/T1w/Diffusion/data.nii.gz",
+            "datatype": "dwi",
+            "suffix": suffix,
+            "extension": extension,
+        });
+
+        let answer = can_have(&schema["meta"]["associations"], association, &file_ctx);
+
+        assert_eq!(answer, expected);
     }
 }

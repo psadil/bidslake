@@ -28,6 +28,7 @@
 //! | Every tabular body — `rules.tabular_data` + `objects.columns` | yes |
 //! | Sidecar bodies — `rules.sidecars` + `objects.metadata` | yes |
 //! | Layout-backed tree paths — a layout's `Roles` and `Examples` | yes |
+//! | The paths of a [`Listing`] | no: the caller has them from a real tree |
 //! | Derivative paths for pipeline-invented vocabulary | **no** |
 //! | The surface family — `rules.files.deriv.structural_mri` | yes, for what it declares |
 //!
@@ -74,6 +75,7 @@ use bids_schema::term_map::TermMap;
 use bidslake::schema::Schema;
 
 pub use hazards::Hazards;
+pub use producers::paths::Listing;
 
 /// Which tree to build.
 ///
@@ -91,6 +93,9 @@ pub enum Producer {
     /// path — the authoring case, and the reason this variant carries the whole [`Layout`]
     /// rather than a name.
     Layout(Box<Layout>),
+    /// Every path of a [`Listing`]: a tree that exists somewhere else, of which only the file
+    /// names are known here.
+    Paths(Box<Listing>),
 }
 
 impl Producer {
@@ -100,15 +105,20 @@ impl Producer {
             Producer::Raw => "raw",
             Producer::Fmriprep => "fmriprep",
             Producer::Layout(layout) => layout.term_map_name(),
+            Producer::Paths(listing) => listing.name(),
         }
     }
 
     /// The adapters an ingest of this tree needs, in the order `bidslake index` wants them.
+    ///
+    /// None for a [`Listing`]. A list of names does not say what wrote them, so its caller names
+    /// the adapters.
     pub fn adapters(&self) -> Vec<&str> {
         match self {
             Producer::Raw => Vec::new(),
             Producer::Fmriprep => vec!["fmriprep"],
             Producer::Layout(layout) => vec![layout.term_map_name()],
+            Producer::Paths(_) => Vec::new(),
         }
     }
 }
@@ -116,7 +126,8 @@ impl Producer {
 /// How much of it to build. Every axis is independent, and every subject gets the same files.
 #[derive(Debug, Clone)]
 pub struct Scale {
-    /// How many subject directories. The axis that widens the dataset root.
+    /// How many subject directories. The axis that widens the dataset root. A [`Listing`] has the
+    /// subjects it lists, so for one it is only [`confound_rows`](Self::confound_rows) that counts.
     pub subjects: usize,
     /// Sessions per subject. Ignored by a layout producer, whose unit granularity its own
     /// `Examples` declare.
@@ -177,6 +188,9 @@ pub enum Claim {
     /// Recognized but projecting nothing, or deliberately ignored — `scripts/`, `touch/`, FIX
     /// scratch. Asserting anything here would be asserting the absence of a rule.
     Unclaimed,
+    /// A hidden file, or one in a hidden folder. An ingest of a local tree walks past both, so no
+    /// term map has to know the name and the catalog has no row for it.
+    Hidden,
 }
 
 /// One file the plan will write.
@@ -283,6 +297,7 @@ impl Plan {
             Producer::Raw => producers::raw::plan(schema, &self.scale)?,
             Producer::Fmriprep => producers::fmriprep::plan(schema, &self.scale, self.bidsignore)?,
             Producer::Layout(layout) => producers::layout::plan(schema, layout, &self.scale)?,
+            Producer::Paths(listing) => producers::paths::plan(schema, listing, &self.scale),
         };
         hazards::apply(&mut files, self.hazards);
         files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -403,7 +418,7 @@ impl Manifest {
                         });
                     }
                 }
-                Claim::Unclaimed => {}
+                Claim::Unclaimed | Claim::Hidden => {}
             }
         }
         if violations.is_empty() {
@@ -421,6 +436,7 @@ impl Manifest {
                 Claim::Bids => "bids",
                 Claim::Projected { .. } => "projected",
                 Claim::Unclaimed => "unclaimed",
+                Claim::Hidden => "hidden",
             };
             *counts.entry(key).or_insert(0) += 1;
         }
