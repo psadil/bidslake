@@ -111,7 +111,7 @@ enum Commands {
         overlay: Vec<String>,
 
         /// Everything bidslake bundles for a data producer, by name (`fmriprep`,
-        /// `mriqc`, `qsiprep`, `freesurfer`, `feat`, `dcmstack`): any of a schema overlay
+        /// `mriqc`, `qsiprep`, `freesurfer`, `feat`, `hcp`, `dcmstack`): any of a schema overlay
         /// (vocabulary), a BEP-043 term map (path→concept projection, for layouts whose
         /// filenames carry no BIDS entities), an ingestion fragment (read/catalog policy), and
         /// descriptions of the `desc` labels that the term map gives. Which of the four exist

@@ -10,9 +10,9 @@ cargo run -p bidslake-synth -- /tmp/synth \
 ```
 
 Each producer writes its own subdirectory under the output path, and each prints the
-`bidslake index` command its tree needs — a FreeSurfer root needs `--adapter freesurfer`, an
-fMRIPrep root with a `.bidsignore` needs `--no-bidsignore`, and a tree with no instructions is a
-tree nobody indexes correctly.
+`bidslake index` command its tree needs — a FreeSurfer root needs `--adapter freesurfer`, an HCP
+root needs `--adapter hcp` as well, an fMRIPrep root with a `.bidsignore` needs `--no-bidsignore`,
+and a tree with no instructions is a tree nobody indexes correctly.
 
 ## What it is for
 

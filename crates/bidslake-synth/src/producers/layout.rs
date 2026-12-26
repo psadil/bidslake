@@ -25,6 +25,8 @@
 //! the file count stays exactly linear in N, and at `--subjects 1` the tree is the examples
 //! themselves — which is the authoring case.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, anyhow};
 use bids_schema::layout::Layout;
 use bids_schema::term_map::bundled_term_map;
@@ -52,11 +54,18 @@ pub fn plan(schema: &Schema, layout: &Layout, scale: &Scale) -> Result<Vec<Plann
             // the third subject-dir form the examples exist to cover disappears.
             let subject = subject_label(round * examples.len() + index);
             let root = rewrite_subject(&example.root, &subject);
+            // HCP repeats the name of a subject's folder in the names of the files inside it, so a
+            // binding that has the example's name gets the new one.
+            let bindings: BTreeMap<String, String> = example
+                .bindings
+                .iter()
+                .map(|(name, value)| (name.clone(), value.replace(&example.root, &root)))
+                .collect();
             for role in layout.roles() {
                 // `None` is an unbound placeholder, and treating it as a skip is how a tree
                 // silently loses files as a layout grows roles. The examples are supposed to
                 // bind everything — `validate_round_trip` says so — so this is a real error.
-                let rendered = layout.render(role, &example.bindings).ok_or_else(|| {
+                let rendered = layout.render(role, &bindings).ok_or_else(|| {
                     anyhow!(
                         "layout role {role:?} does not render under example {:?}; its \
                          placeholders are unbound, which `Examples` are supposed to prevent",
@@ -118,6 +127,7 @@ mod tests {
     #[rstest]
     #[case::freesurfer("freesurfer")]
     #[case::feat("feat")]
+    #[case::hcp("hcp")]
     fn every_example_gets_its_own_unit_root(#[case] name: &str) {
         let layout = bids_schema::layout::bundled_layout(name).expect("bundled layout");
         let examples = layout.examples();
@@ -136,6 +146,7 @@ mod tests {
     #[rstest]
     #[case::freesurfer("freesurfer", "stats/aseg.stats")]
     #[case::feat("feat", "mask.nii.gz")]
+    #[case::hcp("hcp", "T1w/T1w_acpc_dc_restore.nii.gz")]
     fn a_rewritten_root_still_classifies(#[case] name: &str, #[case] role_path: &str) {
         let term_map = bundled_term_map(name).expect("bundled term map");
         let layout = bids_schema::layout::bundled_layout(name).expect("bundled layout");
@@ -144,5 +155,31 @@ mod tests {
         let facts = term_map.classify(&format!("{root}/{role_path}"));
 
         assert!(facts.is_some(), "{root}/{role_path} classified as nothing");
+    }
+
+    /// A subject whose files are named after another one is not a tree that HCP would write.
+    #[test]
+    fn a_file_named_after_its_subject_folder_is_renamed_with_it() {
+        let layout = bids_schema::layout::bundled_layout("hcp").expect("bundled layout");
+        let schema = Schema::load(None).expect("schema loads");
+        let scale = Scale {
+            subjects: 1,
+            ..Scale::default()
+        };
+
+        let paths: Vec<String> = plan(&schema, &layout, &scale)
+            .expect("plans")
+            .into_iter()
+            .map(|file| file.rel_path)
+            .collect();
+
+        for name in [
+            "0001/unprocessed/3T/T1w_MPR1/0001_3T_T1w_MPR1.nii.gz",
+            "0002_V1_MR/T1w/0002_V1_MR/stats/aseg.stats",
+        ] {
+            assert!(paths.iter().any(|path| path == name), "{name}: {paths:#?}");
+        }
+        let old: Vec<&String> = paths.iter().filter(|p| p.contains("000001")).collect();
+        assert!(old.is_empty(), "still named after the example: {old:?}");
     }
 }

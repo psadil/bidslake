@@ -16,7 +16,8 @@ images that inherit it, an MRIQC tree over acquisitions an fMRIPrep tree also ho
 shape — the **declaration** is stored, read out of the BIDS schema's `meta.associations` or out of
 `dataset_description.json`, and the **correspondence** is resolved by a view at read time, never
 inferred by comparing entity labels. Within a dataset the edges land in `file_associations` and the
-payload keys on the *describing* file; across datasets they are the `dataset_relations` and
+payload keys on the *describing* file; a view lists the payload by image, from the tables of every
+producer that measures the same thing. Across datasets the edges are the `dataset_relations` and
 `dataset_link_targets` views over `dataset_links`/`dataset_identity`.
 
 ## Motivation
@@ -100,6 +101,29 @@ plain one-to-one join rather than an `any_value` pivot over a `GROUP BY`. `diffu
 hand-written because it joins *two* generated views: one step beyond what a per-table `describes`
 block models, and a composition of the mechanism rather than an exception to it.
 
+### On sharing a view instead of a table
+
+fMRIPrep and the HCP pipelines both estimate six motion parameters for each volume of a BOLD run.
+fMRIPrep writes them to a TSV with a header, HCP to text files without one, the rotations in
+degrees. If one table held both, its shape would depend on which adapters the catalog's first run
+was given, and each adapter would have to know what the others put there. With a table each, an
+adapter owns the shape of its own. Comparing the two is what the view is for: `timeseries` lists the
+rows of both by the image they describe.
+
+Stacking tables is sound only if a column means the same in all of them, and nobody would notice if
+it did not: a query over `rot_x` returns numbers whether or not half of them are degrees. So the
+agreement is checked before anything is written (§11), and not left to the authors of two documents
+that never meet. The unit is converted by the reader and not by the view, so that a value is the
+same wherever it is read.
+
+### On the tables of an adapter that a run was not given
+
+Every run replaces the views, and knows only the adapters it was given. So a run that adds HCP data
+to a catalog built with `fmriprep` and `freesurfer`, and names `hcp` alone, would drop fMRIPrep's
+rows from `timeseries`. They would still be in `fmriprep_confounds`, and nothing would say that the
+view had lost them. That is why a run looks in the catalog for the tables that the other bundled
+adapters feed a view from, and keeps them in it.
+
 ## Specification
 
 ### 1. A description is declared, never inferred from labels
@@ -126,6 +150,11 @@ names its target outright in a `filename` column, a 1:1 lookup with no many-to-m
 nearest-wins *merge* of several JSON documents (`SidecarIndex`), so there is no single describing
 file to key on.
 
+A file that a term map labelled does not inherit metadata. Inheritance compares the entities and the
+suffix in two names, and a name from another layout has neither: `…_rfMRI_REST1_AP` and
+`…_SpinEchoFieldMap1_AP` both read as no entities and the suffix `AP`. Such a file gets the metadata
+of the `.json` that has its own name, in its own folder, and no other.
+
 ### 3. Edges come from the schema, resolved over the registry path set
 
 `resolve_structural_associations` walks a `FileTree::from_paths("", registered_paths())`, so it
@@ -137,6 +166,16 @@ target from a filename: `meta.associations.bval` selects `intersects([suffix], [
 back to the source's own — and sets `inherit: true`, covering the inherited pair, the uncompressed
 `.nii` and the `epi` fieldmap with no code per case. Where bidslake needs a relation base BIDS does
 not carry, an overlay adds a `meta.associations` entry.
+
+A file that a term map labelled has no name to match `meta.associations` against, so its edges are
+resolved from its projected concepts, if its rows are in a table that `describes` images (§4). The
+rule stays BIDS's. An image qualifies if the association's `selectors` match it, and it has to have
+every label of the describing file apart from those in `target.entities`. Only the search differs.
+BIDS looks from an image up, through the folders above it. Another producer keeps what belongs to a
+run in the folder of that run, and often deeper than the images, as in HCP's `EVs/`. So the search
+goes from the describing file up, and ends at the nearest folder that has an image for it. HCP has a
+run's timing twice, beside the raw images and beside the processed ones, and each image is linked to
+the copy that is beside it.
 
 An `IntendedFor` target is normalized by `normalize_path`, which accepts a BIDS URI `bids::<path>`
 (this dataset), a dataset-relative path and a legacy subject-relative path. A `bids:<name>:<path>`
@@ -157,8 +196,8 @@ it lives on `tables.<name>` in the ingestion schema:
 One association per table: a table holds the rows of one *kind* of file, and a payload split across
 sibling files is split across tables too. That is because such files can come apart: BIDS allows a
 `.bval` at the root of a dataset and a `.bvec` beside the image. Files that cannot come apart can
-share a table, keyed by one of them, whose reader takes columns from the others
-(`ContentReader::siblings`).
+share a table. HCP writes a run's head motion and tissue signals to five files, always in one
+folder, and `hcp_confounds` has the columns of all five, keyed by one of them.
 
 `axis` and `view` are optional, which lets `events` be declared as the instance it is — its rows
 correspond to a *time*, not a position, and both sides would want the name `events`, so there is
@@ -177,10 +216,12 @@ on the view records what that order is an order *of*. The template above is the 
 `axis`-less declaration emits no ordinal column and `EXCLUDE (file_id)`. `t.* EXCLUDE` on a
 qualified star means the generator never needs the table's column list, and a declaration on a
 table the running schema does not create is skipped rather than fatal. A view that several tables
-name is this `SELECT` over each of them, joined by `UNION ALL BY NAME`. Six declarations ship —
-`bvals`, `bvecs`, `asl_context` and `events` in the base ingestion schema, `fmriprep_confounds` and
-`qsiprep_confounds` in the pipeline fragments — of which `events` names no view, so five are
-materialized: `bval_volumes`, `bvec_volumes`, `asl_volumes`, `timeseries`, `dwi_timeseries`.
+name is this `SELECT` over each of them, joined by `UNION ALL BY NAME` (§11).
+
+Seven declarations ship: `bvals`, `bvecs`, `asl_context` and `events` in the base ingestion schema,
+and `fmriprep_confounds`, `hcp_confounds` and `qsiprep_confounds` in the pipeline fragments. `events`
+names no view. The other six feed five: `bval_volumes`, `bvec_volumes`, `asl_volumes`,
+`dwi_timeseries`, and `timeseries`, which fMRIPrep's and HCP's tables share.
 
 The ordinal is declared, never checked against the data file: nothing verifies that a confounds
 table has as many rows as its image has volumes, since bidslake reads no NIfTI headers —
@@ -190,17 +231,17 @@ is validated before indexing, so this bites non-BIDS and derivative trees.
 Three failures are refused at load: an `axis` on an `ordered: false` table (there is no `row_idx` to
 name), a view with the name of a table that has a policy here (any other name of a table is refused
 by DuckDB, when the run makes its views), and two tables that name one view and do not agree on what
-its rows and columns mean. A **multi** association — one setting `target.entities`, so several
+its rows and columns mean (§11). A **multi** association — one setting `target.entities`, so several
 targets may resolve per source — merely makes `(file_id, <axis>_idx)` non-unique, `source_file_id`
 saying which file each row came from.
 
 ### 5. An overlay's association key is namespaced to the table it feeds
 
-fMRIPrep's edge is `fmriprep_confounds`, QSIPrep's `qsiprep_confounds`; neither is a generic
-`confounds`. The *view* is not namespaced (`timeseries`, `dwi_timeseries`): that is the name a user
-types. For a namespaced key the edge label names the payload table, so the Python accessor defaults
-`table = association_type`; base BIDS keys keep the schema's own names (`bval` → `bvals`,
-`aslcontext` → `asl_context`) and a caller passes `table=` for those.
+fMRIPrep's edge is `fmriprep_confounds`, QSIPrep's `qsiprep_confounds` and HCP's `hcp_confounds`;
+none is a generic `confounds`. The *view* is not namespaced (`timeseries`, `dwi_timeseries`): that is
+the name a user types. For a namespaced key the edge label names the payload table, so the Python
+accessor defaults `table = association_type`; base BIDS keys keep the schema's own names (`bval` →
+`bvals`, `aslcontext` → `asl_context`) and a caller passes `table=` for those.
 
 ### 6. `bvals` and `bvecs` store; `diffusion` composes them
 
@@ -289,6 +330,43 @@ views *and backfills declarations from the stored `dataset_description` rows*. P
 one exists: `shares_source` keys on it, so the edge survives a rename, whereas `dataset_id` is free
 text and `--source-dataset <id>` breaks with it.
 
+### 11. BIDS's table first, then the producer's own, and a view where producers meet
+
+For each kind of content that an adapter reads, the first line that applies says where the rows go:
+
+| | If… | The rows go to… | Shared view |
+|---|---|---|---|
+| 1 | BIDS defines the content | the BIDS table, whichever adapter read them | the view that the table has already, if any |
+| 2 | each row is about one volume of an image | the adapter's own table, `<adapter>_<content>` | yes |
+| 3 | anything else | the adapter's own table, `<adapter>_<content>` | no |
+
+HCP has all three. Its timing files fill `events`, and its gradients `bvals` and `bvecs`. Its head
+motion fills `hcp_confounds`, which `timeseries` lists beside `fmriprep_confounds`. The names of its
+contrasts are in `hcp_contrasts`, which has no view.
+
+No adapter writes to another's table. A caller's overlay can add a column to one
+([ADR 0001](0001-schema-augmentation-overlays.md) §7), and a shared view shows that column too. A
+shared view:
+
+- **is named for what its rows are about**, never for an adapter: `timeseries` for the volumes of a
+  BOLD image, `dwi_timeseries` for those of a diffusion image.
+- **only stacks.** It matches columns by name, and a column that a table does not have is NULL in
+  that table's rows. It stores nothing and converts nothing.
+- **gives a column one meaning.** A reader converts to the shared name and unit before a value is
+  stored. A different measure gets a different name: HCP's `absolute_rms` is the displacement from
+  the first volume, and fMRIPrep's `rmsd` the one from the volume before. A signal is still on the
+  scale of the image that it was measured in. HCP scales each run to a mean of 10,000 and fMRIPrep
+  does not, so `csf` and `white_matter` cannot be compared between the two.
+- **refuses tables that disagree.** They have to describe images by the same `selectors`, count the
+  same thing in each row (`axis`), and declare each column they share through the same key of
+  `objects.columns`. If they do not, the run ends with an error before it writes anything.
+- **keeps what the catalog has.** A bundled adapter's table stays in the view when a later run is
+  not given that adapter. That run does not know how the table's columns are declared, so it does
+  not compare them with those of its own tables.
+
+Feeding a table to a view takes JSON alone: the table and its association in the overlay, and the
+`describes` block in the ingestion fragment.
+
 ## Backwards Compatibility
 
 - **A catalog indexed before cross-dataset links needs no re-index**: `bidslake link init <db>`
@@ -353,6 +431,16 @@ per-image `.bvec`s is legal BIDS, and `(bval_file_id, row_idx)` cannot hold twen
 **Deriving the described file from the describing file's name.** A companion file's relationship to
 its data file is the schema's statement, not something to re-derive from filenames.
 
+**HCP's motion in `fmriprep_confounds`.** It would reach `timeseries` with no change to the view. The
+table would then say that fMRIPrep computed the rows, and an overlay of fMRIPrep's would have to
+declare columns that fMRIPrep never writes.
+
+**A view for each pipeline.** `hcp_timeseries` beside `timeseries` needs no agreement between them,
+and leaves it to every query to find out which columns mean the same.
+
+**BIDS's `motion` tables for head motion.** They are for a tracking system: the channels of a device,
+at its own sampling rate. What a pipeline estimates from an image is one row for each volume.
+
 ## Open Issues
 
 - **File-level provenance (`Sources`).** The precise generalization is the BIDS `Sources` field —
@@ -369,6 +457,13 @@ its data file is the schema's statement, not something to re-derive from filenam
   re-keying. Held back so that rewiring `channel_columns`'s positional `SELECT name FROM
   motion_channels … ORDER BY row_idx` — the one place row order is load-bearing inside bidslake —
   is a deliberate change. `*_electrodes`/`coordsystem` are the multi-association case.
+- **Two bundled tables do not follow §11.** `feat_motion` has a row per volume of a BOLD image and
+  feeds no view, though its columns mean what fMRIPrep's do. `freesurfer_labels` has the names and
+  colours of regions, for which BIDS has `segmentation_lookup`. Moving either changes what existing
+  queries return.
+- **A table from a dataset's own `.bidslake/ingestion.json` leaves a shared view** when a run
+  without that file replaces it. The tables that a run keeps are the bundled ones, because those are
+  the only declarations it knows without being given them.
 - **Pseudo-files cannot be association sources on S3.** `S3FileSystem::walk` ignores `pseudo_exts`, so
   a `.ds`/`.ome.zarr` pseudo-file arrives as many object keys rather than one file.
 - **Per-row tables reference `file_registry` by convention.** `bvals`/`bvecs` declare a real

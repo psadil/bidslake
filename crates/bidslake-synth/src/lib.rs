@@ -80,7 +80,7 @@ pub use producers::paths::Listing;
 /// Which tree to build.
 ///
 /// [`Layout`](Self::Layout) is the general case and the other two are the exceptions: a layout
-/// already declares every path in its tree, so `feat` and `freesurfer` need no code here at all,
+/// already declares every path in its tree, so `feat`, `freesurfer` and `hcp` need no code here,
 /// while raw BIDS and fMRIPrep are named by entities that no layout can carry (ADR 0002 §10 — a
 /// producer with no term map cannot have a layout, and a BIDS-named producer needs no term map).
 pub enum Producer {
@@ -117,6 +117,10 @@ impl Producer {
         match self {
             Producer::Raw => Vec::new(),
             Producer::Fmriprep => vec!["fmriprep"],
+            // An HCP subject has a `recon-all` tree inside, and its tables are FreeSurfer's.
+            Producer::Layout(layout) if layout.term_map_name() == "hcp" => {
+                vec!["hcp", "freesurfer"]
+            }
             Producer::Layout(layout) => vec![layout.term_map_name()],
             Producer::Paths(_) => Vec::new(),
         }
@@ -496,6 +500,7 @@ mod tests {
     #[case::fmriprep("fmriprep")]
     #[case::freesurfer("freesurfer")]
     #[case::feat("feat")]
+    #[case::hcp("hcp")]
     fn every_producer_verifies_at_the_default_scale(#[case] name: &str) {
         let producer = producer(name);
         let adapters = producer.adapters();
@@ -522,6 +527,7 @@ mod tests {
     #[case::fmriprep("fmriprep")]
     #[case::freesurfer("freesurfer")]
     #[case::feat("feat")]
+    #[case::hcp("hcp")]
     fn the_file_count_is_linear_in_subjects(#[case] name: &str) {
         let schema = schema_with(&producer(name).adapters());
         let counts: Vec<usize> = [1usize, 2, 4]
@@ -585,7 +591,7 @@ mod tests {
     /// adapter means this test does not depend on that staying true.
     #[test]
     fn every_overlay_suffix_is_emitted_by_some_producer() {
-        let names = ["fmriprep", "freesurfer", "feat"];
+        let names = ["fmriprep", "freesurfer", "feat", "hcp"];
         let base = suffix_values(Schema::load(None).unwrap());
 
         let mut added = std::collections::BTreeSet::new();

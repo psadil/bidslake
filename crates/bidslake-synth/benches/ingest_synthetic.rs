@@ -97,61 +97,78 @@ fn bench_ingest_raw_tables(c: &mut Criterion) {
 /// measured one. Both existing benchmark files build a base schema, so a FreeSurfer or FEAT
 /// tree routed nowhere: the term-map dispatch, the `read`-disposition content readers and the
 /// batched writes that serve them had no regression guard at all.
-fn adapter_schema(name: &str) -> Schema {
-    let overlays: Vec<AppliedOverlay> = bids_schema::overlay::bundled_overlay(name)
-        .map(|content| AppliedOverlay {
-            source: name.to_string(),
-            content,
+fn adapter_schema(adapters: &[&str]) -> Schema {
+    let overlays: Vec<AppliedOverlay> = adapters
+        .iter()
+        .filter_map(|name| {
+            Some(AppliedOverlay {
+                source: (*name).to_string(),
+                content: bids_schema::overlay::bundled_overlay(name)?,
+            })
         })
-        .into_iter()
         .collect();
-    let term_maps: Vec<TermMap> = bundled_term_map(name).into_iter().collect();
+    let term_maps = bundled_term_maps(adapters);
     let mut sources = vec![bids_schema::bundled_ingestion_source("base").expect("base ingestion")];
-    if let Some(ing) = bids_schema::bundled_ingestion_source(name) {
-        sources.push(ing);
-    }
+    sources.extend(
+        adapters
+            .iter()
+            .filter_map(|name| bids_schema::bundled_ingestion_source(name)),
+    );
     let ingestion = Ingestion::from_sources(&sources).expect("ingestion merges");
     Schema::load_full(None, &overlays, ingestion, &term_maps).expect("adapter schema loads")
 }
 
-/// Ingest a layout tree through its adapter, as `bidslake index --adapter <name>` does.
-fn ingest_adapter_once(path: &Path, schema: &Schema, term_map_name: &str) {
+fn bundled_term_maps(adapters: &[&str]) -> Vec<TermMap> {
+    adapters
+        .iter()
+        .filter_map(|n| bundled_term_map(n))
+        .collect()
+}
+
+/// Ingest a layout tree through its adapters, as `bidslake index --adapter <name>` does.
+fn ingest_adapter_once(path: &Path, schema: &Schema, adapters: &[&str]) {
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     rt.block_on(async {
         let db = BidsDb::new(":memory:").expect("open db");
         db.create_tables(schema).expect("create tables");
         let fs = Box::new(LocalFileSystem::new(path.to_path_buf()));
-        // Rebuilt per iteration rather than cloned: `TermMap` is not `Clone`, and loading a
-        // bundled one is a parse of a small document that the measured ingest dwarfs.
-        let term_maps: Vec<TermMap> = bundled_term_map(term_map_name).into_iter().collect();
-        let mut parser =
-            BidsParser::new(fs, None, schema.clone(), None, true, true).with_term_maps(term_maps);
+        // Rebuilt per iteration, because `TermMap` is not `Clone`. An ingest compiles its maps
+        // too, so this is part of what is measured: about 50 ms for `hcp`, whose map has more than
+        // 300 patterns, and next to nothing for the others.
+        let mut parser = BidsParser::new(fs, None, schema.clone(), None, true, true)
+            .with_term_maps(bundled_term_maps(adapters));
         parser.parse(&db).await.expect("parse");
     });
 }
 
-/// A FreeSurfer `recon-all` tree read through the `freesurfer` adapter.
+/// A FreeSurfer `recon-all` tree and an HCP one, each read through its adapters.
 ///
 /// The shape this covers that nothing else does: every file is claimed by a term map rather
-/// than by a BIDS filename, and the `.stats` files are `read` in Rust and written through the
-/// content-reader path — which is per-file work that the BIDS tabular path never touches.
-fn bench_ingest_freesurfer_adapter(c: &mut Criterion) {
-    let schema = adapter_schema("freesurfer");
-    let dir = tempfile::tempdir().expect("tempdir");
-    let layout = bids_schema::layout::bundled_layout("freesurfer").expect("bundled layout");
-    let manifest = Plan::producer(Producer::Layout(Box::new(layout)))
-        .scale(Scale {
-            subjects: 8,
-            ..Scale::default()
-        })
-        .write(dir.path(), &schema)
-        .expect("writes");
-
+/// than by a BIDS filename, and tables are `read` in Rust and written through the content-reader
+/// path — which is per-file work that the BIDS tabular path never touches. HCP adds the links from
+/// a run's motion and events to its images, and a term map seven times the size of FreeSurfer's.
+fn bench_ingest_adapters(c: &mut Criterion) {
     let mut group = c.benchmark_group("ingest_adapter");
     group.sample_size(10);
-    group.bench_function(format!("freesurfer_{}files", manifest.files.len()), |b| {
-        b.iter(|| ingest_adapter_once(dir.path(), &schema, "freesurfer"))
-    });
+    for name in ["freesurfer", "hcp"] {
+        let layout = bids_schema::layout::bundled_layout(name).expect("bundled layout");
+        let producer = Producer::Layout(Box::new(layout));
+        let adapters: Vec<String> = producer.adapters().iter().map(|a| a.to_string()).collect();
+        let adapters: Vec<&str> = adapters.iter().map(String::as_str).collect();
+        let schema = adapter_schema(&adapters);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let manifest = Plan::producer(producer)
+            .scale(Scale {
+                subjects: 8,
+                ..Scale::default()
+            })
+            .write(dir.path(), &schema)
+            .expect("writes");
+
+        group.bench_function(format!("{name}_{}files", manifest.files.len()), |b| {
+            b.iter(|| ingest_adapter_once(dir.path(), &schema, &adapters))
+        });
+    }
     group.finish();
 }
 
@@ -159,6 +176,6 @@ criterion_group!(
     benches,
     bench_ingest_wide_tabular,
     bench_ingest_raw_tables,
-    bench_ingest_freesurfer_adapter
+    bench_ingest_adapters
 );
 criterion_main!(benches);

@@ -137,7 +137,8 @@ pub fn load_overlay(path: &Path) -> Result<Value, OverlayError> {
 /// `--adapter` flag (e.g. `--adapter fmriprep`), which loads this overlay together with
 /// whatever term map and ingestion fragment are bundled under the same name; `--overlay`
 /// takes file paths only. Kept alongside [`bundled_overlay`] so the two never drift.
-pub const BUNDLED_OVERLAY_NAMES: &[&str] = &["fmriprep", "mriqc", "qsiprep", "freesurfer", "feat"];
+pub const BUNDLED_OVERLAY_NAMES: &[&str] =
+    &["fmriprep", "mriqc", "qsiprep", "freesurfer", "feat", "hcp"];
 
 /// The overlay applied to *every* load of the embedded schema, whoever the caller is.
 ///
@@ -185,6 +186,7 @@ pub fn bundled_overlay(name: &str) -> Option<Value> {
         "qsiprep" => include_str!("../data/overlays/qsiprep.json"),
         "freesurfer" => include_str!("../data/overlays/freesurfer.json"),
         "feat" => include_str!("../data/overlays/feat.json"),
+        "hcp" => include_str!("../data/overlays/hcp.json"),
         _ => return None,
     };
     Some(serde_json::from_str(raw).expect("bundled overlay must be valid JSON"))

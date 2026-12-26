@@ -25,8 +25,8 @@ but the data files. Its CLI subcommands are stubs that return "not yet implement
   root's integrity, and `transcode` *(stub)* changes the on-disk storage format (e.g. `.nii.gz` →
   `.nii.zst`).
 - **Beyond BIDS.** The opaque-files-plus-SQL-catalog model is not BIDS-specific, and the read-only
-  half already works: an adapter makes a `recon-all` or FEAT tree queryable by BIDS concept beside
-  the data it came from ([ADR 0002](adr/0002-adapters-and-layouts.md)). What is still ahead is
+  half already works: an adapter makes a `recon-all`, FEAT or HCP tree queryable by BIDS concept
+  beside the data it came from ([ADR 0002](adr/0002-adapters-and-layouts.md)). What is still ahead is
   bringing such a tree under *management*, where bidslake owns its storage rather than only reading
   it.
 

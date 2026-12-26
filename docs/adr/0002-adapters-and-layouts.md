@@ -11,13 +11,13 @@ Requires: 0001
 
 ## Abstract
 
-bidslake knows a data producer — FreeSurfer, FSL's FEAT/MELODIC/FIX, fMRIPrep — as a *named bundle*
-of small, separately validated documents rather than as code. Four face the read direction and are
-resolved by `--adapter <name>`: an overlay supplies vocabulary, a BEP-043 term map projects a path
-onto BIDS concepts, an ingestion fragment says what bidslake does with the file, and a descriptions
-file says what the term map's `desc` labels mean. The fifth faces the write direction: a layout
-names the slots — *roles* — of a tree a pipeline is about to produce, and is checked against the
-term map that reads that tree back.
+bidslake knows a data producer — FreeSurfer, FSL's FEAT/MELODIC/FIX, fMRIPrep, the HCP pipelines —
+as a *named bundle* of small, separately validated documents rather than as code. Four face the
+read direction and are resolved by `--adapter <name>`: an overlay supplies vocabulary, a BEP-043
+term map projects a path onto BIDS concepts, an ingestion fragment says what bidslake does with the
+file, and a descriptions file says what the term map's `desc` labels mean. The fifth faces the write
+direction: a layout names the slots — *roles* — of a tree a pipeline is about to produce, and is
+checked against the term map that reads that tree back.
 
 ## Motivation
 
@@ -91,6 +91,50 @@ fragment's main job is `ignore`, discriminating *within* a directory, since `mc/
 863 files walked, 404 kept, 0 unmatched by the term map. The keeper in `mc/` is the motion trace,
 and it is `read` rather than `catalog` — `matrix` turns it into `feat_motion` — so 27 of those 404
 are rows rather than paths.
+
+### On a tree that holds several producers' files
+
+An HCP subject folder has raw scans, preprocessed volumes, surfaces, CIFTI files, ICA and task
+results in it, and a whole `recon-all` tree. FEAT's tree tests what to leave out. This one tests how
+much a term map can say.
+
+**The labels are fMRIPrep's wherever fMRIPrep writes the same kind of file.** HCP's
+`T1w_acpc_dc_restore.nii.gz` is a T1w image with `desc=preproc`, and its grayordinate runs have
+`space=fsLR` and `den=91k`, so one query finds the files of both pipelines. Where there is no such
+counterpart, `desc` keeps HCP's own wording, less the punctuation that a BIDS label cannot have
+(`MSMAllhp2000clean`), and the suffix is BEP-011's if it has one: a `MyelinMap` is a `T1wT2wratio`.
+
+Three kinds of file are exceptions:
+
+- A run's `_SBRef` has the suffix `sbref`, because it is the scanner's single-band image. fMRIPrep
+  calls the reference image of a run `boldref`, whatever it is made from.
+- HCP has the surfaces on the `32k` and `59k` meshes twice, and only `space` can tell them apart.
+  Those in `MNINonLinear/`, with MNI coordinates, have `space=fsLR`, like the CIFTI files beside
+  them. Those in `T1w/`, with the subject's own coordinates, have `space=T1w`. fMRIPrep writes only
+  the second kind, and labels it `space-fsLR`.
+- The `.dscalar.nii` maps of thickness, curvature and sulcal depth have the density of their mesh,
+  `den=32k` or `den=59k`, as in HCP's names. fMRIPrep's documentation has `den-32k` too, but the
+  files that fMRIPrep writes have the density of the whole CIFTI file, `91k` or `170k`.
+
+**In bidslake, a mapping cannot compose a label.** It states a label whole, as a literal, or copies
+one piece of the path, as a capture. BEP-043 can also build a value from several captures, which
+bidslake does not support yet (*Open Issues*). So nothing joins `_MSMAll` and `_hp2000_clean` into
+one `desc`, each such combination is a mapping of its own, and `hcp` has 363 where `freesurfer` has
+44. That is cheap. In a release build the set compiles in 20 ms and labels a path in about 1.5 µs,
+measured over the 49,577 files of two Young Adult subjects.
+
+**Two of its entities are new to the overlays, and neither is an invention.** The contrast and the
+statistic are all that tells the maps of a second-level FEAT analysis apart. nilearn puts both in
+the names of its own maps (`contrast-…_stat-…_statmap.nii.gz`), and the draft BEP-041 has the same
+two entities. So `hcp` declares `contrast`, `stat` and the suffix `statmap`. The label of `stat` is
+FSL's name for the file, less its number and punctuation (`cope`, `varcope`, `tdoft`), because that
+is what somebody who knows FEAT's output looks for.
+
+**What BIDS has no concept for stays in the path.** HCP copies a field map into the folder of every
+run that uses it, and the copies have the same labels. In Young Adult, so have field maps that were
+scanned at different times. What HCP makes of a field map for one run (`PhaseOne`, `PhaseTwo`) has
+the same labels as for the run in the other direction. As with FIX's thresholds, only `file_path`
+tells them apart.
 
 ### On the schema deciding and the engines executing
 
@@ -217,7 +261,9 @@ naming the pointer that drifted. A paraphrase would turn that clean deletion int
 This is also the answer to *what may an overlay declare* that the Rejected Ideas below leave
 implicit. The bar is not the kind of term — it is whether the term is bidslake's invention. An
 entity for FIX's training set is refused because BIDS has no such concept and is not getting one;
-BEP-011's suffixes are adopted, unchanged, because BIDS is adopting them.
+BEP-011's suffixes are adopted, unchanged, because BIDS is adopting them. An entity passes in the
+same way if other tools already write it: fMRIPrep's `from` and `to`, nilearn's `contrast` and
+`stat`.
 
 Declaring `rules.files` surfaced that the validator was choosing rules on incomplete evidence.
 `SuffixRule::match_context` identifies a rule by suffix alone — faithfully, since the reference
@@ -300,6 +346,13 @@ walk reaches those files — it prunes no directory as opaque, unlike the valida
 `sourcedata/freesurfer/` prefix defeats the anchor. Such a tree is indexed as its own dataset under
 its own `--dataset-id`, and both accumulate in one database.
 
+A producer that always keeps the nested tree in the same place can label it in its own term map. HCP
+has each subject's `recon-all` tree at `T1w/<subject>/`, and the `hcp` map gives those files the
+labels that the `freesurfer` map gives them at the top of a dataset. It also knows the tables that
+FreeSurfer 5.3 writes and version 6 no longer does, such as `lh.BA.stats`. The tables and the rules
+that read them are still `freesurfer`'s, and apply because they select by concept. So an HCP run
+names both adapters. A run without `hcp` reads none of the FreeSurfer files in such a dataset.
+
 `TermMap::classify(rel_path) -> Option<FileFacts>` is the analog of `read_entities` for a path with
 no BIDS name. It is IO-free and shared, which is what lets the validator use it too (§7). What the
 catalog stores of a projection, and how a registry column falls back to it, is
@@ -315,18 +368,26 @@ Three dispositions, chosen by the first matching rule:
 - **ignore** — skip it entirely, and record nothing. The declarative `.bidsignore` override, and the
   one disposition that yields no registry row.
 
+A file that no rule matches has a registry row too, with no `status`.
+
 `crates/bids-schema/data/ingestion/base.json` is the BIDS default and is applied on every ingest; an
-adapter contributes a fragment merged onto it. Rules select with the BIDS selector-expression
-language over *projected* concepts, reusing the evaluator `Tabular::route` uses, so even bidslake's
-private layer refers back to the BIDS schema rather than inventing a vocabulary. Per-table policy
-lives beside the rules: `concepts` (which BIDS concepts a reader's table materializes as physical
-columns), `ordered` (whether source row order is load-bearing), `undeclared` (see
+adapter contributes a fragment merged onto it. The fragment's rules come after those of `base.json`,
+and several adapters' come in the order in which the run names them. That order matters only where a
+rule is broad. `feat` ends by cataloging everything in `func` and `anat`, which leaves nothing for
+the readers of an adapter named after it, so `feat` is named last.
+
+Rules select with the BIDS selector-expression language over the `path` and the *projected*
+concepts, reusing the evaluator `Tabular::route` uses, so even bidslake's private layer refers back
+to the BIDS schema rather than inventing a vocabulary. Per-table policy lives beside the rules:
+`concepts` (which BIDS concepts a reader's table materializes as physical columns), `ordered`
+(whether source row order is load-bearing), `undeclared` (see
 [ADR 0004](0004-undeclared-column-policy.md)), and `describes` (which association fans a table's
 rows out to the data files they are about).
 
 Rules key on the *projected* `suffix` rather than on a computed extension, and that is load-bearing:
 `filename_extension` uses BIDS first-dot semantics, so `lh.aparc.stats` has extension
-`.aparc.stats`, not `.stats`.
+`.aparc.stats`, not `.stats`. A term map that captures the extension (§2) says `.stats`, and the
+same rule has to select the file under either.
 
 ### 4. The schema decides; the existing engines execute
 
@@ -354,6 +415,12 @@ first appears: not "the table depends on the contents" but "one file holds two p
 tables, so `fs_stats` states that one name. It stays a reader for a second reason too: its column
 names are in the file, on the `# ColHeaders` line, and matching them by name survives a FreeSurfer
 release reordering a column where positions would quietly mis-assign.
+
+**A reader can take columns from the files beside the one it reads.** HCP writes a run's six motion
+parameters to one file and four more measures, one column each, to four others. The rule matches the
+first. Its reader, `hcp_confounds`, names the rest (`ContentReader::siblings`) and is given their
+contents too. It has to name them before any file is parsed, which is what lets bidslake fetch them
+in parallel with everything else it reads. The rows are keyed by the file that the rule matched.
 
 Two structural guards bound the dispatch. Primary data files are recognized by structure
 (`is_primary_data` over the parent datatype) and short-circuit *before* it, so imaging files are
@@ -396,7 +463,7 @@ catalog open and no data on disk.
 
 A role carries a `Template` (a POSIX path relative to a unit's output root, with `{name}`
 placeholders), optional `Concepts` (`datatype`/`suffix`) and `Entities` that the term map must
-project onto the rendered path, and a `Description` for humans. `feat` declares 23. Role names are
+project onto the rendered path, and a `Description` for humans. `feat` declares 28. Role names are
 the consumer API — `out["highres2standard_mat"]` — and the unit of reuse: the same name means the
 same slot across every tool, script and document that speaks about the tree.
 
@@ -442,7 +509,8 @@ FROM all_files f JOIN descriptions d
   ON d.dataset_id = f.dataset_id AND d.desc_id = 'desc-' || f."desc";
 ```
 
-The file is optional.
+The file is optional. `hcp` is the bundle that has one, and a test holds it to exactly one row for
+each label that its map can give.
 
 ## Backwards Compatibility
 
@@ -516,8 +584,12 @@ at first, so this is a removal and not a road not taken. An entity BIDS does not
 catalog's concept space past BIDS and earns a per-read `COALESCE` on a column only that overlay's
 schema emits — for a training set no label could hold anyway, and for two discriminators whose one
 queryable distinction fits in `desc` (*On what a FEAT filename can become*). What the overlays do keep
-declaring is suffixes, extensions and columns — vocabulary for a file's *shape*, each already current
-in the derivative ecosystem (`xfm`, `boldref`, `mixing`, `timeseries`).
+declaring is already current in the derivative ecosystem: suffixes, extensions and columns for a
+file's *shape* (`xfm`, `boldref`, `mixing`, `timeseries`), and entities that other tools write
+(`from`, `to`, `contrast`, `stat`).
+
+**A description on each mapping.** BEP-043's `Metadata` has room for one, but a label is given by
+many mappings, `preproc` by 11 of `hcp`'s, and each would repeat the text.
 
 **`{name}` placeholders inside a role's `Entities`, interpolated from `Bindings` at load time.** Five
 lines in `validate_round_trip`, and the round trip would then check `desc == {training}` under each
@@ -529,12 +601,22 @@ need it is rejected above.
 
 - BEP-043 has not settled between PCRE and `{var}`. If it settles on `{var}`, the bundled term maps
   need a rewrite, versioned by `BIDSMapVersion`; the engine boundary is small.
+- **BEP-043 fills captures into values, and bidslake does not.** A `{NAME}` in a value of
+  `Entities`, `Concepts` or `Metadata` stands for what the template's group of that name captured.
+  bidslake takes such a value as it is written, and says nothing. A `desc` of
+  `{ALIGNMENT}{CLEANING}` could do the work of many of `hcp`'s 363 mappings. As matching is cheap
+  already, that would save lines in a file. What matters more is that a term map written for another
+  tool may need it.
 - Selecting the file that fills a role has no home. It cannot be the layout — a role describes its
   destination, not its source (*On roles as destinations, not sources*) — and no other document
   currently declares it.
-- `feat` and `freesurfer` are the only layouts. fMRIPrep, MRIQC and QSIPrep have read-side
+- `feat`, `freesurfer` and `hcp` are the only layouts. fMRIPrep, MRIQC and QSIPrep have read-side
   artifacts but no write direction, so code producing files in their conventions still hardcodes
   paths.
+- **A broad rule hides the adapters named after it, and nothing says so.** With `feat` before
+  `freesurfer` (§3), `freesurfer_aseg` is empty and the run reports no problem. `feat`'s last rule
+  could be limited to the paths of a FEAT tree, or a run could warn about a rule that an earlier one
+  leaves nothing to match.
 - **`invalidLocation` is the fourth `ruleCheck` and has no counterpart here**, so nothing asserts
   that a file's `sub-`/`ses-` entities agree with the directories it sits in. Same shape as the two
   that were added, and wants its own corpus measurement.

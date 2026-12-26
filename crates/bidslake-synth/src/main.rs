@@ -27,7 +27,7 @@ struct Cli {
     out: PathBuf,
 
     /// What to build: `raw`, `fmriprep`, or the name of a bundled layout (`feat`,
-    /// `freesurfer`). Repeatable; each producer gets its own subdirectory under `out`. `raw` is
+    /// `freesurfer`, `hcp`). Repeatable; each producer gets its own subdirectory under `out`. `raw` is
     /// built if this, `--layout` and `--paths` are all left out.
     #[arg(long = "producer")]
     producers: Vec<String>,
