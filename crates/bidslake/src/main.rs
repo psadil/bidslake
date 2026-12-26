@@ -106,23 +106,32 @@ enum Commands {
         /// For a pipeline or layout bidslake already knows, use `--adapter <name>`.
         ///
         /// Name the same overlays when you index a dataset again. Leaving one out removes the
-        /// rows that it had added for the dataset's files; the run lists them.
+        /// rows that it had added for the dataset's files; the run lists them. It does not list
+        /// the values of columns that the overlay had added to a table of BIDS. They move to the
+        /// table's `other_data`.
         #[arg(long = "overlay")]
         overlay: Vec<String>,
 
         /// Everything bidslake bundles for a data producer, by name (`fmriprep`,
-        /// `mriqc`, `qsiprep`, `freesurfer`, `feat`, `dcmstack`): any of a schema overlay
+        /// `mriqc`, `qsiprep`, `freesurfer`, `feat`, `hcp`, `dcmstack`): any of a schema overlay
         /// (vocabulary), a BEP-043 term map (path→concept projection, for layouts whose
-        /// filenames carry no BIDS entities), and an ingestion fragment (read/catalog
-        /// policy). Which of the three exist varies by producer. Repeatable.
+        /// filenames carry no BIDS entities), an ingestion fragment (read/catalog policy), and
+        /// descriptions of the `desc` labels that the term map gives. Which of the four exist
+        /// varies by producer. Repeatable.
+        ///
+        /// Where two adapters have a rule for one file, the adapter named first decides. Name
+        /// `feat` last: its rules list every functional or anatomical file that they do not
+        /// read, so nothing named after it gets to read one.
         ///
         /// The set describes the CATALOG, not the dataset being added. Name every adapter
-        /// the catalog uses on every run and order stops mattering: a run needing the term-map
-        /// projection column an existing registry lacks is refused rather than silently
-        /// dropping it, and a run *narrower* than the catalog redefines the `all_files` view
-        /// without the concepts the wider one added. Indexing a dataset again without one of
-        /// its adapters also removes the rows that the adapter had added for the dataset's files;
-        /// the run lists them.
+        /// the catalog uses on every run, and the order of the runs stops mattering: a run
+        /// needing the term-map projection column an existing registry lacks is refused rather
+        /// than silently dropping it, and a run *narrower* than the catalog redefines the
+        /// `all_files` view without the concepts the wider one added. Indexing a dataset again
+        /// without one of its adapters also removes the rows that the adapter had added for the
+        /// dataset's files; the run lists them. It does not list the values of columns that the
+        /// adapter had added to a table of BIDS, such as MRIQC's metrics in `sidecars`. They
+        /// move to `other_data`.
         #[arg(long = "adapter")]
         adapter: Vec<String>,
 
@@ -142,9 +151,11 @@ enum Commands {
         ///
         /// Those two columns are what lets a consumer ask "has this changed since I looked"
         /// — a workflow engine's staleness check, and what `verify` compares against. They
-        /// cost nothing on S3 (the object listing already carries both) and roughly two
-        /// microseconds per file locally; the stats are issued concurrently so that a
-        /// parallel filesystem's per-file latency is overlapped rather than paid in turn.
+        /// cost roughly two microseconds per file locally; the stats are issued concurrently
+        /// so that a parallel filesystem's per-file latency is overlapped rather than paid in
+        /// turn. On S3 the files are listed a second time for them, which takes up to as long as
+        /// listing their names did. This option does not change that, because the sizes save a
+        /// request for each table that is read.
         ///
         /// Mostly here for measuring what that pass costs. With it, `size_bytes` and
         /// `mtime_ns` are NULL, and `verify` falls back to checking presence alone.
@@ -184,7 +195,8 @@ enum Commands {
         /// on NFS. More is not always faster: past the point that server saturates, extra
         /// concurrent requests queue and the walk gets slower, so on a busy shared mount this
         /// wants turning **down**. Tune it by bisection with `BIDSLAKE_TIMING=1` and watch the
-        /// `walk` and `stat` lines.
+        /// `walk` and `stat` lines. On S3 it is for the file sizes alone, because the names come
+        /// from one listing.
         ///
         /// `BIDSLAKE_METADATA_CONCURRENCY` sets the same thing per site, and is also what
         /// tunes a `bids-validator` run, which walks the same trees but has no flags of its
@@ -909,7 +921,8 @@ fn bundled_artifact_names() -> Vec<&'static str> {
 }
 
 /// Resolve each `--adapter` bundled name into whatever bidslake ships under it,
-/// validating each artifact against its metaschema.
+/// validating each artifact against its metaschema. A term map brings along the adapter's
+/// descriptions of its `desc` labels, if it has any.
 ///
 /// **All three artifacts are optional**; a name resolves if at least one exists.
 /// ADR 0002 introduced adapters for standardized non-BIDS layouts, where all three
@@ -1054,6 +1067,8 @@ async fn run_indexer(
     .with_declared_sources(declared_sources);
 
     parser.parse(&db).await?;
+    // It holds the path of every file, and the commit can need memory of its own.
+    drop(parser);
     {
         // The commit is where a file-backed catalog is actually written and fsynced,
         // and on a network-hosted database that is not a rounding error — so it is

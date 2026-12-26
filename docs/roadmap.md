@@ -25,8 +25,8 @@ but the data files. Its CLI subcommands are stubs that return "not yet implement
   root's integrity, and `transcode` *(stub)* changes the on-disk storage format (e.g. `.nii.gz` →
   `.nii.zst`).
 - **Beyond BIDS.** The opaque-files-plus-SQL-catalog model is not BIDS-specific, and the read-only
-  half already works: an adapter makes a `recon-all` or FEAT tree queryable by BIDS concept beside
-  the data it came from ([ADR 0002](adr/0002-adapters-and-layouts.md)). What is still ahead is
+  half already works: an adapter makes a `recon-all`, FEAT or HCP tree queryable by BIDS concept
+  beside the data it came from ([ADR 0002](adr/0002-adapters-and-layouts.md)). What is still ahead is
   bringing such a tree under *management*, where bidslake owns its storage rather than only reading
   it.
 
@@ -74,9 +74,10 @@ rewrite transiently needs twice the disk, and a first index has nothing to recla
 ## S3
 
 Ingesting a dataset straight from S3 works end-to-end, all of it through DuckDB's `httpfs`
-extension and in the default build: one flat listing for the keys, sizes and modification times;
-Rust-side reads (JSON sidecars, `.bval`/`.bvec`, TSV headers) issued concurrently on pooled
-connections to overlap network latency; and `read_csv` opening `s3://` directly, served from the
-bytes the header read already fetched. Remaining gaps are minor: dataset-embedded overlay auto-discovery
-(`.bidslake/overlay.json`) is skipped for remote inputs, and the S3 integration tests are
-network-gated (`#[ignore]`, run with `cargo test --test s3_ingest -- --ignored`).
+extension and in the default build: one flat listing for the names, and further ones side by side for
+sizes and modification times; Rust-side reads (JSON sidecars, `.bval`/`.bvec`, TSV headers) issued
+concurrently on pooled connections to overlap network latency; and `read_csv` opening `s3://`
+directly, served from the bytes the header read already fetched. Remaining gaps are minor:
+dataset-embedded overlay auto-discovery (`.bidslake/overlay.json`) is skipped for remote inputs, and
+the S3 integration tests are network-gated (`#[ignore]`, run with
+`cargo test --test s3_ingest -- --ignored`).

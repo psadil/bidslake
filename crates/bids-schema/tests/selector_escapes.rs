@@ -115,7 +115,7 @@ fn every_match_pattern_compiles() {
         }
     }
     assert_eq!(
-        checked, 4,
+        checked, 16,
         "bundled match() patterns checked; update when adding rules"
     );
 }

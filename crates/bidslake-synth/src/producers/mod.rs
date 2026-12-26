@@ -1,9 +1,10 @@
 //! The per-producer path recipes.
 //!
 //! [`layout`] is the general one and needs no recipe at all: a layout document already declares
-//! every path in its tree, so the driver renders each role under each example and is done. The
-//! other two are here because their trees are named by BIDS entities, and a layout cannot carry
-//! those — ADR 0002 §10 ties a layout to a term map, and a BIDS-named producer has none.
+//! every path in its tree, so the driver renders each role under each example and is done.
+//! [`paths`] needs none either, because it is given the paths. The other two are here because
+//! their trees are named by BIDS entities, and a layout cannot carry those — ADR 0002 §10 ties a
+//! layout to a term map, and a BIDS-named producer has none.
 //!
 //! [`raw`] is the one that genuinely enumerates the schema: `rules.files.raw` says which
 //! suffix, extension and datatype go together, and `rules.tabular_data` says what goes in each
@@ -14,6 +15,8 @@
 
 pub mod fmriprep;
 pub mod layout;
+pub mod paths;
+mod projected;
 pub mod raw;
 
 use std::collections::BTreeMap;
@@ -52,9 +55,9 @@ pub(crate) fn derivative_description(name: &str, tool: &str, version: &str) -> S
 /// A README, which `rules.files.common.core` recommends and every real dataset carries.
 pub(crate) fn readme(name: &str) -> String {
     format!(
-        "# {name}\n\nA synthetic tree written by `bidslake-synth`. Every imaging file is empty:\n\
-         indexing never opens one, which is what lets a hundred-thousand-file tree cost seconds\n\
-         and almost no disk.\n"
+        "# {name}\n\nA synthetic tree written by `bidslake-synth`. Every image is a header and a\n\
+         few voxels: indexing never opens one, which is what lets a hundred-thousand-file tree\n\
+         cost seconds and almost no disk.\n"
     )
 }
 

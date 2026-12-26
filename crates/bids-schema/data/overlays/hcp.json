@@ -1,0 +1,297 @@
+{
+  "objects": {
+    "entities": {
+      "contrast": {
+        "name": "contrast",
+        "display_name": "Contrast",
+        "description": "The contrast that a statistical map is of, by the number or name its analysis gave it (e.g. `contrast-11` for FSL's `cope11`). Only applicable to derivative data.\n",
+        "type": "string",
+        "format": "label"
+      },
+      "stat": {
+        "name": "stat",
+        "display_name": "Statistic",
+        "description": "The statistic that a map holds, by the name its software gave it (e.g. `stat-cope`, `stat-zstat`). Only applicable to derivative data.\n",
+        "type": "string",
+        "format": "label"
+      },
+      "from": {
+        "name": "from",
+        "display_name": "From",
+        "description": "The source space or reference of a spatial transform (e.g. `from-T1w`). Only applicable to derivative data.\n",
+        "type": "string",
+        "format": "label"
+      },
+      "to": {
+        "name": "to",
+        "display_name": "To",
+        "description": "The target space or reference of a spatial transform (e.g. `to-MNI152NLin2009cAsym`). Only applicable to derivative data.\n",
+        "type": "string",
+        "format": "label"
+      },
+      "mode": {
+        "name": "mode",
+        "display_name": "Mode",
+        "description": "The interpretation of a transform file (e.g. `mode-image`). Only applicable to derivative data.\n",
+        "type": "string",
+        "format": "label"
+      },
+      "parc": {
+        "name": "parc",
+        "display_name": "Parc",
+        "description": "FreeSurfer cortical parcellation atlas.",
+        "type": "string",
+        "format": "label"
+      }
+    },
+    "suffixes": {
+      "statmap": {
+        "value": "statmap",
+        "display_name": "Statistical map",
+        "description": "A map of one statistic of a fitted model, such as a contrast's effect size or z statistic.\n"
+      },
+      "timeseries": {
+        "value": "timeseries",
+        "display_name": "Time series",
+        "description": "A tabular file whose rows are ordered samples in register with an associated time series (e.g. fMRIPrep confounds, one row per functional volume).\n"
+      },
+      "xfm": {
+        "value": "xfm",
+        "display_name": "Transformation",
+        "description": "A spatial transform mapping one space to another, typically named with `from-`, `to-`, and `mode-` entities.\n"
+      },
+      "boldref": {
+        "value": "boldref",
+        "display_name": "BOLD reference image",
+        "description": "A single 3D volume used as the reference for a BOLD run.\n"
+      },
+      "mixing": {
+        "value": "mixing",
+        "display_name": "Mixing matrix",
+        "description": "The mixing matrix of a decomposition: one column per component, one row per volume of the decomposed time series.\n"
+      },
+      "components": {
+        "value": "components",
+        "display_name": "Component maps",
+        "description": "The spatial maps of a decomposition, concatenated along a component axis.\n"
+      },
+      "classification": {
+        "value": "classification",
+        "display_name": "Component classification",
+        "description": "A labelling of a decomposition's components (e.g. signal versus noise), produced automatically or by a rater.\n"
+      },
+      "spectrum": {
+        "value": "spectrum",
+        "display_name": "Component power spectra",
+        "description": "The power spectra of a decomposition's components: one column per component, one row per frequency bin.\n"
+      },
+      "metrics": {
+        "value": "metrics",
+        "display_name": "Component metrics",
+        "description": "Scalar metrics describing a decomposition's components, one row per component (e.g. MELODIC's explained-variance table, FIX's classifier features).\n"
+      },
+      "design": {
+        "value": "design",
+        "display_name": "Analysis design",
+        "description": "The settings an analysis was configured with, in the producer's own format (e.g. FSL FEAT's `design.fsf`, whose `set fmri(...)` lines FIX reads for the highpass cutoff).\n"
+      },
+      "segstats": {
+        "value": "segstats",
+        "display_name": "segstats",
+        "description": "Per-structure volumetric segmentation statistics (aseg/wmparc)."
+      },
+      "parcstats": {
+        "value": "parcstats",
+        "display_name": "parcstats",
+        "description": "Per-region cortical parcellation morphometry (aparc family)."
+      },
+      "fslabels": {
+        "value": "fslabels",
+        "display_name": "fslabels",
+        "description": "FreeSurfer color lookup table (id -> name/RGBA)."
+      }
+    },
+    "extensions": {
+      "dtseriesnii": {
+        "value": ".dtseries.nii",
+        "display_name": "CIFTI-2 Dense Data Series File",
+        "description": "A CIFTI-2 dense data series file.\n\nThis extension may only be used in derivative datasets.\n"
+      },
+      "ptseriesnii": {
+        "value": ".ptseries.nii",
+        "display_name": "CIFTI-2 Parcellated Data Series File",
+        "description": "A CIFTI-2 parcellated data series file.\n\nThis extension may only be used in derivative datasets.\n"
+      },
+      "pscalarnii": {
+        "value": ".pscalar.nii",
+        "display_name": "CIFTI-2 Parcellated Scalar File",
+        "description": "A CIFTI-2 parcellated scalar file.\n\nThis extension may only be used in derivative datasets.\n"
+      },
+      "dconnnii": {
+        "value": ".dconn.nii",
+        "display_name": "CIFTI-2 Dense Connectivity File",
+        "description": "A CIFTI-2 dense connectivity file.\n\nThis extension may only be used in derivative datasets.\n"
+      },
+      "pconnnii": {
+        "value": ".pconn.nii",
+        "display_name": "CIFTI-2 Parcellated Connectivity File",
+        "description": "A CIFTI-2 parcellated connectivity file.\n\nThis extension may only be used in derivative datasets.\n"
+      },
+      "sdseriesnii": {
+        "value": ".sdseries.nii",
+        "display_name": "CIFTI-2 Scalar Data Series File",
+        "description": "A CIFTI-2 scalar data series file.\n\nThis extension may only be used in derivative datasets.\n"
+      },
+      "mat": {
+        "value": ".mat",
+        "display_name": "FSL affine transform",
+        "description": "A plain-text 4x4 affine matrix in FSL's convention, as written by `flirt` and `convert_xfm`.\n"
+      },
+      "fsf": {
+        "value": ".fsf",
+        "display_name": "FEAT setup file",
+        "description": "FSL FEAT's plain-text design file: one `set fmri(<key>) <value>` Tcl assignment per line.\n"
+      },
+      "stats": {
+        "value": ".stats",
+        "display_name": ".stats",
+        "description": "FreeSurfer statistics table."
+      },
+      "ctab": {
+        "value": ".ctab",
+        "display_name": ".ctab",
+        "description": "FreeSurfer color lookup table."
+      }
+    },
+    "columns": {
+      "trans_x__confounds": {
+        "name": "trans_x",
+        "display_name": "Translation (x)",
+        "description": "Estimated framewise translation along the x axis (mm).\n",
+        "type": "number"
+      },
+      "trans_y__confounds": {
+        "name": "trans_y",
+        "display_name": "Translation (y)",
+        "description": "Estimated framewise translation along the y axis (mm).\n",
+        "type": "number"
+      },
+      "trans_z__confounds": {
+        "name": "trans_z",
+        "display_name": "Translation (z)",
+        "description": "Estimated framewise translation along the z axis (mm).\n",
+        "type": "number"
+      },
+      "rot_x__confounds": {
+        "name": "rot_x",
+        "display_name": "Rotation (x)",
+        "description": "Estimated framewise rotation about the x axis (radians).\n",
+        "type": "number"
+      },
+      "rot_y__confounds": {
+        "name": "rot_y",
+        "display_name": "Rotation (y)",
+        "description": "Estimated framewise rotation about the y axis (radians).\n",
+        "type": "number"
+      },
+      "rot_z__confounds": {
+        "name": "rot_z",
+        "display_name": "Rotation (z)",
+        "description": "Estimated framewise rotation about the z axis (radians).\n",
+        "type": "number"
+      },
+      "rmsd__confounds": {
+        "name": "rmsd",
+        "display_name": "RMS displacement",
+        "description": "Root-mean-square displacement of the head from the previous volume (Jenkinson et al.), a scalar summary of head motion (mm).\n",
+        "type": "number"
+      },
+      "absolute_rms__confounds": {
+        "name": "absolute_rms",
+        "display_name": "Absolute RMS displacement",
+        "description": "Root-mean-square displacement of the head from the first volume (Jenkinson et al.), a scalar summary of head motion (mm).\n",
+        "type": "number"
+      },
+      "csf__confounds": {
+        "name": "csf",
+        "display_name": "CSF signal",
+        "description": "Mean signal within the cerebrospinal-fluid mask.\n",
+        "type": "number"
+      },
+      "white_matter__confounds": {
+        "name": "white_matter",
+        "display_name": "White-matter signal",
+        "description": "Mean signal within the white-matter mask.\n",
+        "type": "number"
+      },
+      "contrast__contrasts": {
+        "name": "contrast",
+        "display_name": "Contrast",
+        "description": "The number of the contrast, counted from 1. A contrast's maps have it as their `contrast` label.\n",
+        "type": "string"
+      },
+      "contrast_name__contrasts": {
+        "name": "contrast_name",
+        "display_name": "Contrast name",
+        "description": "The name that the analysis gives the contrast (e.g. `2BK-0BK`).\n",
+        "type": "string"
+      }
+    }
+  },
+  "rules": {
+    "tabular_data": {
+      "hcp": {
+        "hcp_confounds": {
+          "selectors": [
+            "datatype == \"func\"",
+            "suffix == \"timeseries\"",
+            "extension == \".txt\""
+          ],
+          "additional_columns": "allowed",
+          "columns": {
+            "trans_x__confounds": "required",
+            "trans_y__confounds": "required",
+            "trans_z__confounds": "required",
+            "rot_x__confounds": "required",
+            "rot_y__confounds": "required",
+            "rot_z__confounds": "required",
+            "rmsd__confounds": "optional",
+            "absolute_rms__confounds": "optional",
+            "csf__confounds": "optional",
+            "white_matter__confounds": "optional"
+          }
+        },
+        "hcp_contrasts": {
+          "selectors": [
+            "datatype == \"func\"",
+            "suffix == \"design\"",
+            "extension == \".txt\""
+          ],
+          "additional_columns": "not_allowed",
+          "columns": {
+            "contrast__contrasts": "required",
+            "contrast_name__contrasts": "required"
+          }
+        }
+      }
+    }
+  },
+  "meta": {
+    "associations": {
+      "hcp_confounds": {
+        "selectors": [
+          "suffix == 'bold'",
+          "extension != '.json'"
+        ],
+        "target": {
+          "suffix": "timeseries",
+          "extension": ".txt",
+          "entities": [
+            "desc"
+          ]
+        },
+        "inherit": false
+      }
+    }
+  }
+}

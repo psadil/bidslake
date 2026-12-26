@@ -137,7 +137,8 @@ pub fn load_overlay(path: &Path) -> Result<Value, OverlayError> {
 /// `--adapter` flag (e.g. `--adapter fmriprep`), which loads this overlay together with
 /// whatever term map and ingestion fragment are bundled under the same name; `--overlay`
 /// takes file paths only. Kept alongside [`bundled_overlay`] so the two never drift.
-pub const BUNDLED_OVERLAY_NAMES: &[&str] = &["fmriprep", "mriqc", "qsiprep", "freesurfer", "feat"];
+pub const BUNDLED_OVERLAY_NAMES: &[&str] =
+    &["fmriprep", "mriqc", "qsiprep", "freesurfer", "feat", "hcp"];
 
 /// The overlay applied to *every* load of the embedded schema, whoever the caller is.
 ///
@@ -185,6 +186,7 @@ pub fn bundled_overlay(name: &str) -> Option<Value> {
         "qsiprep" => include_str!("../data/overlays/qsiprep.json"),
         "freesurfer" => include_str!("../data/overlays/freesurfer.json"),
         "feat" => include_str!("../data/overlays/feat.json"),
+        "hcp" => include_str!("../data/overlays/hcp.json"),
         _ => return None,
     };
     Some(serde_json::from_str(raw).expect("bundled overlay must be valid JSON"))
@@ -512,6 +514,32 @@ mod tests {
                 .unwrap_or_else(|e| panic!("bundled overlay {name} conflicts with base: {e}"));
             validate_effective(&base, &effective)
                 .unwrap_or_else(|e| panic!("bundled overlay {name} is not metaschema-valid: {e}"));
+        }
+    }
+
+    /// A bundle's tables and associations carry its name (docs/adr/0003). So two bundles cannot
+    /// have one of the same name, whose rows would then be mixed, and a table says who wrote it.
+    #[test]
+    fn a_bundled_overlay_puts_its_name_on_its_tables_and_associations() {
+        for bundle in BUNDLED_OVERLAY_NAMES {
+            let overlay = bundled_overlay(bundle).expect("bundled overlay");
+            let names = |object: Option<&Value>| -> Vec<String> {
+                let object = object.and_then(Value::as_object);
+                object
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            };
+            let groups = overlay.pointer("/rules/tabular_data");
+            let mut declared = names(overlay.pointer("/meta/associations"));
+            for group in groups.and_then(Value::as_object).into_iter().flatten() {
+                declared.extend(names(Some(group.1)));
+            }
+
+            declared.retain(|name| !name.starts_with(&format!("{bundle}_")));
+
+            assert_eq!(declared, [""; 0], "{bundle} declares these");
         }
     }
 

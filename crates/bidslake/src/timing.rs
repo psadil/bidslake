@@ -31,8 +31,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-/// A phase of an index run. Declaration order is reporting order: phases in the order
-/// they run, each followed by its own sub-slices (see `Phase::is_nested`).
+/// A phase of an index run. `PHASES` has them in the order they are reported in: roughly as they
+/// run, each followed by its own sub-slices (see `Phase::is_nested`). Those from
+/// [`Phase::Prefetch`] to [`Phase::Flush`], except [`Phase::ClearOldRows`], come again with each
+/// part of the dataset, and their times add up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
     /// Parsing the BIDS schema and merging overlays/adapters.
@@ -44,7 +46,7 @@ pub enum Phase {
     /// loading httpfs, asking the bucket for its region and creating the secrets: work that
     /// used to land outside every phase.
     Connect,
-    /// The directory walk and the categorize loop over its result.
+    /// The directory walk, and filtering and sorting what it found.
     Walk,
     /// Recording size and mtime for every walked path (`stat_many`). Separate from
     /// [`Phase::Walk`] because the two have different fixes: the walk is bounded by
@@ -62,22 +64,22 @@ pub enum Phase {
     TabularReadCsv,
     /// Resolving the schema's structural associations over the file tree.
     Associations,
-    /// The slice of `Finalize` spent in the staged upserts of `file_associations`,
-    /// `bvals` and `bvecs`. Note this brackets the `BidsDb::upsert_*` calls, which parse
-    /// each `file_id` into its canonical spelling before handing the row to the Appender —
-    /// so, like [`Phase::InheritAppend`], it is not purely DuckDB's write time. The Rust-side
-    /// dedup and the gradient partition are deliberately outside it.
+    /// The slice of `Finalize` spent writing `file_associations`, `bvals` and `bvecs`. Note
+    /// this brackets the `BidsDb::append_*` calls, which spell out each `file_id` before
+    /// handing the row to the Appender — so, like [`Phase::InheritAppend`], it is not purely
+    /// DuckDB's write time. The Rust-side dedup and the gradient partition are deliberately
+    /// outside it.
     Writes,
-    /// Everything else between the passes and inheritance: links, associations,
-    /// gradients, the `.bidsignore` warning. After a re-index also the last step of the run,
-    /// which finds the old rows that were not replaced.
+    /// The associations and gradients of each part, and what follows the last one: the
+    /// cross-dataset links, the adapters' descriptions, the `.bidsignore` warning and, after a
+    /// re-index, the search for old rows that were not replaced.
     Finalize,
     /// Sidecar inheritance and the `sidecars` append.
     Inherit,
     /// The slice of `Inherit` spent merging sidecars and shaping rows in Rust.
     InheritMerge,
     /// The slice of `Inherit` spent in the `sidecars` append. Note this brackets
-    /// `BidsDb::append_rows`, which shapes each row's values in Rust before handing it to the
+    /// `RowAppender::append`, which shapes each row's values in Rust before handing it to the
     /// Appender — so it is not purely DuckDB's write time, and a change to row shaping shows
     /// up here rather than in `InheritMerge`.
     InheritAppend,

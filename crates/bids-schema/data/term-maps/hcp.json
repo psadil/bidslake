@@ -1,0 +1,3684 @@
+{
+  "BIDSVersion": "1.11.1",
+  "BIDSMapVersion": "0.1.0",
+  "Mappings": [
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/(?:\\.xdlm|ProcessingInfo)/.+"
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MEG/(?:.+/)?(?:figures|provenance)/.+"
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/.+\\.ica/filtered_func_data\\.ica/report/.+"
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/.+/[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_[^/]+_QC_Summary_Plot(?:_z)?\\.png"
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Diffusion\\.bedpostX/logs/.+"
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/release-notes/(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)"
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/(?:scripts|touch|tmp|trash)/.+"
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/stats/(?P<seg>aseg|wmparc)\\.stats",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "segstats"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/stats/lh\\.(?P<parc>aparc\\.a2009s|aparc\\.DKTatlas40|aparc\\.DKTatlas|aparc\\.pial|aparc|BA_exvivo\\.thresh|BA_exvivo|BA\\.thresh|BA|entorhinal_exvivo)(?P<extension>\\.stats)",
+      "Entities": {
+        "hemi": "L"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "parcstats"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/stats/rh\\.(?P<parc>aparc\\.a2009s|aparc\\.DKTatlas40|aparc\\.DKTatlas|aparc\\.pial|aparc|BA_exvivo\\.thresh|BA_exvivo|BA\\.thresh|BA|entorhinal_exvivo)(?P<extension>\\.stats)",
+      "Entities": {
+        "hemi": "R"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "parcstats"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/label/[^/]+(?P<extension>\\.ctab)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "fslabels"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/surf/lh\\.(?P<suffix>thickness|curv|sulc|area|white|pial|inflated|sphere|smoothwm)",
+      "Entities": {
+        "hemi": "L"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/(?:label|stats|surf)/lh\\.(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Entities": {
+        "hemi": "L"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/surf/rh\\.(?P<suffix>thickness|curv|sulc|area|white|pial|inflated|sphere|smoothwm)",
+      "Entities": {
+        "hemi": "R"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/(?:label|stats|surf)/rh\\.(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Entities": {
+        "hemi": "R"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/mri/(?P<seg>wmparc|aparc\\.a2009s\\+aseg|aparc\\.DKTatlas40\\+aseg|aparc\\.DKTatlas\\+aseg|aparc\\+aseg|aseg)(?P<extension>\\.mgz)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?/(?:label|mri|stats|surf)/(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2\\.feat/(?:Contrasts\\.txt|design\\.(?:con|fsf|grp|mat))",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "design"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/(?P<stat>cope|varcope|pe|tstat|zstat|zflame1lowertstat|zflame1uppertstat|weights|res4d)1?\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/tdof_t1\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "stat": "tdoft"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/mean_random_effects_var1\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "stat": "meanrandomeffectsvar"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/mask\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2\\.feat/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?_tfMRI_[A-Z]+_level2_hp[0-9]+_s[0-9]+(?:_MSMAll)?\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "stat": "zstat"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2\\.feat/(?:GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/)?[^/]+",
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s2_level2_MSMAll\\.feat/(?:Contrasts\\.txt|design\\.(?:con|fsf|grp|mat))",
+      "Entities": {
+        "desc": "s2MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "design"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s2_level2_MSMAll\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/(?P<stat>cope|varcope|pe|tstat|zstat|zflame1lowertstat|zflame1uppertstat|weights|res4d)1?\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "s2MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s2_level2_MSMAll\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/tdof_t1\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "stat": "tdoft",
+        "desc": "s2MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s2_level2_MSMAll\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/mean_random_effects_var1\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "stat": "meanrandomeffectsvar",
+        "desc": "s2MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s2_level2_MSMAll\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/mask\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "s2MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s2_level2_MSMAll\\.feat/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?_tfMRI_[A-Z]+_level2_hp[0-9]+_s[0-9]+(?:_MSMAll)?\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "stat": "zstat",
+        "desc": "s2MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s2_level2_MSMAll\\.feat/(?:GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/)?[^/]+",
+      "Entities": {
+        "desc": "s2MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s4_level2_MSMAll\\.feat/(?:Contrasts\\.txt|design\\.(?:con|fsf|grp|mat))",
+      "Entities": {
+        "desc": "s4MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "design"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s4_level2_MSMAll\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/(?P<stat>cope|varcope|pe|tstat|zstat|zflame1lowertstat|zflame1uppertstat|weights|res4d)1?\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "s4MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s4_level2_MSMAll\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/tdof_t1\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "stat": "tdoft",
+        "desc": "s4MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s4_level2_MSMAll\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/mean_random_effects_var1\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "stat": "meanrandomeffectsvar",
+        "desc": "s4MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s4_level2_MSMAll\\.feat/GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/mask\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "s4MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s4_level2_MSMAll\\.feat/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?_tfMRI_[A-Z]+_level2_hp[0-9]+_s[0-9]+(?:_MSMAll)?\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "stat": "zstat",
+        "desc": "s4MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_s4_level2_MSMAll\\.feat/(?:GrayordinatesStats/cope(?P<contrast>[0-9]+)\\.feat/)?[^/]+",
+      "Entities": {
+        "desc": "s4MSMAll"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2vol\\.feat/cope(?P<contrast>[0-9]+)\\.feat/design\\.(?:con|fsf|lev|mat)",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "design"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2vol\\.feat/cope(?P<contrast>[0-9]+)\\.feat/stats/(?P<stat>cope|varcope|pe|tstat|zstat|zflame1lowertstat|zflame1uppertstat|weights|res4d)1?\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2vol\\.feat/cope(?P<contrast>[0-9]+)\\.feat/stats/tdof_t1\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "stat": "tdoft"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2vol\\.feat/cope(?P<contrast>[0-9]+)\\.feat/stats/mean_random_effects_var1\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "stat": "meanrandomeffectsvar"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "statmap"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2vol\\.feat/(?:cope(?P<contrast>[0-9]+)\\.feat/(?:stats/)?)?mask\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Results/tfMRI_[A-Z]+/tfMRI_(?P<task>[A-Z]+)_hp[0-9]+_(?P<desc>s2|s4|s8|s12)_level2vol\\.feat/(?:cope(?P<contrast>[0-9]+)\\.feat/)?.+",
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_mix(?P<extension>\\.sdseries\\.nii)?",
+      "Entities": {
+        "task": "rest",
+        "desc": "MELODIC"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mixing"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_mix(?P<extension>\\.sdseries\\.nii)?",
+      "Entities": {
+        "desc": "MELODIC"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mixing"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_FTmix(?P<extension>\\.sdseries\\.nii)?",
+      "Entities": {
+        "task": "rest",
+        "desc": "MELODIC"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "spectrum"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_FTmix(?P<extension>\\.sdseries\\.nii)?",
+      "Entities": {
+        "desc": "MELODIC"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "spectrum"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_ICstats",
+      "Entities": {
+        "task": "rest",
+        "desc": "MELODIC"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "metrics"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_ICstats",
+      "Entities": {
+        "desc": "MELODIC"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "metrics"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_(?P<desc>IC|oIC)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "components"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_(?P<desc>IC|oIC)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "components"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_oIC_vol\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "oICvol"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "components"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_oIC_vol\\.dscalar\\.nii",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "oICvol"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "components"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_(?P<desc>IC|oIC)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "components"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_(?P<desc>IC|oIC)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "components"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_oIC_vol\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "oICvol"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "components"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_oIC_vol\\.dscalar\\.nii",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "oICvol"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "components"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_(?P<desc>oIC)\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "components"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/filtered_func_data\\.ica/melodic_(?P<desc>oIC)\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "components"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/fix/features\\.csv",
+      "Entities": {
+        "task": "rest",
+        "desc": "fix"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "metrics"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/fix/features\\.csv",
+      "Entities": {
+        "desc": "fix"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "metrics"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/(?:\\.fix|fix4melview_[^/]+\\.txt)",
+      "Entities": {
+        "task": "rest",
+        "desc": "auto"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "classification"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/(?:\\.fix|fix4melview_[^/]+\\.txt)",
+      "Entities": {
+        "desc": "auto"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "classification"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/)?(?P<desc>Noise|Signal|ReclassifyAsNoise|ReclassifyAsSignal)\\.txt",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "classification"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/)?(?P<desc>Noise|Signal|ReclassifyAsNoise|ReclassifyAsSignal)\\.txt",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "classification"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+\\.ica/(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?Movement_Regressors\\.txt",
+      "Entities": {
+        "task": "rest",
+        "desc": "motion"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "timeseries"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?Movement_Regressors\\.txt",
+      "Entities": {
+        "desc": "motion"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "timeseries"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?Movement_Regressors_hp0_clean\\.txt",
+      "Entities": {
+        "task": "rest",
+        "desc": "hp0clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "timeseries"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?Movement_Regressors_hp0_clean\\.txt",
+      "Entities": {
+        "desc": "hp0clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "timeseries"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:Movement_Regressors_|Movement_|(?:RestingStateStats/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?:Atlas_)?)(?P<desc>dt|demean|RelativeRMS|AbsoluteRMS|CSF|WM|CleanedCSFtc|CleanedMGT|CleanedWMtc|HighPassMGT|NoiseMGT|OrigMGT|PostMotionMGT|UnstructNoiseMGT)\\.txt",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "timeseries"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:Movement_Regressors_|Movement_|(?:RestingStateStats/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?:Atlas_)?)(?P<desc>dt|demean|RelativeRMS|AbsoluteRMS|CSF|WM|CleanedCSFtc|CleanedMGT|CleanedWMtc|HighPassMGT|NoiseMGT|OrigMGT|PostMotionMGT|UnstructNoiseMGT)\\.txt",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "timeseries"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[^/]+_Physio_log\\.txt|Physio_combined_[^/]+\\.csv)",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "physio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[^/]+_Physio_log\\.txt|Physio_combined_[^/]+\\.csv)",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "physio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?EVs/Sync\\.txt",
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?EVs/[^/]+\\.txt",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "events"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp[0-9]+_s[0-9]+_(?P<desc>level1|level2)\\.fsf",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "design"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "preproc"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "preproc"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_SBRef\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_SBRef\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp2000_clean\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "hp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp2000_clean\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "hp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp0_clean\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "hp0clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp0_clean\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "hp0clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "preproc"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "preproc"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_SBRef\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_SBRef\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp2000_clean\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "hp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp2000_clean\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "hp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp0_clean\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "hp0clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp0_clean\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "hp0clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>hp2000)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>mean)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "boldref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>mean)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "boldref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>finalmask|fovmask)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>finalmask|fovmask)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_brain_mask\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "brain"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?brainmask_fs\\.(?P<res>2)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "desc": "brain"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?brainmask_fs\\.(?P<res>2)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "desc": "brain"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?brainmask_fs\\.1\\.60(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "brain"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?brainmask_fs\\.1\\.60(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "brain"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp0_vn\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "hp0vn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp0_vn\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "hp0vn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp0_clean_vn\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "hp0cleanvn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_hp0_clean_vn\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "desc": "hp0cleanvn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?SBRef_(?P<desc>dc)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?SBRef_(?P<desc>dc)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?:LR|RL))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseOne_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "dir": "LR",
+        "desc": "PhaseOne"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?:LR|RL))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseOne_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "dir": "LR",
+        "desc": "PhaseOne"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?:LR|RL))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseTwo_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "dir": "RL",
+        "desc": "PhaseTwo"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?:LR|RL))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseTwo_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "dir": "RL",
+        "desc": "PhaseTwo"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?:AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseOne_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "dir": "AP",
+        "desc": "PhaseOne"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?:AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseOne_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "dir": "AP",
+        "desc": "PhaseOne"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?:AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseTwo_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "dir": "PA",
+        "desc": "PhaseTwo"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?:AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseTwo_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2",
+        "dir": "PA",
+        "desc": "PhaseTwo"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>Jacobian|dropouts)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>Jacobian|dropouts)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?RibbonVolumeToSurfaceMapping/(?P<desc>goodvoxels)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?RibbonVolumeToSurfaceMapping/(?P<desc>goodvoxels)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?.+?(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?.+?(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?SBRef_(?P<desc>dc)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?SBRef_(?P<desc>dc)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?:AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseOne_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "dir": "AP",
+        "desc": "PhaseOne"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?:AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseOne_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "dir": "AP",
+        "desc": "PhaseOne"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?:AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseTwo_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "dir": "PA",
+        "desc": "PhaseTwo"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?:AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseTwo_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "dir": "PA",
+        "desc": "PhaseTwo"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>Jacobian|dropouts)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>Jacobian|dropouts)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?RibbonVolumeToSurfaceMapping/(?P<desc>goodvoxels)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?RibbonVolumeToSurfaceMapping/(?P<desc>goodvoxels)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9])?_(?P<acq>7T)(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?.+?(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "task": "rest",
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?_(?P<acq>7T)_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?.+?(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/SBRef_(?P<desc>dc)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/SBRef_(?P<desc>dc)\\.nii\\.gz",
+      "Entities": {
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?:LR|RL))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseOne_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "T1w",
+        "dir": "LR",
+        "desc": "PhaseOne"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?:LR|RL)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseOne_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "space": "T1w",
+        "dir": "LR",
+        "desc": "PhaseOne"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?:LR|RL))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseTwo_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "T1w",
+        "dir": "RL",
+        "desc": "PhaseTwo"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?:LR|RL)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseTwo_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "space": "T1w",
+        "dir": "RL",
+        "desc": "PhaseTwo"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?:AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseOne_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "T1w",
+        "dir": "AP",
+        "desc": "PhaseOne"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?:AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseOne_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "space": "T1w",
+        "dir": "AP",
+        "desc": "PhaseOne"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?:AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseTwo_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "T1w",
+        "dir": "PA",
+        "desc": "PhaseTwo"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?:AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_)?PhaseTwo_gdc_dc\\.nii\\.gz",
+      "Entities": {
+        "space": "T1w",
+        "dir": "PA",
+        "desc": "PhaseTwo"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>Jacobian|dropouts)\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>Jacobian|dropouts)\\.nii\\.gz",
+      "Entities": {
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/.+?(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "task": "rest",
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/.+?(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*\\.(?P<hemi>[LR])\\.native(?P<extension>\\.func\\.gii)",
+      "Entities": {
+        "task": "rest",
+        "space": "fsnative"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*\\.(?P<hemi>[LR])\\.native(?P<extension>\\.func\\.gii)",
+      "Entities": {
+        "space": "fsnative"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas(?:_(?P<desc>MSMAll))?\\.dtseries\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas(?:_(?P<desc>MSMAll))?\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp2000_clean\\.dtseries\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp2000_clean\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_hp2000_clean\\.dtseries\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllhp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_hp2000_clean\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllhp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_(?P<desc>hp2000)\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_hp2000\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllhp2000"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_1\\.6mm(?:_(?P<desc>MSMAll))?(?P<extension>\\.dtseries\\.nii)",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_1\\.6mm(?:_(?P<desc>MSMAll))?(?P<extension>\\.dtseries\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_1\\.6mm_hp2000_clean(?P<extension>\\.dtseries\\.nii)",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "hp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_1\\.6mm_hp2000_clean(?P<extension>\\.dtseries\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "hp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_1\\.6mm_MSMAll_hp2000_clean(?P<extension>\\.dtseries\\.nii)",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "MSMAllhp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_1\\.6mm_MSMAll_hp2000_clean(?P<extension>\\.dtseries\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "MSMAllhp2000clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_1\\.6mm_(?P<desc>hp2000)(?P<extension>\\.dtseries\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_1\\.6mm_MSMAll_hp2000(?P<extension>\\.dtseries\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "MSMAllhp2000"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp0_clean\\.dtseries\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp0clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp0_clean\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp0clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_hp0_clean\\.dtseries\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllhp0clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_hp0_clean\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllhp0clean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?Atlas_hp_preclean\\.dtseries\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hppreclean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?Atlas_hp_preclean\\.dtseries\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hppreclean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_(?P<desc>mean)\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "boldref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_(?P<desc>mean)\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "boldref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_mean\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllmean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "boldref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_mean\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllmean"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "boldref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_(?P<desc>stats)\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_(?P<desc>stats)\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp2000_clean_bias\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp2000cleanbias"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp2000_clean_bias\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp2000cleanbias"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp2000_clean_vn\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp2000cleanvn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp2000_clean_vn\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp2000cleanvn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp0_vn\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp0vn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp0_vn\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp0vn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_hp0_vn\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllhp0vn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_hp0_vn\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllhp0vn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp0_clean_vn\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp0cleanvn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_hp0_clean_vn\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "hp0cleanvn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_hp0_clean_vn\\.dscalar\\.nii",
+      "Entities": {
+        "task": "rest",
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllhp0cleanvn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_Atlas_MSMAll_hp0_clean_vn\\.dscalar\\.nii",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "MSMAllhp0cleanvn"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:Results/)?(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*/)?(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<acq>7T))?(?:_(?P<dir>LR|RL|AP|PA))?/(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Results/(?:tfMRI(?:_(?P<task>[A-Z]+)(?P<run>[0-9])?)?(?:_(?P<acq>7T))?(?:_(?:(?P<dir>LR|RL|AP|PA)|RET[0-9A-Z_]+))?|fMRI_CONCAT_ALL)/(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/T1w_acpc_dc\\.nii\\.gz",
+      "Entities": {
+        "desc": "acpcdc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/T1w_acpc_dc_restore\\.nii\\.gz",
+      "Entities": {
+        "desc": "preproc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/T1w_acpc_dc_restore_(?P<desc>brain)\\.nii\\.gz",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/T2w_acpc_dc\\.nii\\.gz",
+      "Entities": {
+        "desc": "acpcdc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T2w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/T2w_acpc_dc_restore\\.nii\\.gz",
+      "Entities": {
+        "desc": "preproc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T2w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/T2w_acpc_dc_restore_(?P<desc>brain)\\.nii\\.gz",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T2w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/T1w_acpc_dc_restore_1\\.25(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "desc": "preproc",
+        "res": "1p25"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/T1w_acpc_dc_restore_1\\.05(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "desc": "preproc",
+        "res": "1p05"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/T1wDividedByT2w(?:_(?P<desc>ribbon))?\\.nii\\.gz",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/(?P<desc>BiasField)_acpc_dc\\.nii\\.gz",
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/(?P<seg>aparc\\+aseg)\\.nii\\.gz",
+      "Entities": {
+        "desc": "aparcaseg"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/(?P<seg>aparc\\.a2009s\\+aseg)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "desc": "aparca2009saseg"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/(?P<seg>wmparc)\\.nii\\.gz",
+      "Entities": {
+        "desc": "wmparc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/(?P<desc>ribbon)\\.nii\\.gz",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/brainmask_fs(?:\\.(?P<res>2))?(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "desc": "brain"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?P<suffix>T1w|T2w)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?P<suffix>T1w|T2w)_restore(?:\\.(?P<res>2))?(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "desc": "preproc"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?P<suffix>T1w|T2w)_restore\\.1\\.60(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "preproc"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?P<suffix>T1w|T2w)_restore_(?P<desc>brain)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?P<desc>BiasField)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?P<seg>aparc\\+aseg)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "desc": "aparcaseg"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?P<seg>aparc\\.a2009s\\+aseg)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "desc": "aparca2009saseg"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?P<seg>wmparc)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "desc": "wmparc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?P<desc>ribbon)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/brainmask_fs(?:\\.(?P<res>2))?(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "desc": "brain"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/Atlas_ROIs\\.(?P<res>2)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "desc": "AtlasROIs"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/Atlas_(?P<seg>wmparc)\\.(?P<res>2)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "desc": "Atlaswmparc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/(?P<desc>ROIs)\\.(?P<res>2)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/(?P<seg>wmparc)\\.(?P<res>2)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "desc": "wmparc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/(?P<label>CSF|WM)Reg\\.(?P<res>2)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/Atlas_ROIs\\.1\\.60(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "AtlasROIs"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/Atlas_(?P<seg>wmparc)\\.1\\.60(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "Atlaswmparc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/(?P<desc>ROIs)\\.1\\.60(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/(?P<seg>wmparc)\\.1\\.60(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6",
+        "desc": "wmparc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/(?P<label>CSF|WM)Reg\\.1\\.60(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "1p6"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/ROIs/(?P<desc>MissingGrayordinates)\\.(?P<res>2)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/xfms/acpc_dc2standard\\.nii\\.gz",
+      "Entities": {
+        "from": "T1w",
+        "to": "MNI152NLin6Asym",
+        "mode": "image"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "xfm"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/xfms/standard2acpc_dc\\.nii\\.gz",
+      "Entities": {
+        "from": "MNI152NLin6Asym",
+        "to": "T1w",
+        "mode": "image"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "xfm"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/xfms/acpc2MNILinear\\.mat",
+      "Entities": {
+        "from": "T1w",
+        "to": "MNI152NLin6Asym",
+        "mode": "image",
+        "desc": "MNILinear"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "xfm"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/xfms/(?P<desc>NonlinearRegJacobians)\\.nii\\.gz",
+      "Entities": {
+        "space": "MNI152NLin6Asym",
+        "res": "2"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/xfms/rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?2standard\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "from": "boldref",
+        "to": "MNI152NLin6Asym",
+        "mode": "image"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "xfm"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/xfms/standard2rfMRI_REST(?P<run>[0-9][a-z]?)?(?:_(?P<dir>LR|RL|AP|PA))?\\.nii\\.gz",
+      "Entities": {
+        "task": "rest",
+        "from": "MNI152NLin6Asym",
+        "to": "boldref",
+        "mode": "image"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "xfm"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/xfms/(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)2standard\\.nii\\.gz",
+      "Entities": {
+        "from": "boldref",
+        "to": "MNI152NLin6Asym",
+        "mode": "image"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "xfm"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/xfms/standard2(?:tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?(?:_(?P<dir>LR|RL|AP|PA))?|fMRI_CONCAT_ALL)\\.nii\\.gz",
+      "Entities": {
+        "from": "MNI152NLin6Asym",
+        "to": "boldref",
+        "mode": "image"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "xfm"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/StructuralQC/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?\\.T1w_acpc_dc_restore_to_(?P<desc>MNILinear)(?P<extension>\\.nii\\.gz)",
+      "Entities": {
+        "space": "MNI152NLin6Asym"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?\\.(?P<hemi>[LR])\\.(?P<suffix>white|pial|midthickness|inflated)\\.native(?P<extension>\\.surf\\.gii)",
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?\\.(?P<hemi>[LR])\\.very_inflated\\.native(?P<extension>\\.surf\\.gii)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "vinflated"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<suffix>white|pial|midthickness|inflated)(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.surf\\.gii)",
+      "Entities": {
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.very_inflated(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.surf\\.gii)",
+      "Entities": {
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "vinflated"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?_va\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "area"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness_va_(?P<desc>norm)\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "area"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness_(?:1\\.6mm_)?MSMAll_va_norm\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "T1w",
+        "desc": "MSMAllnorm"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "area"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[^/]+\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.[a-z.]+)",
+      "Entities": {
+        "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<suffix>white|pial|midthickness|inflated)\\.native(?P<extension>\\.surf\\.gii)",
+      "Entities": {
+        "space": "MNI152NLin6Asym"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.very_inflated\\.native(?P<extension>\\.surf\\.gii)",
+      "Entities": {
+        "space": "MNI152NLin6Asym"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "vinflated"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<suffix>sphere)\\.native(?P<extension>\\.surf\\.gii)",
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.sphere\\.(?P<desc>reg)\\.native(?P<extension>\\.surf\\.gii)",
+      "Entities": {
+        "space": "fsaverage"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "sphere"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.sphere\\.(?P<desc>reg)\\.reg_LR\\.native(?P<extension>\\.surf\\.gii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "sphere"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.sphere\\.MSMSulc\\.native(?P<extension>\\.surf\\.gii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "msmsulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "sphere"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.sphere\\.(?P<desc>MSMAll)\\.native(?P<extension>\\.surf\\.gii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "sphere"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.sphere\\.(?P<desc>rot)\\.native(?P<extension>\\.surf\\.gii)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "sphere"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<suffix>thickness|sulc)(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.curvature(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "curv"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.corrThickness\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "corr"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "thickness"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.corrThickness_(?:1\\.6mm_)?MSMAll\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "corrMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "thickness"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap_(?P<desc>BC)\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap_BC_(?:1\\.6mm_)?MSMAll\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "BCMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<desc>Smoothed)MyelinMap\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SmoothedMyelinMap_BC\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "SmoothedBC"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SmoothedMyelinMap_BC_(?:1\\.6mm_)?MSMAll\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "SmoothedBCMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.RefMyelinMap\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "ref"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_FS\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "ArealFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_MSMSulc\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "ArealMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_(?:1\\.6mm_)?MSMAll\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "ArealMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_FS\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "EdgeFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_MSMSulc\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "EdgeMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_(?:1\\.6mm_)?MSMAll\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "EdgeMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_FS\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "StrainJFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_MSMSulc\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "StrainJMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_(?:1\\.6mm_)?MSMAll\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "StrainJMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_FS\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "StrainRFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_MSMSulc\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "StrainRMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_(?:1\\.6mm_)?MSMAll\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "StrainRMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SphericalDistortion\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "Spherical"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SphericalDistortion_(?:1\\.6mm_)?MSMAll\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "SphericalMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.BiasField_(?:1\\.6mm_)?MSMAll\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "BiasFieldMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<desc>BiasField)(?:_MSMSulc)?\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.roi\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "desc": "cortex"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<desc>atlasroi)\\.native(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/Native/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<parc>aparc\\.a2009s|aparc|BA)\\.native(?P<extension>\\.label\\.gii|\\.dlabel\\.nii)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<suffix>white|pial|midthickness|inflated|sphere|flat)(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.surf\\.gii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.very_inflated(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.surf\\.gii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "vinflated"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<suffix>thickness|sulc)(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.curvature(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "curv"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.corrThickness\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "corr"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "thickness"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.corrThickness_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "corrMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "thickness"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap_(?P<desc>BC)\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap_BC_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "BCMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<desc>Smoothed)MyelinMap\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SmoothedMyelinMap_BC\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "SmoothedBC"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SmoothedMyelinMap_BC_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "SmoothedBCMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.RefMyelinMap\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "ref"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_FS\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "ArealFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_MSMSulc\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "ArealMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "ArealMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_FS\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "EdgeFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_MSMSulc\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "EdgeMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "EdgeMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_FS\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "StrainJFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_MSMSulc\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "StrainJMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "StrainJMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_FS\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "StrainRFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_MSMSulc\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "StrainRMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "StrainRMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SphericalDistortion(?:_MSMSulc)?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "Spherical"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SphericalDistortion_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "SphericalMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.BiasField_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "BiasFieldMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<desc>BiasField)(?:_MSMSulc)?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.refsulc\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "ref"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "sulc"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.atlasroi\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "desc": "cortex"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<parc>aparc\\.a2009s|aparc|BA)\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.label\\.gii|\\.dlabel\\.nii)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:[^/]+/)?[^/]+\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.[a-z.]+)",
+      "Entities": {
+        "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Diffusion(?:_(?P<acq>7T))?/(?:data\\.nii\\.gz|bvals|bvecs)",
+      "Entities": {
+        "space": "T1w",
+        "desc": "preproc"
+      },
+      "Concepts": {
+        "datatype": "dwi",
+        "suffix": "dwi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Diffusion(?:_(?P<acq>7T))?/nodif_brain_mask\\.nii\\.gz",
+      "Entities": {
+        "space": "T1w",
+        "desc": "brain"
+      },
+      "Concepts": {
+        "datatype": "dwi",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Diffusion(?:_(?P<acq>7T))?/grad_dev\\.nii\\.gz",
+      "Entities": {
+        "space": "T1w",
+        "desc": "graddev"
+      },
+      "Concepts": {
+        "datatype": "dwi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Diffusion(?:_(?P<acq>7T))?/.+",
+      "Concepts": {
+        "datatype": "dwi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/Diffusion\\.bedpostX/(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Entities": {
+        "space": "T1w",
+        "desc": "bedpostx"
+      },
+      "Concepts": {
+        "datatype": "dwi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?[^/]+/(?:OTHER_FILES/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?(?:_PCASLhr)?_SpinEchoFieldMap(?P<run>[0-9])?_(?P<dir>LR|RL|AP|PA)\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "epi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?[^/]+/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_AFI\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "TB1AFI"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?[^/]+/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_BIAS_32CH\\.(?:nii\\.gz|json)",
+      "Entities": {
+        "acq": "head"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "RB1COR"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?[^/]+/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_BIAS_BC\\.(?:nii\\.gz|json)",
+      "Entities": {
+        "acq": "body"
+      },
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "RB1COR"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?[^/]+/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_FieldMap_Magnitude\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "magnitude"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?[^/]+/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_FieldMap_Phase\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "fmap",
+        "suffix": "phasediff"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?rfMRI_REST(?P<run>[0-9][a-z]?)?_(?P<dir>LR|RL|AP|PA)/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*\\.(?:nii\\.gz|json)",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?rfMRI_REST(?P<run>[0-9][a-z]?)?_(?P<dir>LR|RL|AP|PA)/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_SBRef\\.(?:nii\\.gz|json)",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?rfMRI_REST(?P<run>[0-9][a-z]?)?_(?P<dir>LR|RL|AP|PA)/OTHER_FILES/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>InitialFrames)\\.(?:nii\\.gz|json)",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?rfMRI_REST(?P<run>[0-9][a-z]?)?_(?P<dir>LR|RL|AP|PA)/LINKED_DATA/PHYSIO/(?:[^/]+_Physio_log\\.txt|Physio_combined_[^/]+\\.csv)",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "physio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?rfMRI_REST(?P<run>[0-9][a-z]?)?_(?P<dir>LR|RL|AP|PA)/.+",
+      "Entities": {
+        "task": "rest"
+      },
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?_(?P<dir>LR|RL|AP|PA)/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?_(?P<dir>LR|RL|AP|PA)/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_SBRef\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?_(?P<dir>LR|RL|AP|PA)/OTHER_FILES/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_[rt]?fMRI_[0-9A-Z]+[a-z]?(?:_[0-9A-Z]+)*_(?P<desc>InitialFrames)\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "bold"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?_(?P<dir>LR|RL|AP|PA)/LINKED_DATA/PHYSIO/(?:[^/]+_Physio_log\\.txt|Physio_combined_[^/]+\\.csv)",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "physio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?_(?P<dir>LR|RL|AP|PA)/LINKED_DATA/[^/]+/EVs/Sync\\.txt",
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?_(?P<dir>LR|RL|AP|PA)/LINKED_DATA/[^/]+/EVs/[^/]+\\.txt",
+      "Concepts": {
+        "datatype": "func",
+        "suffix": "events"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:3T/|(?P<acq>7T)/)?tfMRI_(?P<task>[A-Z]+)(?P<run>[0-9])?_(?P<dir>LR|RL|AP|PA)/.+",
+      "Concepts": {
+        "datatype": "func"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?Diffusion/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_(?:DWI|dMRI)_(?P<acq>dir[0-9]+)_(?P<dir>LR|RL|AP|PA)\\.(?:nii\\.gz|bval|bvec|json)",
+      "Concepts": {
+        "datatype": "dwi",
+        "suffix": "dwi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?Diffusion/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_(?:DWI|dMRI)_(?P<acq>dir[0-9]+)_(?P<dir>LR|RL|AP|PA)_SBRef\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "dwi",
+        "suffix": "sbref"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?Diffusion/LINKED_DATA/PHYSIO/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_(?:DWI_(?P<acq>dir[0-9]+)_(?P<dir>LR|RL|AP|PA)|Diffusion)_Physio_log\\.txt",
+      "Concepts": {
+        "datatype": "dwi",
+        "suffix": "physio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?Diffusion/.+",
+      "Concepts": {
+        "datatype": "dwi"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?T[12]w_(?:MPR|SPC)(?P<run>[0-9])/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_(?P<suffix>T1w|T2w)_(?:MPR|SPC)[0-9]\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?T[12]w_[^/]+/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_(?P<suffix>T1w|T2w)_(?:MPR_vNav_4e_e1e2_mean|SPC_vNav(?:_(?P<rec>Norm))?)\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?T[12]w_[^/]+/OTHER_FILES/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_T1w_MPR_vNav(?:_(?P<rec>Norm))?_4e_e(?P<echo>[0-9])\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?T[12]w_[^/]+/OTHER_FILES/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_T1w_MPR_vNav_4e_(?P<rec>RMS)\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?T[12]w_[^/]+/OTHER_FILES/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_T1w_MPR_vNav_Norm_4e_RMS\\.(?:nii\\.gz|json)",
+      "Entities": {
+        "rec": "NormRMS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?T[12]w_[^/]+/OTHER_FILES/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_T2w_SPC_vNav_(?P<rec>Norm)\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T2w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?TSE_HiResHp/(?:OTHER_FILES/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_TSE_(?:(?P<rec>Norm)_)?(?P<acq>HiResHp)\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T2w"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?(?:T1w|T2w|TSE)_[^/]+/.+",
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?mbPCASLhr/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:_[37]T)?_mbPCASLhr_(?P<dir>LR|RL|AP|PA)\\.(?:nii\\.gz|json)",
+      "Concepts": {
+        "datatype": "perf",
+        "suffix": "asl"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/(?:[37]T/)?mbPCASLhr/.+",
+      "Concepts": {
+        "datatype": "perf"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/MEG/[0-9]+-(?P<task>[A-Za-z]+)/.+",
+      "Concepts": {
+        "datatype": "meg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/unprocessed/.+"
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MEG/anatomy/(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Concepts": {
+        "datatype": "meg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MEG/(?P<task>[A-Za-z]+)/(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Concepts": {
+        "datatype": "meg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/(?:MNINonLinear|T1w)/(?:.+?(?P<extension>\\.(?:nii\\.gz|[a-z]+\\.[gn]ii|[0-9A-Za-z_]+))|.+)",
+      "Concepts": {
+        "datatype": "anat"
+      }
+    }
+  ]
+}

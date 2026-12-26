@@ -119,7 +119,7 @@
           "properties": {
             "association": {
               "type": "string",
-              "description": "The `meta.associations` key whose edges fan this table's rows out to the data files they describe. One per table, because a table holds the rows of one *kind* of file: a payload split across sibling files is split across tables too (`bvals`/`bvecs`), and joining those is a view over views rather than a case this block has to model. That is what keeps the generated view a one-to-one join with nothing to aggregate."
+              "description": "The `meta.associations` key whose edges fan this table's rows out to the data files they describe. One per table, because the rows of a table are keyed by one *kind* of file: a payload split across files that can come apart is split across tables too (`bvals`/`bvecs`), and joining those is a view over views rather than a case this block has to model. That is what keeps the generated view a one-to-one join with nothing to aggregate."
             },
             "axis": {
               "type": "string",
@@ -127,7 +127,7 @@
             },
             "view": {
               "type": "string",
-              "description": "Name of the view to emit, keyed by the described data file. Must not collide with a table or another declared view: views are emitted `CREATE OR REPLACE`, so one would silently shadow the other. Omit to record the relation without materializing a second name for it — right when the payload table and the described-file view would want the same name (`events`)."
+              "description": "Name of the view to emit, keyed by the described data file, so named for what a row is about and not for a pipeline. Must not collide with a table. Tables that name the same view share it: it lists the rows of all of them, matched by column name. They then have to describe the same images, count along the same `axis` and define every column they share in the same way, and a run where two do not is refused. Omit to record the relation without materializing a second name for it — right when the payload table and the described-file view would want the same name (`events`)."
             }
           },
           "required": ["association"],

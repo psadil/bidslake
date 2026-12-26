@@ -10,7 +10,7 @@
 //! knows it is writing `sidecars`; only the write layer knows which row, which column
 //! count, and which constraint.
 
-use bidslake::db::{BidsDb, Upsert};
+use bidslake::db::BidsDb;
 use bidslake::schema::Schema;
 use serde_json::json;
 
@@ -38,15 +38,14 @@ fn a_bad_row_names_the_table_and_its_keys() {
     db.create_tables(&schema).unwrap();
 
     // A `file_id` that is not a UUID. `row_values` hands the string on unchanged and the
-    // Appender's cast to `UUID` rejects it -- so the failure surfaces from the staged write,
+    // Appender's cast to `UUID` rejects it -- so the failure surfaces from the bulk write,
     // several frames from where the bad value came in. That is exactly the case the added
     // context is for. (It is also the *right* failure: refusing beats the NULL this used to
     // produce, which reached the primary key with nothing pointing at why.)
     let err = db
-        .upsert_rows(
+        .append_rows(
             &schema,
             "file_registry",
-            Upsert::InsertOrReplace,
             &[json!({
                 "file_id": "not-a-uuid",
                 "dataset_id": "ds",
@@ -57,16 +56,9 @@ fn a_bad_row_names_the_table_and_its_keys() {
         .unwrap_err();
     let msg = chain(&err);
     assert!(
-        msg.contains("file_registry"),
-        "should name the table: {msg}"
-    );
-    assert!(
-        msg.contains("upserting 1 rows"),
-        "should say what the write layer was doing: {msg}"
-    );
-    assert!(
-        msg.contains("row 0 of 1"),
-        "and which row, since a batch fails as a whole: {msg}"
+        msg.contains("appending row 0 to file_registry"),
+        "should say what the write layer was doing, and with which row of which table, since a \
+         batch fails as a whole: {msg}"
     );
     assert!(
         msg.contains("Could not convert") && msg.contains("not-a-uuid"),
@@ -82,10 +74,9 @@ fn a_good_row_still_writes() {
     let db = BidsDb::new(":memory:").unwrap();
     let schema = Schema::load(None).unwrap();
     db.create_tables(&schema).unwrap();
-    db.upsert_rows(
+    db.append_rows(
         &schema,
         "file_registry",
-        Upsert::InsertOrReplace,
         &[json!({
             "file_id": "38e45ea0-e42a-80bd-a500-eb3dbf6342a7",
             "dataset_id": "ds",

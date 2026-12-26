@@ -42,7 +42,7 @@ cargo run --release -- index \
     --output dataset.duckdb
 ```
 
-The input may also be an S3 URI (`s3://bucket/prefix`). Pass `--no-sign-request` for anonymous access to public buckets like OpenNeuro; otherwise requests are signed with credentials from the standard AWS chain (environment, `~/.aws` profiles, SSO, instance role). S3 ingest is full-fidelity, so working with a dataset on S3 is the same as one on local disk. All of it goes through DuckDB's `httpfs` extension: one flat listing for the keys, sizes and modification times, then one GET per file bidslake reads (a `.tsv`'s `read_csv` is served from the copy its header read already fetched). The first S3 ingest installs `httpfs`, plus `aws` for signed access, which needs network. The region is the bucket's own, asked of S3 up front; `AWS_REGION` is only the first guess.
+The input may also be an S3 URI (`s3://bucket/prefix`). Pass `--no-sign-request` for anonymous access to public buckets like OpenNeuro; otherwise requests are signed with credentials from the standard AWS chain (environment, `~/.aws` profiles, SSO, instance role). S3 ingest is full-fidelity, so working with a dataset on S3 is the same as one on local disk. All of it goes through DuckDB's `httpfs` extension: one flat listing for the names, further ones side by side for sizes and modification times (each for up to 1,000 files), then about one GET per file bidslake reads: the `read_csv` of a `.tsv` is served from the copy that reading its header already fetched. The listing of the names holds about a kilobyte of memory per file until it ends. For a dataset with millions of files, that is what decides how much memory a run from S3 needs. Leave the dataset as it is while it is indexed. A table that is replaced after the listing is read as if it still had its old size: the end of a longer one is missing, and a shorter one is not read at all, mostly without a message. So index the dataset again if it has changed. The first S3 ingest installs `httpfs`, plus `aws` for signed access, which needs network. The region is the bucket's own, asked of S3 up front; `AWS_REGION` is only the first guess.
 
 Then open it and query:
 
@@ -81,13 +81,15 @@ The tables and their columns are **derived from the BIDS schema** (`rules.tabula
 ## Adapters: indexing what BIDS does not describe
 
 A great deal of real data is *standardized but not BIDS*: FreeSurfer `recon-all`, an FSL
-FEAT tree. Their files carry no BIDS entities in their names — `stats/aseg.stats` is
-identified by its position in the tree — so no amount of added vocabulary reaches them.
+FEAT tree, the Human Connectome Project. Their files carry no BIDS entities in their names —
+`stats/aseg.stats` is identified by its position in the tree — so no amount of added
+vocabulary reaches them.
 
 An **adapter** is what does. `--adapter freesurfer` resolves whatever bidslake bundles under
 that name: an overlay (vocabulary), a BEP-043 **term map** projecting a path onto BIDS
-concepts, and an ingestion fragment (read/catalog/ignore). Bundled today: `fmriprep`,
-`mriqc`, `qsiprep`, `freesurfer`, `feat`, `dcmstack`.
+concepts, an ingestion fragment (read/catalog/ignore), and descriptions of the `desc` labels
+that the term map gives. Bundled today: `fmriprep`, `mriqc`, `qsiprep`, `freesurfer`, `feat`,
+`hcp`, `dcmstack`.
 
 ```bash
 bidslake index --input <study>/derivatives/freesurfer --output study.duckdb \
@@ -96,6 +98,42 @@ bidslake index --input <study>/derivatives/freesurfer --output study.duckdb \
 
 The projection is stored, so those files answer concept queries rather than only path
 matches — `WHERE seg = 'wmparc'` reaches a recon-all volume and a BIDS-named one alike.
+
+`hcp` is for the HCP pipelines' own layout, as released for the Young Adult, Aging and Development
+studies. Each subject has a `recon-all` tree inside, so name `freesurfer` as well:
+
+```bash
+bidslake index --input <folder that holds the subject folders> --output hcp.duckdb \
+    --dataset-id HCP_1200 --adapter hcp --adapter freesurfer
+```
+
+Where fMRIPrep writes the same kind of file, the labels are fMRIPrep's, and what both measure of
+head motion is in the same columns and units. One query then covers both:
+
+```sql
+-- Mean head displacement between volumes, for every BOLD run of either pipeline
+SELECT f.dataset_id, f.sub, f.ses, f.task, f.acq, f.rec, f.run, f.dir, avg(t.rmsd) AS mean_rmsd
+FROM timeseries t JOIN all_files f USING (file_id)
+GROUP BY ALL;
+```
+
+`framewise_displacement` and `dvars` are only fMRIPrep's, and `absolute_rms` is only HCP's. For the
+first volume of a run, `rmsd` is 0 in HCP's files and missing in fMRIPrep's. `csf` and
+`white_matter` are not on one scale, because HCP scales each run to a mean of 10,000 and fMRIPrep
+does not.
+
+Three kinds of file have other labels than fMRIPrep's:
+
+- The reference image of a run is an `sbref`, as HCP calls it, and not a `boldref`.
+- On the `32k` and `59k` meshes, the surfaces with `space = 'fsLR'` are those in `MNINonLinear/`,
+  which have MNI coordinates. The ones with the subject's own coordinates have `space = 'T1w'`.
+  fMRIPrep writes only these, and labels them `space-fsLR`.
+- The `.dscalar.nii` maps of thickness, curvature and sulcal depth have `den = '32k'` or `'59k'`, as
+  in their names. fMRIPrep writes `91k` or `170k`.
+
+The `desc` labels that only HCP has, such as `MSMAllhp2000clean`, are explained in the
+`descriptions` table. Aging and Development downloads keep the raw and the processed data in
+separate folders. Index each of the two under the same `--dataset-id`.
 
 Not every adapter is a pipeline. `dcmstack` names a *converter convention*: dcmstack's
 DcmMeta extension attaches per-slice DICOM dumps to an otherwise ordinary sidecar under
@@ -120,13 +158,28 @@ the same `--dataset-id` on a later run adds a root rather than being refused
 **Name every adapter the catalog uses on every index run, not only the one for the dataset being
 added** — a term map's `projected` column is physical, so a catalog first built without it cannot
 gain it later ([ADR 0006](../../docs/adr/0006-file-registry.md)). Do that and run order stops
-mattering. Indexing a dataset again without one of its adapters or overlays also removes the rows
-that it had added for the dataset's files; the run lists them.
+mattering, with one exception: name `feat` last, because it catalogs every functional and
+anatomical file that no adapter before it has claimed. Indexing a dataset again without one of its
+adapters or overlays also removes the rows that it had added for the dataset's files; the run lists
+them. Values in the columns that it had added to a table of BIDS, such as MRIQC's metrics in
+`sidecars`, move to `other_data` without being listed.
 
 Adding another adapter is authoring those documents, not writing an ingester — see
-[ADR 0002](../../docs/adr/0002-adapters-and-layouts.md). The write direction — naming a file a
-pipeline has not produced yet — is a fourth, separate artifact, the **layout**
-([ADR 0002](../../docs/adr/0002-adapters-and-layouts.md)).
+[ADR 0002](../../docs/adr/0002-adapters-and-layouts.md). Which table its rows go to depends on what
+they hold. The first line that fits applies:
+
+1. BIDS defines the content, such as event timing or gradients. The rows go to the BIDS table
+   (`events`, `bvals`).
+2. Each row is about one volume of an image. The adapter declares a table of its own,
+   `<adapter>_<content>`, and a view that all adapters share lists its rows by image: `timeseries`
+   for BOLD, `dwi_timeseries` for diffusion.
+3. Anything else goes to a table of the adapter's own, without a view.
+
+Tables that share a view have to mean the same by each column they share, and a run stops with an
+error if two that it declares do not ([ADR 0003](../../docs/adr/0003-associations.md)).
+
+The write direction — naming a file a pipeline has not produced yet — is a separate artifact, the
+**layout** ([ADR 0002](../../docs/adr/0002-adapters-and-layouts.md)).
 
 ## Documentation
 
@@ -145,7 +198,7 @@ git submodule update --init
 cargo test
 ```
 
-`cargo test` runs the curated deep tests and the unit tests. The two whole-corpus tests — the broad smoke test that ingests *every* dataset, and the tabular-coverage invariant — take minutes, so they are `#[ignore]`d and excluded from the default run (and from CI):
+`cargo test` runs the curated deep tests and the unit tests. The three whole-corpus tests — the broad smoke test that ingests *every* dataset, the tabular-coverage invariant, and the one that indexes every dataset both whole and in parts — take minutes, so they are `#[ignore]`d and excluded from the default run (and from CI):
 
 ```bash
 cargo test -- --ignored

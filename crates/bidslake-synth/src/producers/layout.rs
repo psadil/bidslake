@@ -29,13 +29,11 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow};
 use bids_schema::layout::Layout;
-use bids_schema::term_map::{TermMap, bundled_term_map};
+use bids_schema::term_map::bundled_term_map;
 use bidslake::schema::Schema;
-use bidslake::schema::ingestion::Disposition;
-use bidslake::schema::tabular::FileContext;
-use serde_json::Value;
 
-use crate::{Claim, PlannedFile, Scale, subject_label, tabular};
+use crate::producers::projected;
+use crate::{PlannedFile, Scale, subject_label};
 
 /// Every file the tree this layout describes holds, at `scale.subjects` copies per example.
 pub fn plan(schema: &Schema, layout: &Layout, scale: &Scale) -> Result<Vec<PlannedFile>> {
@@ -46,7 +44,7 @@ pub fn plan(schema: &Schema, layout: &Layout, scale: &Scale) -> Result<Vec<Plann
         )
     })?;
 
-    let mut files = Vec::new();
+    let mut paths = Vec::new();
     let examples = layout.examples();
     for round in 0..scale.subjects.max(1) {
         for (index, example) in examples.iter().enumerate() {
@@ -56,83 +54,30 @@ pub fn plan(schema: &Schema, layout: &Layout, scale: &Scale) -> Result<Vec<Plann
             // the third subject-dir form the examples exist to cover disappears.
             let subject = subject_label(round * examples.len() + index);
             let root = rewrite_subject(&example.root, &subject);
+            // HCP repeats the name of a subject's folder in the names of the files inside it, so a
+            // binding that has the example's name gets the new one.
+            let bindings: BTreeMap<String, String> = example
+                .bindings
+                .iter()
+                .map(|(name, value)| (name.clone(), value.replace(&example.root, &root)))
+                .collect();
             for role in layout.roles() {
                 // `None` is an unbound placeholder, and treating it as a skip is how a tree
                 // silently loses files as a layout grows roles. The examples are supposed to
                 // bind everything — `validate_round_trip` says so — so this is a real error.
-                let rendered = layout.render(role, &example.bindings).ok_or_else(|| {
+                let rendered = layout.render(role, &bindings).ok_or_else(|| {
                     anyhow!(
                         "layout role {role:?} does not render under example {:?}; its \
                          placeholders are unbound, which `Examples` are supposed to prevent",
                         example.root
                     )
                 })?;
-                let rel_path = format!("{root}/{rendered}");
-                files.push(materialize(
-                    schema,
-                    &term_map,
-                    layout.term_map_name(),
-                    rel_path,
-                    scale,
-                ));
+                paths.push(format!("{root}/{rendered}"));
             }
         }
     }
-    Ok(files)
-}
-
-/// One rendered role: ask the term map what it is, then the ingestion schema what to do with it,
-/// then write a body the named reader can actually parse.
-fn materialize(
-    schema: &Schema,
-    term_map: &TermMap,
-    term_map_name: &str,
-    rel_path: String,
-    scale: &Scale,
-) -> PlannedFile {
-    let claim = Claim::Projected {
-        term_map: term_map_name.to_string(),
-    };
-    let Some(facts) = term_map.classify(&rel_path) else {
-        // Unreachable for a bundled layout, whose round trip proves every role classifies, but
-        // reachable for a layout under development. Claiming it as projected anyway is what
-        // makes `verify` report it, which is the answer that author needs.
-        return PlannedFile::empty(rel_path, claim);
-    };
-
-    let slashed = format!("/{rel_path}");
-    let null = Value::Null;
-    let ctx = FileContext {
-        path: &slashed,
-        datatype: facts.datatype.as_deref(),
-        suffix: facts.suffix.as_deref(),
-        extension: facts.extension.as_deref(),
-        sidecar: &null,
-        dataset_type: Some("derivative"),
-    };
-
-    let rule = schema.ingestion().classify(&ctx);
-    let reader = match rule {
-        Some(r) if r.disposition == Disposition::Read => r.reader.as_deref(),
-        _ => None,
-    };
-    let Some(reader) = reader else {
-        return PlannedFile::empty(rel_path, claim);
-    };
-
-    let Some(spec) = schema.tabular().route(&ctx) else {
-        // A `read` disposition whose file routes to no table: the reader would be handed no
-        // columns. Empty rather than invented, so the situation stays visible under `--explain`.
-        return PlannedFile::empty(rel_path, claim);
-    };
-
-    let body = match reader {
-        "fs_stats" => tabular::fs_stats(schema, spec, scale.confound_rows),
-        "matrix" => tabular::matrix(schema, spec, scale.confound_rows),
-        "csv" => tabular::tsv(schema, spec, scale.confound_rows, &BTreeMap::new()),
-        _ => return PlannedFile::empty(rel_path, claim),
-    };
-    PlannedFile::text(rel_path, claim, body)
+    let term_maps = [(layout.term_map_name(), &term_map)];
+    Ok(projected::plan(schema, &term_maps, paths, scale))
 }
 
 /// Rewrite the subject label in a unit root, leaving every other segment alone.
@@ -182,6 +127,7 @@ mod tests {
     #[rstest]
     #[case::freesurfer("freesurfer")]
     #[case::feat("feat")]
+    #[case::hcp("hcp")]
     fn every_example_gets_its_own_unit_root(#[case] name: &str) {
         let layout = bids_schema::layout::bundled_layout(name).expect("bundled layout");
         let examples = layout.examples();
@@ -200,6 +146,7 @@ mod tests {
     #[rstest]
     #[case::freesurfer("freesurfer", "stats/aseg.stats")]
     #[case::feat("feat", "mask.nii.gz")]
+    #[case::hcp("hcp", "T1w/T1w_acpc_dc_restore.nii.gz")]
     fn a_rewritten_root_still_classifies(#[case] name: &str, #[case] role_path: &str) {
         let term_map = bundled_term_map(name).expect("bundled term map");
         let layout = bids_schema::layout::bundled_layout(name).expect("bundled layout");
@@ -208,5 +155,31 @@ mod tests {
         let facts = term_map.classify(&format!("{root}/{role_path}"));
 
         assert!(facts.is_some(), "{root}/{role_path} classified as nothing");
+    }
+
+    /// A subject whose files are named after another one is not a tree that HCP would write.
+    #[test]
+    fn a_file_named_after_its_subject_folder_is_renamed_with_it() {
+        let layout = bids_schema::layout::bundled_layout("hcp").expect("bundled layout");
+        let schema = Schema::load(None).expect("schema loads");
+        let scale = Scale {
+            subjects: 1,
+            ..Scale::default()
+        };
+
+        let paths: Vec<String> = plan(&schema, &layout, &scale)
+            .expect("plans")
+            .into_iter()
+            .map(|file| file.rel_path)
+            .collect();
+
+        for name in [
+            "0001/unprocessed/3T/T1w_MPR1/0001_3T_T1w_MPR1.nii.gz",
+            "0002_V1_MR/T1w/0002_V1_MR/stats/aseg.stats",
+        ] {
+            assert!(paths.iter().any(|path| path == name), "{name}: {paths:#?}");
+        }
+        let old: Vec<&String> = paths.iter().filter(|p| p.contains("000001")).collect();
+        assert!(old.is_empty(), "still named after the example: {old:?}");
     }
 }

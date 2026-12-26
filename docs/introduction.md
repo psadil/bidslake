@@ -54,7 +54,7 @@ The ADRs use these words precisely. Each is owned by one record, linked here.
 | **overlay** | An additive fragment extending the vendored BIDS vocabulary, so a derivative's entities and suffixes can be described ([ADR 0001](adr/0001-schema-augmentation-overlays.md)). |
 | **term map** | A [BEP-043](https://bids.neuroimaging.io/extensions/beps/bep_043.html) document projecting a path onto BIDS concepts. The **read** direction ([ADR 0002](adr/0002-adapters-and-layouts.md)). |
 | **ingestion schema** | bidslake's own rules deciding, per file, whether to read it, catalog it unread, or ignore it ([ADR 0002](adr/0002-adapters-and-layouts.md)). |
-| **adapter** | The named bundle of overlay, term map and ingestion fragment that `--adapter` resolves ([ADR 0002](adr/0002-adapters-and-layouts.md)). |
+| **adapter** | The named bundle of overlay, term map, ingestion fragment and label descriptions that `--adapter` resolves ([ADR 0002](adr/0002-adapters-and-layouts.md)). |
 | **layout**, **role** | The **write** direction: a document naming the slots in a tool's directory, so an output path can be named before the file exists ([ADR 0002](adr/0002-adapters-and-layouts.md)). |
 | **association** | A recorded relationship between files, or between datasets ([ADR 0003](adr/0003-associations.md)). |
 

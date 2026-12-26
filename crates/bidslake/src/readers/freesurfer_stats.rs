@@ -18,27 +18,19 @@
 //!   `freesurfer_measures` — and no projection of one path yields two tables, so that one name
 //!   is stated here.
 
-use bids_schema::term_map::FileFacts;
 use serde_json::Value;
 
-use super::{ContentReader, DeclaredTable, ReaderRows, seed_row};
-use uuid::Uuid;
+use super::{ContentReader, ReaderRows, SourceFile, seed_row};
 
 pub struct FreeSurferStats;
 
 impl ContentReader for FreeSurferStats {
-    fn read(
-        &self,
-        file_id: Uuid,
-        content: &str,
-        facts: &FileFacts,
-        declared: Option<DeclaredTable<'_>>,
-    ) -> anyhow::Result<Vec<ReaderRows>> {
+    fn read(&self, file: &SourceFile<'_>) -> anyhow::Result<Vec<ReaderRows>> {
         let mut col_headers: Vec<String> = Vec::new();
         let mut measures: Vec<(String, String)> = Vec::new();
         let mut data_lines: Vec<&str> = Vec::new();
 
-        for line in content.lines() {
+        for line in file.content.lines() {
             let trimmed = line.trim_start();
             if let Some(rest) = trimmed.strip_prefix('#') {
                 let rest = rest.trim();
@@ -61,7 +53,7 @@ impl ContentReader for FreeSurferStats {
         // overlay's rules turn those into `freesurfer_aseg` and `freesurfer_aparc`. `None` means
         // no rule claimed the file, in which case there is no table to write to — the
         // `# Measure` rows below still go out, since their table is named here.
-        let data_table = declared.map(|d| d.table);
+        let data_table = file.declared.as_ref().map(|d| d.table);
 
         let mut out = Vec::new();
 
@@ -72,7 +64,7 @@ impl ContentReader for FreeSurferStats {
                 if col_headers.is_empty() || tokens.len() != col_headers.len() {
                     continue; // schema-on-read: skip malformed/short rows
                 }
-                let mut obj = seed_row(file_id, facts);
+                let mut obj = seed_row(file.file_id, file.facts);
                 obj.insert("row_idx".to_string(), Value::from(row_idx as i64));
                 for (header, token) in col_headers.iter().zip(&tokens) {
                     obj.insert(header.clone(), Value::String((*token).to_string()));
@@ -83,13 +75,14 @@ impl ContentReader for FreeSurferStats {
                 out.push(ReaderRows {
                     table: table.to_string(),
                     rows,
+                    undeclared: Vec::new(),
                 });
             }
         }
 
         // `# Measure` scalars -> one row in freesurfer_measures for this file.
         if !measures.is_empty() {
-            let mut obj = seed_row(file_id, facts);
+            let mut obj = seed_row(file.file_id, file.facts);
             obj.insert("row_idx".to_string(), Value::from(0i64));
             for (short_name, value) in &measures {
                 obj.insert(short_name.clone(), Value::String(value.clone()));
@@ -97,6 +90,7 @@ impl ContentReader for FreeSurferStats {
             out.push(ReaderRows {
                 table: "freesurfer_measures".to_string(),
                 rows: vec![Value::Object(obj)],
+                undeclared: Vec::new(),
             });
         }
 

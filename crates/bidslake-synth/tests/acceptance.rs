@@ -12,7 +12,8 @@
 //!    knowledge of this crate, saying yes.
 //! 2. Does an adapter tree get recognized rather than reported as un-BIDS?
 //! 3. Do the generated bodies survive a *reader* — confounds into the typed table at the row
-//!    count scale implies, and a `.stats` file into typed rows rather than a wall of NULLs?
+//!    count scale implies, a `.stats` file into typed rows rather than a wall of NULLs, and an
+//!    HCP tree into every table it has files for?
 //! 4. Does the walk see exactly the files the manifest claims were written?
 //! 5. Does a layout loaded from a path generate its own tree, and does the same plan twice write
 //!    the same bytes?
@@ -143,6 +144,7 @@ async fn a_generated_fmriprep_trees_surfaces_are_part_of_bids() {
 #[rstest::rstest]
 #[case::freesurfer("freesurfer")]
 #[case::feat("feat")]
+#[case::hcp("hcp")]
 #[tokio::test]
 async fn a_generated_adapter_tree_is_recognized(#[case] adapter: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -235,6 +237,63 @@ async fn a_generated_confounds_file_routes_to_the_typed_table() {
     assert_eq!(rows, expected);
 }
 
+/// HCP is the producer with a format for almost every table: motion spread over five files, FSL
+/// timing files, a list of contrast names, gradients, and FreeSurfer's statistics. A body that its
+/// reader cannot use, or a rule that no longer sends a file to its reader, leaves one of these
+/// tables empty.
+///
+/// The view is asked for too, because it needs one thing more than the table does: that the ingest
+/// links each motion file to the run's images.
+#[tokio::test]
+async fn a_generated_hcp_tree_fills_every_table_it_has_files_for() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let layout = bids_schema::layout::bundled_layout("hcp").expect("bundled layout");
+    let producer = Producer::Layout(Box::new(layout));
+    let adapters = ["hcp", "freesurfer"];
+    assert_eq!(producer.adapters(), adapters);
+    let schema = schema_with(&adapters);
+    let scale = small();
+    let volumes = scale.confound_rows as i64;
+    Plan::producer(producer)
+        .scale(scale)
+        .write(dir.path(), &schema)
+        .expect("writes");
+
+    let db = ingest(dir.path(), &schema, &adapters).await;
+
+    let count = |sql: &str| -> i64 {
+        db.conn
+            .query_row(sql, [], |row| row.get(0))
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+    };
+    for table in [
+        "hcp_confounds",
+        "hcp_contrasts",
+        "events",
+        "bvals",
+        "bvecs",
+        "freesurfer_aseg",
+        "freesurfer_aparc",
+        "freesurfer_labels",
+        "descriptions",
+    ] {
+        let rows = count(&format!("SELECT COUNT(*) FROM {table}"));
+        assert!(rows > 0, "{table} is empty");
+    }
+    // Every column of a run's motion comes from a file of its own, except the first six.
+    let incomplete = count(
+        "SELECT COUNT(*) FROM hcp_confounds
+         WHERE COLUMNS(['trans_x', 'rot_z', 'rmsd', 'absolute_rms', 'csf', 'white_matter']) IS NULL",
+    );
+    assert_eq!(incomplete, 0, "rows without one of their columns");
+    // One processed run for each subject: five versions of it have the volumes that the rows are
+    // about, and its reference image and its mean do not.
+    let images = count("SELECT COUNT(DISTINCT file_id) FROM timeseries");
+    let subjects = count("SELECT COUNT(*) FROM participants");
+    assert_eq!(images, 5 * subjects);
+    assert_eq!(count("SELECT COUNT(*) FROM timeseries"), images * volumes);
+}
+
 /// Every file the manifest says was written is a file the walk sees, and vice versa.
 ///
 /// The failure this rules out is silent in every other check: a generator that writes a path the
@@ -246,6 +305,7 @@ async fn a_generated_confounds_file_routes_to_the_typed_table() {
 #[case::fmriprep("fmriprep")]
 #[case::freesurfer("freesurfer")]
 #[case::feat("feat")]
+#[case::hcp("hcp")]
 fn the_generated_tree_registers_every_walked_file(#[case] name: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
     let (producer, adapters) = match name {
@@ -344,6 +404,7 @@ fn two_runs_of_one_plan_write_identical_bytes() {
 #[case::fmriprep("fmriprep")]
 #[case::freesurfer("freesurfer")]
 #[case::feat("feat")]
+#[case::hcp("hcp")]
 fn every_claim_verifies(#[case] name: &str) {
     let dir = tempfile::tempdir().expect("tempdir");
     let (producer, adapters) = match name {

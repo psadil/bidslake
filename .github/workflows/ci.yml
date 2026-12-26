@@ -37,8 +37,9 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: cargo test
         # Default-members only (excludes the maturin bidslake-py crate). The
-        # whole-corpus tests — the bids-examples smoke test and the tabular
-        # coverage sweep — stay #[ignore] and do not run here.
+        # whole-corpus tests — the bids-examples smoke test, the tabular
+        # coverage sweep and the comparison of indexing whole and in parts —
+        # stay #[ignore] and do not run here.
         run: cargo test
 
   python:

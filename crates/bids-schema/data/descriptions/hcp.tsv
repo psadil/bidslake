@@ -1,0 +1,106 @@
+desc_id	description
+desc-AbsoluteRMS	Head displacement of each volume from the first volume of the run (RMS, in mm)
+desc-acpcdc	Aligned to the AC-PC line and corrected for distortion, but not for the bias field
+desc-aparca2009saseg	FreeSurfer's Destrieux cortical parcellation (aparc.a2009s) with its subcortical segmentation (aseg)
+desc-aparcaseg	FreeSurfer's Desikan-Killiany cortical parcellation (aparc) with its subcortical segmentation (aseg)
+desc-ArealFS	How much FreeSurfer's registration changes the area around each vertex (log2 of the ratio)
+desc-ArealMSMAll	How much MSMAll changes the area around each vertex (log2 of the ratio)
+desc-ArealMSMSulc	How much MSMSulc changes the area around each vertex (log2 of the ratio)
+desc-atlasroi	Cortex mask of the standard mesh, resampled to the subject's own mesh
+desc-AtlasROIs	Subcortical regions of HCP's standard grayordinate space, the same for every subject
+desc-Atlaswmparc	Group-average version of FreeSurfer's wmparc segmentation
+desc-auto	FIX's automatic classification of the ICA components as signal or noise
+desc-BC	Myelin map without its smooth difference from the group-average myelin map
+desc-BCMSMAll	Myelin map without its smooth difference from the group-average myelin map, aligned with MSMAll
+desc-bedpostx	Output of FSL's bedpostX, which models crossing fibres in each voxel
+desc-BiasField	Estimated bias field: of the T1w and T2w images in a volume, of the myelin map on a surface
+desc-BiasFieldMSMAll	Estimated bias field of the myelin map, aligned with MSMAll
+desc-brain	The brain: an image with everything else removed, or a mask
+desc-CleanedCSFtc	Mean cerebrospinal fluid signal after motion regression and ICA-FIX cleaning
+desc-CleanedMGT	Mean grayordinate signal after motion regression and ICA-FIX cleaning
+desc-CleanedWMtc	Mean white matter signal after motion regression and ICA-FIX cleaning
+desc-corr	Cortical thickness with the effect of folding (curvature) regressed out
+desc-corrMSMAll	Cortical thickness with the effect of folding (curvature) regressed out, aligned with MSMAll
+desc-cortex	Cortex, without the medial wall
+desc-CSF	Mean signal in cerebrospinal fluid at each volume
+desc-dc	Corrected for distortion
+desc-demean	With the mean of each run removed
+desc-dropouts	Where signal dropout is likely: voxels much darker in the BOLD reference than in the spin-echo images, smoothed
+desc-dt	With the mean and linear trend removed
+desc-EdgeFS	How much FreeSurfer's registration changes the length of the edges at each vertex (mean absolute log2 of the ratio)
+desc-EdgeMSMAll	How much MSMAll changes the length of the edges at each vertex (mean absolute log2 of the ratio)
+desc-EdgeMSMSulc	How much MSMSulc changes the length of the edges at each vertex (mean absolute log2 of the ratio)
+desc-finalmask	Voxels that are kept in the run: those in the brain mask that the field of view covers in every volume
+desc-fix	Features that FIX measures to classify each ICA component
+desc-fovmask	Voxels that the field of view covers in every volume
+desc-goodvoxels	Voxels used to map the run onto the surfaces: all but those that vary much more over time than the voxels around them
+desc-graddev	How far the diffusion gradients in each voxel deviate from the nominal ones, because of gradient nonlinearity
+desc-HighPassMGT	Mean grayordinate signal after high-pass filtering
+desc-hp0clean	With the linear trend removed, then cleaned with multi-run ICA-FIX
+desc-hp0cleanvn	Standard deviation of the unstructured noise, from the run after its linear trend was removed and ICA-FIX cleaned it
+desc-hp0vn	Standard deviation of the unstructured noise, from the run after its linear trend was removed
+desc-hp2000	High-pass filtered at 2000 s, not cleaned
+desc-hp2000clean	High-pass filtered at 2000 s and cleaned with ICA-FIX
+desc-hp2000cleanbias	Bias field that minimal preprocessing removed from the run, kept with the hp2000clean data
+desc-hp2000cleanvn	Standard deviation of the unstructured noise, from the run after it was high-pass filtered at 2000 s and ICA-FIX cleaned it
+desc-hppreclean	High-pass filtered, just before ICA-FIX cleaned it
+desc-IC	Spatial maps of the ICA components (melodic_IC)
+desc-InitialFrames	First volumes of the run, in a file of their own
+desc-Jacobian	How much distortion correction stretched or compressed each voxel
+desc-level1	Design of a first-level task analysis, which models one run
+desc-level2	Design of a second-level task analysis, which combines the runs of a task
+desc-mean	Mean over the volumes of the run
+desc-MELODIC	Output of MELODIC, FSL's independent component analysis
+desc-MissingGrayordinates	Voxels of HCP's standard grayordinate space that are outside the subject's brain mask
+desc-MNILinear	Linear registration to MNI space
+desc-motion	Head motion estimates, and how much each changed from the volume before
+desc-MSMAll	Aligned with MSMAll, which matches cortical areas across subjects using myelin and resting-state maps
+desc-MSMAllhp0clean	With the linear trend removed, then cleaned with multi-run ICA-FIX, aligned with MSMAll
+desc-MSMAllhp0cleanvn	Standard deviation of the unstructured noise, from the run after its linear trend was removed and ICA-FIX cleaned it, aligned with MSMAll
+desc-MSMAllhp0vn	Standard deviation of the unstructured noise, from the run after its linear trend was removed, aligned with MSMAll
+desc-MSMAllhp2000	High-pass filtered at 2000 s, not cleaned, aligned with MSMAll
+desc-MSMAllhp2000clean	High-pass filtered at 2000 s and cleaned with ICA-FIX, aligned with MSMAll
+desc-MSMAllmean	Mean over the volumes of the run, aligned with MSMAll
+desc-MSMAllnorm	Vertex areas divided by their mean, aligned with MSMAll
+desc-msmsulc	Sphere aligned with MSMSulc, which matches cortical folding across subjects
+desc-Noise	ICA components that count as noise
+desc-NoiseMGT	Mean grayordinate signal without the ICA components that count as signal
+desc-NonlinearRegJacobians	How much the nonlinear registration to MNI space stretched or compressed each voxel
+desc-norm	Vertex areas divided by their mean
+desc-oIC	Spatial maps of the ICA components as first estimated (melodic_oIC)
+desc-oICvol	Spatial maps of the ICA components as first estimated, for the voxels of the whole brain
+desc-OrigMGT	Mean grayordinate signal before any filtering or cleaning
+desc-PhaseOne	Spin-echo field map with LR phase encoding (AP at 7T and in Aging and Development), corrected for distortion
+desc-PhaseTwo	Spin-echo field map with RL phase encoding (PA at 7T and in Aging and Development), corrected for distortion
+desc-PostMotionMGT	Mean grayordinate signal after high-pass filtering and motion regression
+desc-preproc	Output of HCP's minimal preprocessing
+desc-ReclassifyAsNoise	ICA components to be changed from signal to noise after someone looked at them
+desc-ReclassifyAsSignal	ICA components to be changed from noise to signal after someone looked at them
+desc-ref	Group-average map, for comparison with the subject's own
+desc-reg	Sphere registered to a standard mesh with FreeSurfer
+desc-RelativeRMS	Head displacement of each volume from the one before it (RMS, in mm)
+desc-ribbon	Cortical ribbon: labels of the cortical grey and white matter, or a map of cortical grey matter only
+desc-ROIs	The subject's own subcortical regions, on the voxel grid of HCP's standard grayordinate space
+desc-rot	Sphere rotated to match FreeSurfer's registration, where MSMSulc starts from
+desc-s12	Second-level task analysis with 12 mm of smoothing
+desc-s2	Second-level task analysis with 2 mm of smoothing
+desc-s2MSMAll	Second-level task analysis with 2 mm of smoothing, aligned with MSMAll
+desc-s4	Second-level task analysis with 4 mm of smoothing
+desc-s4MSMAll	Second-level task analysis with 4 mm of smoothing, aligned with MSMAll
+desc-s8	Second-level task analysis with 8 mm of smoothing
+desc-Signal	ICA components that count as signal
+desc-Smoothed	Myelin map smoothed along the cortical surface
+desc-SmoothedBC	Smoothed myelin map without its smooth difference from the group-average myelin map
+desc-SmoothedBCMSMAll	Smoothed myelin map without its smooth difference from the group-average myelin map, aligned with MSMAll
+desc-Spherical	How much the area around each vertex differs between the sphere and the midthickness surface (log2 of the ratio)
+desc-SphericalMSMAll	How much the area around each vertex differs between the sphere and the midthickness surface (log2 of the ratio), aligned with MSMAll
+desc-stats	Variance of the run split by source: filtering, motion, structured noise, BOLD signal and unstructured noise
+desc-StrainJFS	How much FreeSurfer's registration changes the area of the triangles at each vertex (log2 of the mean ratio)
+desc-StrainJMSMAll	How much MSMAll changes the area of the triangles at each vertex (log2 of the mean ratio)
+desc-StrainJMSMSulc	How much MSMSulc changes the area of the triangles at each vertex (log2 of the mean ratio)
+desc-StrainRFS	How much FreeSurfer's registration changes the shape of the triangles at each vertex (log2 of the mean anisotropic strain)
+desc-StrainRMSMAll	How much MSMAll changes the shape of the triangles at each vertex (log2 of the mean anisotropic strain)
+desc-StrainRMSMSulc	How much MSMSulc changes the shape of the triangles at each vertex (log2 of the mean anisotropic strain)
+desc-UnstructNoiseMGT	Mean grayordinate signal of what is left without any ICA component
+desc-WM	Mean signal in white matter at each volume
+desc-wmparc	FreeSurfer's white matter parcellation (wmparc) with its cortical and subcortical labels

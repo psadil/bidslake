@@ -32,8 +32,8 @@ enough that further feedback is expected to change them.
 | # | Title | What it settles |
 | --- | --- | --- |
 | [0001](0001-schema-augmentation-overlays.md) | Schema augmentation via additive overlays | How the vendored BIDS vocabulary gets extended to describe a derivative, without forking the schema. |
-| [0002](0002-adapters-and-layouts.md) | Adapters and layouts: reading and writing a producer's tree | Both directions for a producer's directory — reading one into a catalog (overlay, term map, ingestion fragment) and naming a path in one before the file exists (layout, roles). |
-| [0003](0003-associations.md) | Associations, within and across datasets | One shape for "this file describes that one", and how the same idea extends across `dataset_id`. |
+| [0002](0002-adapters-and-layouts.md) | Adapters and layouts: reading and writing a producer's tree | Both directions for a producer's directory — reading one into a catalog (overlay, term map, ingestion fragment, descriptions) and naming a path in one before the file exists (layout, roles). |
+| [0003](0003-associations.md) | Associations, within and across datasets | One shape for "this file describes that one", which table an adapter's rows go to, and how the same idea extends across `dataset_id`. |
 | [0004](0004-undeclared-column-policy.md) | Storage is a policy, not an invariant | What happens to a column a table's schema does not declare. |
 | [0005](0005-multi-root-datasets.md) | A dataset may span several ingest roots | Why `dataset_roots` exists and what stops a subject-sharded pipeline output from being N datasets. |
 | [0006](0006-file-registry.md) | A real file registry, and a surrogate key for a file | `file_id`, `all_files`, and what every other table joins to. |

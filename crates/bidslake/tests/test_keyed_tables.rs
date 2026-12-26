@@ -114,22 +114,37 @@ async fn a_row_without_its_whole_key_is_left_out(
     Ok(())
 }
 
-/// The subject of a `sessions.tsv` is in its name only, so a file that names none can key none of
-/// its rows. It is reported as failed instead of aborting the index or passing for ingested.
+/// A file that lacks what its table is keyed by can key none of its rows. It is reported as failed
+/// instead of aborting the index or passing for ingested. For a `sessions.tsv` that can be the
+/// subject, which is in its name only. An empty file has no rows to lose.
+#[rstest]
+#[case::subject("sessions.tsv", "session_id\nses-1\n", "failed")]
+#[case::participant("participants.tsv", "subject\tage\nsub-01\t30\n", "failed")]
+#[case::file(
+    "sub-01/sub-01_scans.tsv",
+    "file\tacq_time\nanat/sub-01_T1w.nii.gz\tn/a\n",
+    "failed"
+)]
+#[case::subject_empty("sessions.tsv", "", "ingested")]
+#[case::participant_empty("participants.tsv", "", "ingested")]
 #[tokio::test]
-async fn a_sessions_tsv_that_names_no_subject_is_recorded_failed() -> Result<()> {
+async fn a_file_without_its_tables_key_is_recorded_failed(
+    #[case] path: &str,
+    #[case] tsv: &str,
+    #[case] expected: &str,
+) -> Result<()> {
     let dir = TempDir::new()?;
     write(dir.path(), "dataset_description.json", DESCRIPTION);
-    write(dir.path(), "sessions.tsv", b"session_id\nses-1\n");
+    write(dir.path(), path, tsv.as_bytes());
 
     let db = ingest(dir.path()).await?;
 
     let status: String = db.conn.query_row(
-        "SELECT status FROM file_registry WHERE file_path = 'sessions.tsv'",
-        [],
+        "SELECT status FROM file_registry WHERE file_path = ?",
+        [path],
         |r| r.get(0),
     )?;
-    assert_eq!(status, "failed");
+    assert_eq!(status, expected);
     Ok(())
 }
 

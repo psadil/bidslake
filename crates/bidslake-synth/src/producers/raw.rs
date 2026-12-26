@@ -16,16 +16,12 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use bids_schema::naming::{BidsName, NameIndex};
 use bidslake::schema::Schema;
-use serde_json::json;
 
-use crate::producers::{overrides, raw_description, readme};
+use crate::producers::{raw_description, readme};
+use crate::sidecar::REPETITION_TIME;
 use crate::{
     Claim, PlannedFile, Scale, nifti, run_label, session_label, sidecar, subject_label, tabular,
 };
-
-/// The `RepetitionTime` every generated run declares, and the fourth `pixdim` its header carries.
-/// The two have to agree or the validator has a check for it.
-const REPETITION_TIME: f64 = 2.0;
 
 /// Every file a raw tree of this scale holds.
 pub fn plan(schema: &Schema, scale: &Scale) -> Result<Vec<PlannedFile>> {
@@ -151,12 +147,8 @@ fn emit(
         entities: &entity_map,
         dataset_type: Some("raw"),
     };
-    let task = entity_map.get("task").cloned().unwrap_or_default();
-    let mut declared = overrides([("EchoTime", json!(0.03))]);
-    if parts.suffix == "bold" {
-        declared.insert("TaskName".to_string(), json!(task));
-        declared.insert("RepetitionTime".to_string(), json!(REPETITION_TIME));
-    }
+    let task = entity_map.get("task").map(String::as_str);
+    let declared = sidecar::acquisition(Some(&parts.suffix), task);
     let body = sidecar::body(schema.raw(), &ctx, &declared);
     let sidecar_path = format!("{}.json", path.trim_end_matches(&parts.extension));
     out.push(PlannedFile::text(sidecar_path, Claim::Bids, body));

@@ -78,12 +78,12 @@ fn get_mut_subtree<'a>(tree: &'a mut FileTree, rel_path: &str) -> Option<&'a mut
 /// `ignore`'s parallel walker builds one closure per thread and drops it when that thread is
 /// done, which is the hook this uses: the lock is taken once per thread rather than once per
 /// entry.
-struct Batch<'a> {
-    local: Vec<(PathBuf, std::fs::FileType)>,
-    sink: &'a std::sync::Mutex<Vec<(PathBuf, std::fs::FileType)>>,
+struct Batch<'a, T> {
+    local: Vec<T>,
+    sink: &'a std::sync::Mutex<Vec<T>>,
 }
 
-impl Drop for Batch<'_> {
+impl<T> Drop for Batch<'_, T> {
     fn drop(&mut self) {
         if !self.local.is_empty() {
             self.sink.lock().unwrap().append(&mut self.local);
@@ -196,34 +196,19 @@ pub fn read_file_tree(
     read_file_tree_observed(root, pseudo_exts, apply_bidsignore, &|_| {})
 }
 
-/// [`read_file_tree`], calling `on_dir` once for each directory the walk descends into.
+/// What `keep` makes of every entry the walk finds, in no particular order. `keep` gets the
+/// entry's path and the file type that `readdir` already reported.
 ///
-/// The hook exists because a directory is where a walk spends its round trips: on a network
-/// filesystem the cost of the traversal is one `readdir` per directory, and nothing else about
-/// the walk is observable from outside it. Two callers want that.
-///
-/// Production counts. bidslake reports `dirs` in its timing breakdown, and counting here is
-/// what lets it stop re-walking the finished tree to find the same number — a traversal it was
-/// paying on every index, timing on or off.
-///
-/// Benchmarks inject latency. `bidslake::fs::LocalFileSystem::with_walk_latency` sleeps in this
-/// hook, which is the only way to model a network walk deterministically — and the only way to
-/// tell a serial walk from a parallel one, since a serial walk costs `dirs × delay` and a
-/// parallel one `dirs / threads × delay`.
-///
-/// `on_dir` is `Sync` so this signature does not have to change if the walk itself becomes
-/// parallel.
-/// Every entry the walk found, in sorted depth-first order, with the file type `readdir`
-/// already reported.
-///
-/// The shared core of [`walk_paths`] and [`read_file_tree_observed`]. See [`walk_paths`] for
-/// why the order is imposed here rather than inherited from the traversal.
-fn walk_entries(
+/// The shared core of [`walk_paths`] and [`read_file_tree_observed`], which also says what `on_dir`
+/// is for. Each keeps what it needs and nothing else, because a dataset can have millions of
+/// entries. `keep` runs on the walker threads.
+fn walk_entries<T: Send>(
     root: &Path,
     pseudo_exts: &[String],
     apply_bidsignore: bool,
     on_dir: &(dyn Fn(&Path) + Sync),
-) -> Result<Vec<(PathBuf, std::fs::FileType)>, std::io::Error> {
+    keep: impl Fn(&Path, &std::fs::FileType) -> Option<T> + Sync,
+) -> Result<Vec<T>, std::io::Error> {
     let mut overrides = ignore::overrides::OverrideBuilder::new(root);
     for pattern in ALWAYS_IGNORE {
         overrides.add(pattern).unwrap();
@@ -271,10 +256,10 @@ fn walk_entries(
     // it ends up a `BidsFile`. The two numbers agree for every dataset without pseudo-files.
     on_dir(root);
 
-    let collected: std::sync::Mutex<Vec<(PathBuf, std::fs::FileType)>> =
-        std::sync::Mutex::new(Vec::new());
+    let collected: std::sync::Mutex<Vec<T>> = std::sync::Mutex::new(Vec::new());
     let failures: std::sync::Mutex<Vec<std::io::Error>> = std::sync::Mutex::new(Vec::new());
     let failures = &failures;
+    let keep = &keep;
     builder.build_parallel().run(|| {
         // One batch per walker thread, merged when the thread's closure is dropped. Sending
         // each entry individually — down a channel or straight into the shared `Vec` — put a
@@ -294,7 +279,7 @@ fn walk_entries(
                             // lets a benchmark tell a parallel walk from a serial one.
                             on_dir(entry.path());
                         }
-                        batch.local.push((entry.path().to_path_buf(), ft));
+                        batch.local.extend(keep(entry.path(), &ft));
                     }
                 }
                 // The serial walk used to `unwrap()` here, so an unreadable directory aborted
@@ -308,9 +293,7 @@ fn walk_entries(
     if let Some(e) = failures.lock().unwrap().pop() {
         return Err(e);
     }
-    let mut entries = collected.into_inner().unwrap();
-    entries.sort_by(|(a, _), (b, _)| depth_first_order(a, b));
-    Ok(entries)
+    Ok(collected.into_inner().unwrap())
 }
 
 /// Whether a walked entry is one of the dataset's *files*: a plain file, a symlink, or a
@@ -347,19 +330,13 @@ fn walked_file_name(
     is_file.then_some(name)
 }
 
-/// The dataset's files as root-relative paths (each with a leading `/`), in sorted
-/// depth-first order — without building a [`FileTree`].
+/// The dataset's files as root-relative paths (each with a leading `/`), in no particular
+/// order — without building a [`FileTree`].
 ///
 /// This is what an ingest wants. The tree is a structure the *validator* needs (it looks files
 /// up by path and reads their `absolute_path`); bidslake only ever flattened it straight back
 /// into a list of paths and then held the whole thing for the rest of the run — roughly 180 MB
 /// of duplicated path strings at half a million files, for nothing.
-///
-/// The order is imposed rather than inherited: `ignore`'s parallel walker has no `sort_by_*`,
-/// because entries arrive from several threads. Sorting by path *components* reproduces the
-/// serial walker's sorted depth-first pre-order exactly — a parent's component list is a
-/// prefix of its children's, so parents precede them and siblings order by name. Sorting the
-/// paths as strings would not: `/a-b` precedes `/a/b` because `-` < `/`.
 pub fn walk_paths(
     root: &Path,
     pseudo_exts: &[String],
@@ -367,12 +344,9 @@ pub fn walk_paths(
     on_dir: &(dyn Fn(&Path) + Sync),
 ) -> Result<Vec<String>, std::io::Error> {
     let root = &root.canonicalize()?;
-    let entries = walk_entries(root, pseudo_exts, apply_bidsignore, on_dir)?;
-    Ok(entries
-        .iter()
-        .filter(|(path, ft)| walked_file_name(path, root, ft, pseudo_exts).is_some())
-        .map(|(path, _)| make_relative_path(path, root))
-        .collect())
+    walk_entries(root, pseudo_exts, apply_bidsignore, on_dir, |path, ft| {
+        walked_file_name(path, root, ft, pseudo_exts).map(|_| make_relative_path(path, root))
+    })
 }
 
 /// [`read_file_tree`], calling `on_dir` once for each directory the walk descends into.
@@ -408,7 +382,10 @@ pub fn read_file_tree_observed(
     };
 
     let root = &root.canonicalize()?;
-    let entries = walk_entries(root, pseudo_exts, apply_bidsignore, on_dir)?;
+    let mut entries = walk_entries(root, pseudo_exts, apply_bidsignore, on_dir, |path, ft| {
+        Some((path.to_path_buf(), *ft))
+    })?;
+    entries.sort_by(|(a, _), (b, _)| depth_first_order(a, b));
 
     for (path, file_type) in &entries {
         let Some(entry_name) = ({
