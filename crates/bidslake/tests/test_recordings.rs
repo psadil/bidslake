@@ -11,7 +11,8 @@
 
 mod common;
 
-use common::{count, ingest};
+use common::{count, ingest, texts};
+use rstest::rstest;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -57,12 +58,19 @@ fn write_motion_tree(root: &Path) {
 }
 
 /// The recording's columns are the channels file's `name` column, in its line order,
-/// and row N of the recording is sample N.
+/// and row N of the recording is sample N. A folder that is called like a column says nothing of
+/// what is in it.
+#[rstest]
+#[case::plain("dataset")]
+#[case::folder_named_after_a_channel("t_x=99")]
 #[tokio::test]
-async fn a_motion_recording_is_keyed_by_its_channels_file() -> anyhow::Result<()> {
+async fn a_motion_recording_is_keyed_by_its_channels_file(
+    #[case] folder: &str,
+) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    write_motion_tree(dir.path());
-    let db = ingest(dir.path()).await?;
+    let root = dir.path().join(folder);
+    write_motion_tree(&root);
+    let db = ingest(&root).await?;
 
     assert_eq!(count(&db, "motion_channels")?, 3, "3 channels ingested");
     assert_eq!(count(&db, "motion")?, 3, "3 samples ingested");
@@ -100,6 +108,30 @@ async fn a_motion_recording_is_keyed_by_its_channels_file() -> anyhow::Result<()
     let last: HashMap<String, String> = serde_json::from_str(&rows[2].1)?;
     assert_eq!(last["t_z"], "30.0", "row 2 is the third sample");
 
+    Ok(())
+}
+
+/// Nothing else names a recording's columns. So its samples are left out if the channels file is
+/// missing, and its status says that they were.
+#[tokio::test]
+async fn a_recording_without_its_channels_file_is_skipped() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_motion_tree(dir.path());
+    fs::write(
+        dir.path()
+            .join("sub-01/motion/sub-01_task-walk_tracksys-optical_motion.tsv"),
+        "1.0\t2.0\n",
+    )?;
+
+    let db = ingest(dir.path()).await?;
+
+    let recordings = texts(
+        &db,
+        "SELECT concat_ws(' ', tracksys, status, (SELECT count(*) FROM motion \
+         WHERE file_id = f.file_id)) FROM all_files f \
+         WHERE suffix = 'motion' AND extension = '.tsv' ORDER BY 1",
+    )?;
+    assert_eq!(recordings, ["imu ingested 3", "optical skipped 0"]);
     Ok(())
 }
 

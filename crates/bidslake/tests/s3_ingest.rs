@@ -15,6 +15,7 @@ use bidslake::{
     s3::{self, S3FileSystem, SigningMode},
     schema::Schema,
 };
+use rstest::rstest;
 use std::path::{Path, PathBuf};
 
 const BUCKET: &str = "openneuro.org";
@@ -23,6 +24,18 @@ const BUCKET: &str = "openneuro.org";
 /// httpfs onto both the write and preflight connections exactly as `main` does.
 async fn ingest_s3(dataset: &str) -> anyhow::Result<BidsDb> {
     let db = BidsDb::new(":memory:")?;
+    ingest_s3_into(&db, dataset, true, None).await?;
+    Ok(db)
+}
+
+/// `stat_files` is false for `--no-stat`. `part_files` is the size of the parts that the dataset is
+/// indexed in, if not the default.
+async fn ingest_s3_into(
+    db: &BidsDb,
+    dataset: &str,
+    stat_files: bool,
+    part_files: Option<usize>,
+) -> anyhow::Result<()> {
     let schema = Schema::load(None).unwrap();
     db.create_tables(&schema)?;
 
@@ -36,13 +49,16 @@ async fn ingest_s3(dataset: &str) -> anyhow::Result<BidsDb> {
         schema,
         Some(httpfs),
         true,
-        true,
+        stat_files,
     );
+    if let Some(files) = part_files {
+        parser = parser.with_part_files(files);
+    }
 
     let txn = db.conn.unchecked_transaction()?;
-    parser.parse(&db).await?;
+    parser.parse(db).await?;
     txn.commit()?;
-    Ok(db)
+    Ok(())
 }
 
 /// An anonymous backend for `s3://bucket/prefix`, on a catalog of its own. The catalog is
@@ -59,7 +75,7 @@ fn count(db: &BidsDb, table: &str) -> i64 {
         .unwrap_or(-1)
 }
 
-/// The low-level S3 methods: `walk` lists dataset-relative keys and fills the stat cache,
+/// The low-level S3 methods: `walk` lists dataset-relative keys, `stat_many` tells their sizes,
 /// and `read_to_string` returns real file contents.
 #[tokio::test]
 #[ignore = "network: hits s3://openneuro.org"]
@@ -85,11 +101,10 @@ async fn s3_methods_walk_and_read() -> anyhow::Result<()> {
         "walk keys must be dataset-relative"
     );
 
-    // Every listed object has its size and mtime from the listing itself.
     let stats = fs.stat_many(&files).await?;
     assert!(
         stats.iter().all(|s| s.is_some_and(|s| s.mtime_ns > 0)),
-        "every listed key must carry the listing's size and mtime"
+        "every listed key must have a size and mtime"
     );
 
     let desc = fs
@@ -100,17 +115,114 @@ async fn s3_methods_walk_and_read() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A prefix without a file is most likely mistyped.
+#[tokio::test]
+#[ignore = "network: hits s3://openneuro.org"]
+async fn a_prefix_without_files_is_an_error() -> anyhow::Result<()> {
+    let (_db, fs) = open(BUCKET, "ds000001-mistyped").await?;
+    let err = fs.walk(&[], true).await.expect_err("nothing to index");
+    assert!(format!("{err:#}").contains("no files under"), "{err:#}");
+    Ok(())
+}
+
+/// The sizes of ds000117 (some 2,000 files) come from several listings. They are those that one
+/// listing of everything reports, in the order of the paths that were asked for. A path that S3
+/// doesn't have gets none.
+#[tokio::test]
+#[ignore = "network: hits s3://openneuro.org"]
+async fn sizes_are_the_same_in_several_listings() -> anyhow::Result<()> {
+    let (db, fs) = open(BUCKET, "ds000117").await?;
+    let mut files = fs.walk(&[], true).await?;
+    files.reverse();
+    files.insert(7, PathBuf::from("sub-01/no-such-file.json"));
+    files.insert(8, PathBuf::from("no-such-file.json"));
+
+    let stats = fs.stat_many(&files).await?;
+
+    let root = fs.root();
+    db.conn.execute_batch(&format!(
+        "CREATE SECRET listing (TYPE S3, PROVIDER config, KEY_ID '', SECRET '', \
+         REGION 'us-east-1', URL_STYLE 'path', URL_COMPATIBILITY_MODE false, SCOPE '{root}**'); \
+         SET s3_allow_recursive_globbing = false;"
+    ))?;
+    let listed: std::collections::HashMap<String, (u64, i64)> = db
+        .conn
+        .prepare(&format!(
+            "SELECT filename, size, epoch_ns(last_modified) FROM read_blob('{root}**')"
+        ))?
+        .query_map([], |r| {
+            let url: String = r.get(0)?;
+            Ok((url[root.len()..].to_string(), (r.get(1)?, r.get(2)?)))
+        })?
+        .collect::<Result<_, _>>()?;
+    assert!(listed.len() > 1000, "more than S3 lists with one request");
+    assert_eq!(files.len(), listed.len() + 2);
+    for (file, stat) in files.iter().zip(&stats) {
+        let stat = stat.map(|s| (s.size_bytes, s.mtime_ns));
+        let expected = listed.get(file.to_str().unwrap()).copied();
+        assert_eq!(stat, expected, "{}", file.display());
+    }
+    Ok(())
+}
+
 /// `read_head` returns exactly the leading bytes a ranged GET did, and the whole object
-/// when it is shorter than the limit.
+/// when it is shorter than the limit, whether the file's size is known already or not.
 #[tokio::test]
 #[ignore = "network: hits s3://openneuro.org"]
 async fn read_head_is_the_leading_bytes() -> anyhow::Result<()> {
     let (_db, fs) = open(BUCKET, "ds000001").await?;
-    fs.walk(&[], true).await?;
     let path = Path::new("participants.tsv");
     let whole = fs.read_to_string(path).await?;
-    assert_eq!(fs.read_head(path, 10).await?, whole[..10]);
-    assert_eq!(fs.read_head(path, 64 * 1024).await?, whole);
+    let stat = fs.stat_many(&[path.to_path_buf()]).await?[0];
+    assert!(stat.is_some());
+    for stat in [stat, None] {
+        assert_eq!(fs.read_head(path, 10, stat).await?, whole[..10]);
+        assert_eq!(fs.read_head(path, 64 * 1024, stat).await?, whole);
+    }
+    Ok(())
+}
+
+/// An ingest asks for each object that it reads once, and for all of it. The header of a TSV and its
+/// rows are two reads. Between the parts of a dataset the fetched objects are forgotten, so for
+/// `participants.tsv`, whose rows are read after the last part, the header has to wait as well.
+///
+/// That takes the sizes, so a run that is not to record them (`--no-stat`) asks for them too.
+#[rstest]
+#[case::with_sizes(true)]
+#[case::no_stat(false)]
+#[tokio::test]
+#[ignore = "network: hits s3://openneuro.org"]
+async fn each_object_takes_one_request(#[case] stat_files: bool) -> anyhow::Result<()> {
+    let db = BidsDb::new(":memory:")?;
+    db.conn
+        .execute_batch("CALL enable_logging('HTTP', storage = 'memory')")?;
+    ingest_s3_into(&db, "ds000001", stat_files, Some(20)).await?;
+
+    let requests: Vec<(String, String)> = db
+        .conn
+        .prepare(
+            "SELECT request.url, string_agg(request.type, ' ') FROM duckdb_logs_parsed('HTTP') \
+             WHERE contains(request.url, 'ds000001/') GROUP BY ALL ORDER BY ALL",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let tsv = |(url, _): &&(String, String)| url.ends_with(".tsv");
+    assert!(requests.iter().filter(tsv).count() > 40, "{requests:?}");
+    for (url, requests) in &requests {
+        assert_eq!(requests, "GET", "{url}");
+    }
+
+    let recorded: (i64, i64) = db.conn.query_row(
+        "SELECT count(size_bytes), count(mtime_ns) FROM file_registry",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let expected = if stat_files {
+        count(&db, "file_registry")
+    } else {
+        0
+    };
+    assert_eq!(recorded, (expected, expected));
     Ok(())
 }
 
@@ -120,12 +232,16 @@ async fn read_head_is_the_leading_bytes() -> anyhow::Result<()> {
 #[ignore = "network: hits s3://openneuro.org"]
 async fn keys_are_read_literally() -> anyhow::Result<()> {
     let (_db, fs) = open(BUCKET, "ds000001").await?;
-    fs.walk(&[], true).await?;
-    for pattern in ["*.json", "[dt]*.json"] {
-        assert!(
-            fs.read_to_string(Path::new(pattern)).await.is_err(),
-            "{pattern} must be read as a key, and no object has that key"
-        );
+    for pattern in ["*.json", "[dt]*.json", "?articipants.tsv"] {
+        for read in [
+            fs.read_to_string(Path::new(pattern)),
+            fs.read_head(Path::new(pattern), 10, None),
+        ] {
+            assert!(
+                read.await.is_err(),
+                "{pattern} must be read as a key, and no object has that key"
+            );
+        }
     }
     Ok(())
 }

@@ -281,6 +281,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "desc_id": "VARCHAR",
         "description": "VARCHAR",
         "other_data": "JSON",
+        "dataset_id": "VARCHAR",
     },
     "diffusion": {
         "file_id": "UUID",
@@ -1223,6 +1224,7 @@ class C:
         desc_id: pl.Expr = pl.col("desc_id")
         description: pl.Expr = pl.col("description")
         other_data: pl.Expr = pl.col("other_data")
+        dataset_id: pl.Expr = pl.col("dataset_id")
 
     class diffusion:
         file_id: pl.Expr = pl.col("file_id")

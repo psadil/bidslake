@@ -3,9 +3,15 @@
 //! [`BidsDb`] owns the `duckdb::Connection` and exposes the write primitives the
 //! ingestion pipeline uses. Row shaping and SQL generation for these methods live
 //! in [`crate::schema`]; this module just routes calls to it and shapes the rows of
-//! the **static** tables itself ([`BidsDb::upsert_file_associations`],
-//! [`BidsDb::upsert_bvals`], [`BidsDb::upsert_bvecs`]), whose DDL is hand-written and
-//! so unknown to the schema. All four bulk paths stage through `upsert_staged`.
+//! the **static** tables itself ([`BidsDb::append_file_associations`],
+//! [`BidsDb::append_bvals`], [`BidsDb::append_bvecs`]), whose DDL is hand-written and
+//! so unknown to the schema.
+//!
+//! Rows in bulk go straight into their table, through DuckDB's Appender. It takes no row whose
+//! primary key the table already has, and none is in the way: a re-index clears the rows of the
+//! files it found before it writes any ([`BidsDb::clear_files`]). `file_registry` is the exception.
+//! Its rows cannot be cleared while others reference them, so a re-index replaces them
+//! ([`BidsDb::replace_registry_rows`]).
 //!
 //! Note that the tabular ingest in [`crate::bids`] (and the driver in `main`) also
 //! execute their own hand-built SQL directly against the public [`BidsDb::conn`] —
@@ -13,6 +19,7 @@
 //! deliberately does not gate every statement.
 
 use crate::links::Identity;
+use crate::schema::dynamic::{quote_ident, sql_lit};
 use crate::schema::{self, Schema};
 use anyhow::{Context as _, Result};
 use duckdb::{Connection, params};
@@ -30,9 +37,8 @@ use uuid::Uuid;
 /// bindings return) appends that to every message:
 ///
 /// ```text
-/// upserting 1 rows into file_registry: moving staged rows into file_registry:
-/// Constraint Error: NOT NULL constraint failed: file_registry.file_id
-///                                              : Error code 1: Unknown error code  <- always
+/// flushing 2 rows appended to sidecars: Failed to append: PRIMARY KEY or UNIQUE constraint
+/// violation: duplicate key "…": Error code 1: Unknown error code  <- always
 /// ```
 ///
 /// Re-wrapping the message as a fresh error truncates the chain where it stops being worth
@@ -127,47 +133,31 @@ pub struct FileAssociation {
     pub assoc_type: String,
 }
 
-/// How [`BidsDb::upsert_rows`] replaces a row whose primary key the table already holds.
-///
-/// Both leave the table holding exactly the staged rows under their keys, and both keep the
-/// **first** of two staged rows that share a key (see `BidsDb::upsert_staged`). They differ in
-/// what they cost, and in which tables they can be used on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Upsert {
-    /// One `INSERT OR REPLACE … SELECT`.
-    ///
-    /// It works on any table with a primary key, including one that a foreign key references.
-    /// That is why `file_registry` uses it: DuckDB checks foreign keys at each statement, not
-    /// at commit, so deleting a referenced row fails even when the next statement would put it
-    /// back. It is also the cheaper choice for a narrow table, because there is one statement
-    /// to plan instead of two.
-    InsertOrReplace,
-    /// `DELETE` every row whose primary key is staged, then a plain `INSERT … SELECT`. For a
-    /// wide table that no foreign key references, which today means `sidecars`.
-    ///
-    /// `INSERT OR REPLACE` gets more expensive as the table gets wider. Its memory can also grow
-    /// with the number of worker threads, to about 2 GB at 18 threads on DuckDB 1.5.5 and 2.0.1
-    /// alike, depending on the batch. On `sidecars` (about 450 columns), measured on ds000117's
-    /// 411 rows with 18 threads and release-built engines, it took about 40 ms on 1.5.5, and
-    /// about 130 ms with a 2.2 GB peak on 2.0.1. This strategy took 13 ms on both, and stayed
-    /// under 130 MB. On `file_associations`, `bvals` and `bvecs` it is about 1 ms per call
-    /// slower, so those tables keep [`Self::InsertOrReplace`].
-    ///
-    /// The key is the table's own primary key, read from the catalog, so it cannot drift from
-    /// the DDL. That matters because a key narrower than the real one would silently collapse
-    /// distinct rows into one.
-    ///
-    /// It is atomic only inside a transaction, and the ingest always runs inside one. Under
-    /// autocommit the `DELETE` commits on its own, so a failed `INSERT` leaves the replaced
-    /// rows deleted.
-    DeleteThenInsert,
-}
-
 /// A table in which each row belongs to one file.
 struct FileTable {
     name: String,
     /// The column that holds that file's `file_id`.
     file_column: &'static str,
+}
+
+impl FileTable {
+    /// A query for the file that each row belongs to, with the name of the table beside it.
+    fn files(&self) -> String {
+        format!(
+            "SELECT {} AS table_name, {} AS file_id FROM {}",
+            sql_lit(&self.name),
+            self.file_column,
+            quote_ident(&self.name)
+        )
+    }
+
+    /// The condition for a row to belong to a file that is indexed again.
+    fn is_reindexed(&self) -> String {
+        format!(
+            "{} IN (SELECT file_id FROM reindexed_files)",
+            self.file_column
+        )
+    }
 }
 
 /// The tables that [`BidsDb::clear_files`] took rows out of. [`BidsDb::rows_not_replaced`] looks
@@ -182,25 +172,9 @@ pub struct RemovedRows {
     /// How many rows were removed.
     pub rows: i64,
     /// How many files they belonged to. None of these files has a row in the table any more.
+    /// Zero for rows that never came from a file, which are an adapter's descriptions of `desc`
+    /// labels ([`BidsDb::replace_adapter_descriptions`]).
     pub files: i64,
-}
-
-/// A query for the rows that the files in `reindexed_files` have in `tables`. It returns the
-/// table's name and the file's id once for each row.
-fn rows_of_reindexed_files(tables: &[FileTable]) -> String {
-    tables
-        .iter()
-        .map(|t| {
-            format!(
-                "SELECT {} AS table_name, {file} AS file_id FROM {} \
-                 WHERE {file} IN (SELECT file_id FROM reindexed_files)",
-                schema::dynamic::sql_lit(&t.name),
-                schema::dynamic::quote_ident(&t.name),
-                file = t.file_column,
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ")
 }
 
 /// Owns the DuckDB connection bidslake writes to and queries.
@@ -305,7 +279,18 @@ impl BidsDb {
         self.conn
             .execute(schema::CREATE_DATASET_IDENTITY_TABLE, [])?;
 
-        for sql in schema.create_views_sql() {
+        // `descriptions` got its `dataset_id` later than the rest of its columns. Checked first,
+        // because filling it in for the rows that a catalog has is needed only once.
+        if schema.has_table(schema::DESCRIPTIONS_TABLE)
+            && !self.has_column(schema::DESCRIPTIONS_TABLE, "dataset_id")?
+        {
+            self.conn
+                .execute_batch(schema::ADD_DESCRIPTIONS_DATASET_ID)
+                .map_err(duck)
+                .context("adding descriptions.dataset_id to an existing catalog")?;
+        }
+
+        for sql in schema.create_views_sql(&self.table_names()?) {
             self.conn.execute(&sql, [])?;
         }
         // The two query-time views over `dataset_links` — provenance and naming
@@ -329,11 +314,8 @@ impl BidsDb {
     /// second run needing a physical column the registry lacks would drop it silently. A
     /// column the *catalog* has that this run does not write — a registry written by an
     /// older bidslake (the removed `kind`), or one written with adapters this run does not
-    /// name (`projected`) — would instead break the staged upsert: its stage is created
-    /// `AS SELECT * FROM` the physical table, so the appender feeds one value per column
-    /// *this run* writes into a wider stage and errors on the first row, after the whole
-    /// walk, naming neither the column nor a remedy. Both directions are refused here,
-    /// up front.
+    /// name (`projected`) — would be NULL for the files of this run, as if there were nothing
+    /// to say of them. Both directions are refused here, up front.
     ///
     /// Only the *physical* shape is frozen. The BIDS-concept columns are select items
     /// of the `all_files` view, emitted `CREATE OR REPLACE`, so a wider run redefines them
@@ -372,7 +354,8 @@ impl BidsDb {
                  record there is dropped. Tables are created only if absent, so the registry \
                  keeps the shape of the run that created it. The adapter set describes the \
                  catalog rather than one dataset: pass every adapter this catalog uses on \
-                 every index run (order then does not matter), or index into a new catalog.",
+                 every index run (the order of the runs then does not matter), or index into \
+                 a new catalog.",
                 missing.join(", ")
             )
         }
@@ -381,14 +364,13 @@ impl BidsDb {
         if !extra.is_empty() {
             extra.sort();
             // `projected` extra means the catalog was built WITH adapters and this run names
-            // none (or fewer). The run could get as far as the registry write and would then
-            // die in the appender (see above), so refuse it with the remedy instead.
+            // none (or fewer).
             if extra.len() == 1 && extra[0] == "projected" {
                 anyhow::bail!(
                     "this catalog's `file_registry` carries `projected`, which a run without \
                      a term map does not write. The adapter set describes the catalog rather \
                      than one dataset: pass every adapter this catalog uses on every index \
-                     run (order does not matter), or index into a new catalog."
+                     run (the order of the runs does not matter), or index into a new catalog."
                 )
             }
             anyhow::bail!(
@@ -502,6 +484,16 @@ impl BidsDb {
         Ok(())
     }
 
+    /// The names of the tables this catalog has, whichever run made them.
+    fn table_names(&self) -> Result<HashSet<String>> {
+        self.conn
+            .prepare("SELECT table_name FROM duckdb_tables()")?
+            .query_map([], |r| r.get(0))?
+            .collect::<duckdb::Result<_>>()
+            .map_err(duck)
+            .context("listing the tables of the catalog")
+    }
+
     /// Whether `table` exists in this catalog. Used by the provenance stamps, which must
     /// clear a stale row set without bringing a table into being for a catalog that has none.
     fn table_exists(&self, table: &str) -> Result<bool> {
@@ -556,10 +548,10 @@ impl BidsDb {
     /// Record what bidslake did with a file, on its registry row. Backs the tabular-data
     /// invariant, which is now a question the manifest answers on its own.
     ///
-    /// An `UPDATE` rather than an upsert: the row already exists — the walk registered every
-    /// file it saw before any of this ran — so an insert here could only create a duplicate
-    /// under a second id or mask a file the walk never registered. A status for an unknown
-    /// file updates nothing, which is the honest outcome.
+    /// An `UPDATE` rather than an upsert: the row already exists — the files of a part are
+    /// registered before the status of any of them is recorded here — so an insert could only
+    /// create a duplicate under a second id or mask a file that was never registered. A status
+    /// for an unknown file updates nothing, which is the honest outcome.
     ///
     /// Replaces the former `tabular_files` table, whose `table_name`/`n_rows` are dropped:
     /// which table a file's rows landed in is recoverable by joining that table on `file_id`.
@@ -898,7 +890,11 @@ impl BidsDb {
     ///
     /// One `DELETE` per table for the whole run, since the per-row tables have no index on
     /// `file_id` and every `DELETE` scans.
-    pub fn clear_files(&self, schema: &Schema, file_ids: &[Uuid]) -> Result<ClearedTables> {
+    pub fn clear_files(
+        &self,
+        schema: &Schema,
+        file_ids: impl IntoIterator<Item = Uuid>,
+    ) -> Result<ClearedTables> {
         // `OR REPLACE` here and below, so that an earlier parse on this connection that stopped
         // half way leaves nothing to trip over.
         self.conn
@@ -912,7 +908,7 @@ impl BidsDb {
                 .map_err(duck)
                 .context("opening an appender on the list of files to clear")?;
             for id in file_ids {
-                // As text, which the Appender casts to `UUID` (see `upsert_staged`).
+                // As text, which the Appender casts to `UUID` (see `append_static`).
                 appender
                     .append_row(params![id.to_string()])
                     .map_err(duck)
@@ -926,11 +922,15 @@ impl BidsDb {
 
         // How many rows each file has in each table, for `rows_not_replaced`.
         let mut tables = self.file_tables(schema)?;
+        let earlier: Vec<String> = tables
+            .iter()
+            .map(|t| format!("{} WHERE {}", t.files(), t.is_reindexed()))
+            .collect();
         self.conn
             .execute_batch(&format!(
                 "CREATE OR REPLACE TEMP TABLE reindexed_rows AS \
                  SELECT table_name, file_id, count(*) AS n FROM ({}) GROUP BY ALL",
-                rows_of_reindexed_files(&tables)
+                earlier.join(" UNION ALL ")
             ))
             .map_err(duck)
             .context("counting the rows that earlier runs wrote for these files")?;
@@ -945,9 +945,9 @@ impl BidsDb {
             self.conn
                 .execute(
                     &format!(
-                        "DELETE FROM {} WHERE {} IN (SELECT file_id FROM reindexed_files)",
-                        schema::dynamic::quote_ident(&t.name),
-                        t.file_column,
+                        "DELETE FROM {} WHERE {}",
+                        quote_ident(&t.name),
+                        t.is_reindexed(),
                     ),
                     [],
                 )
@@ -971,13 +971,14 @@ impl BidsDb {
         let ClearedTables(tables) = cleared;
         let mut removed = Vec::new();
         if !tables.is_empty() {
+            let now: Vec<String> = tables.iter().map(FileTable::files).collect();
             removed = self
                 .conn
                 .prepare(&format!(
                     "SELECT table_name, sum(n)::BIGINT, count(*) FROM reindexed_rows \
                      ANTI JOIN ({}) USING (table_name, file_id) \
                      GROUP BY table_name ORDER BY table_name",
-                    rows_of_reindexed_files(&tables)
+                    now.join(" UNION ALL ")
                 ))?
                 .query_map([], |r| {
                     Ok(RemovedRows {
@@ -995,6 +996,92 @@ impl BidsDb {
             .map_err(duck)
             .context("dropping the lists of cleared files and rows")?;
         Ok(removed)
+    }
+
+    /// Make the catalog say what an adapter's `desc` labels mean in one dataset: `described` is
+    /// each label that the files under `root_uri` have, without its `desc-` prefix, and what it
+    /// means. Returns the rows this removed for good.
+    ///
+    /// They go to the table of the `descriptions.tsv` that BIDS has a dataset explain its labels
+    /// in, which a dataset that needs an adapter does not have. So they come from no file: their
+    /// `file_id` is NULL, `dataset_id` says what they are about, and [`Self::clear_files`] never
+    /// sees them. This replaces them instead. What stays is the description of a label that this
+    /// run did not come across and that files under another root of the dataset have.
+    ///
+    /// Does nothing under a BIDS schema that has no `descriptions.tsv`.
+    pub fn replace_adapter_descriptions(
+        &self,
+        schema: &Schema,
+        dataset_id: &str,
+        root_uri: &str,
+        described: &[(String, String)],
+    ) -> Result<Option<RemovedRows>> {
+        let table = schema::DESCRIPTIONS_TABLE;
+        if !schema.has_table(table) {
+            return Ok(None);
+        }
+        let earlier: Vec<(String, String)> = self
+            .conn
+            .prepare(&format!(
+                "SELECT desc_id, description FROM {table} \
+                 WHERE dataset_id = ? AND file_id IS NULL ORDER BY desc_id, description"
+            ))?
+            .query_map(params![dataset_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<duckdb::Result<_>>()
+            .map_err(duck)
+            .context("reading the descriptions that adapters gave earlier")?;
+
+        let mut rows: Vec<(String, String)> = described
+            .iter()
+            .map(|(label, description)| (format!("desc-{label}"), description.clone()))
+            .collect();
+        if !earlier.is_empty() {
+            let found: HashSet<String> = rows.iter().map(|(id, _)| id.clone()).collect();
+            let elsewhere: HashSet<String> = self
+                .conn
+                .prepare(
+                    "SELECT DISTINCT 'desc-' || json_extract_string(projected, '$.desc') AS id \
+                     FROM file_registry WHERE dataset_id = ? AND root_uri <> ? \
+                     AND id IS NOT NULL",
+                )?
+                .query_map(params![dataset_id, root_uri], |r| r.get(0))?
+                .collect::<duckdb::Result<_>>()
+                .map_err(duck)
+                .context("reading the desc labels of the dataset's other roots")?;
+            rows.extend(
+                earlier
+                    .iter()
+                    .filter(|(id, _)| elsewhere.contains(id) && !found.contains(id))
+                    .cloned(),
+            );
+            self.conn
+                .execute(
+                    &format!("DELETE FROM {table} WHERE dataset_id = ? AND file_id IS NULL"),
+                    params![dataset_id],
+                )
+                .map_err(duck)
+                .context("clearing the descriptions that adapters gave earlier")?;
+        }
+        let values: Vec<Value> = rows
+            .iter()
+            .map(|(desc_id, description)| {
+                serde_json::json!({
+                    "dataset_id": dataset_id, "desc_id": desc_id, "description": description,
+                })
+            })
+            .collect();
+        self.append_rows(schema, table, &values)?;
+
+        let kept: HashSet<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+        let removed = earlier
+            .iter()
+            .filter(|(id, _)| !kept.contains(id.as_str()))
+            .count();
+        Ok((removed > 0).then(|| RemovedRows {
+            table: table.to_string(),
+            rows: removed as i64,
+            files: 0,
+        }))
     }
 
     /// The tables that [`Self::clear_files`] clears, as it describes them, in name order.
@@ -1031,15 +1118,14 @@ impl BidsDb {
         Ok(tables)
     }
 
-    /// Bulk-insert many rows into a schema-generated table via the DuckDB **Appender**,
-    /// used for the two widest tables (`scans`, `sidecars`).
+    /// Write many rows into a schema-generated table through the DuckDB **Appender**.
     ///
-    /// The Appender writes physical columns directly, skipping both SQL planning and — the
-    /// part that actually scales with the table — the `WHERE NOT EXISTS` primary-key probe
-    /// that [`Schema::insert`] wraps every row in. That probe costs more the more rows the
-    /// table already holds, so it is the row-at-a-time path's real per-row cost, and the
-    /// price of dropping it is that **the caller must dedup**: the Appender enforces no
-    /// insert-if-not-exists guard (see the `seen` set in `bids::BidsParser`).
+    /// The Appender writes many rows with one statement, so SQL planning is not paid for each. It
+    /// also skips the part that actually scales with the table: the `WHERE NOT EXISTS`
+    /// primary-key probe that [`Schema::insert`] wraps every row in. That probe costs more the more
+    /// rows the table already holds, so it is the row-at-a-time path's real per-row cost. The price
+    /// of dropping it is that the caller has to see to it that no two rows have the same key. The
+    /// Appender refuses a second one, and the run fails.
     ///
     /// Each row's values are shaped exactly like [`Schema::insert`] via
     /// [`Schema::row_values`], so the result is identical to inserting them one at a time.
@@ -1047,276 +1133,114 @@ impl BidsDb {
         if rows.is_empty() {
             return Ok(());
         }
-        let mut appender = self
+        let mut appender = self.row_appender(schema, table_name)?;
+        for row in rows {
+            appender.append(row)?;
+        }
+        appender.finish()
+    }
+
+    /// The Appender behind [`Self::append_rows`], for a caller that makes its rows one after the
+    /// other and does not want to hold all of them.
+    ///
+    /// The columns are named to DuckDB's Appender, which otherwise fills a table's columns in the
+    /// order they have there. That order belongs to the run that made the table, and a run with
+    /// other overlays may have made it with a column that this one does not know.
+    pub fn row_appender<'a>(
+        &'a self,
+        schema: &'a Schema,
+        table_name: &'a str,
+    ) -> Result<RowAppender<'a>> {
+        let columns = schema
+            .write_columns(table_name)
+            .with_context(|| format!("table {table_name} not found in schema"))?;
+        let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
+        let appender = self
             .conn
-            .appender(table_name)
+            .appender_with_columns(table_name, &columns)
             .map_err(duck)
             .with_context(|| format!("opening an appender on {table_name}"))?;
-        for (i, row) in rows.iter().enumerate() {
-            // The row index, because a bulk append fails on *one* row out of thousands and
-            // the caller can only say how many it handed over. Without this the message is
-            // a bare "Conversion Error" for a batch, with nothing to look at.
-            let values = schema.row_values(table_name, row)?;
-            let refs: Vec<&dyn duckdb::ToSql> =
-                values.iter().map(|v| v as &dyn duckdb::ToSql).collect();
-            appender
-                .append_row(refs.as_slice())
-                .map_err(duck)
-                .with_context(|| format!("appending row {i} of {} to {table_name}", rows.len()))?;
-        }
-        appender
-            .flush()
-            .map_err(duck)
-            .with_context(|| format!("flushing {} appended rows to {table_name}", rows.len()))?;
-        Ok(())
-    }
-
-    /// Bulk-**upsert** many rows into a schema-generated table: the [`Self::append_rows`] path
-    /// for a table a re-index rewrites, where a row already present must be replaced rather
-    /// than collided with.
-    ///
-    /// Staged through a temporary table (see `upsert_staged`), because the two halves of that
-    /// cannot be had directly. The Appender has no conflict handling at all, so it cannot
-    /// upsert; and a row-at-a-time `INSERT OR REPLACE` is far more expensive than the bulk
-    /// path — measured on `sidecars` over ds000117 (1,492 imaging files, 2026-08), the
-    /// append went 21 ms → 759 ms and the whole run 1.8 s → 2.6 s.
-    ///
-    /// Upsert rather than append, so the write is self-contained: it replaces what is under its
-    /// keys whether or not [`Self::clear_files`] ran first, and re-indexing one dataset can never
-    /// reach another's rows. It does leave behind rows whose source file has since been deleted —
-    /// as `scans` already does — which is a question for an integrity pass, not for the write
-    /// path.
-    ///
-    /// `sidecars` and `file_registry` qualify for the staging requirements in
-    /// `upsert_staged`; `scans` has generated columns and uses [`Self::append_rows`] behind
-    /// its own read-back guard. `how` decides how a row already present is replaced; see
-    /// [`Upsert`] for which table uses which.
-    pub fn upsert_rows(
-        &self,
-        schema: &Schema,
-        table_name: &str,
-        how: Upsert,
-        rows: &[Value],
-    ) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        self.upsert_staged(table_name, how, |appender| {
-            for (i, row) in rows.iter().enumerate() {
-                let values = schema.row_values(table_name, row)?;
-                let refs: Vec<&dyn duckdb::ToSql> =
-                    values.iter().map(|v| v as &dyn duckdb::ToSql).collect();
-                appender
-                    .append_row(refs.as_slice())
-                    .map_err(duck)
-                    .with_context(|| {
-                        format!("staging row {i} of {} for {table_name}", rows.len())
-                    })?;
-            }
-            Ok(())
+        Ok(RowAppender {
+            schema,
+            table: table_name,
+            appender,
+            rows: 0,
+            pending: 0,
         })
-        .with_context(|| format!("upserting {} rows into {table_name}", rows.len()))
     }
 
-    /// The staging machinery of [`Self::upsert_rows`], with the caller filling the stage.
+    /// Write the rows of files into `file_registry`. A file that has a row there already gets the new
+    /// one in its place. This is how a re-index registers its files.
     ///
-    /// `fill` appends into a temporary table shaped exactly like `table_name`. `how` then moves
-    /// those rows across and resolves conflicts there, either with one
-    /// `INSERT OR REPLACE … SELECT` or with a `DELETE` of the staged keys followed by an
-    /// `INSERT … SELECT` (see [`Upsert`]). Splitting it out is what lets the **static** tables share the pattern — the ones whose
-    /// DDL is hand-written in [`crate::schema`] rather than generated, so they are absent from
-    /// `Schema::table_columns` and [`Schema::row_values`] cannot shape them. They append their
-    /// own rows instead; everything around that is identical.
+    /// The Appender cannot replace a row, and a row-at-a-time `INSERT OR REPLACE` is planned again
+    /// for each one. So DuckDB gets many rows as one parameter, a JSON list. They could also go
+    /// through a temporary table, but DuckDB holds its rows until the transaction ends, even after it
+    /// is dropped. At the end of a run that would be a copy of the whole registry. Deleting the old
+    /// rows first, to append the new ones, is not possible: DuckDB checks foreign keys at each
+    /// statement, not at commit, so it refuses to delete a row that others reference even if the
+    /// next statement would put it back.
     ///
-    /// Two properties every caller inherits:
-    ///
-    /// - **The caller must ensure the staged rows are free of duplicate primary keys, because
-    ///   nothing here will.** `CREATE TABLE … AS SELECT` does not copy constraints, so the
-    ///   stage has no primary key and the Appender has nothing to violate; and the
-    ///   `INSERT OR REPLACE … SELECT` does not raise on a duplicate *within* its source either.
-    ///   Measured on the pinned engine (DuckDB 2.0.1, as on 1.5.5 before it): two staged rows
-    ///   sharing a key insert as one, keeping the **first** and dropping the rest, silently.
-    ///   [`Upsert::DeleteThenInsert`] keeps the same row by design, because its `INSERT` takes
-    ///   each key's lowest `rowid`, which is the first row appended. Either way, that inverts
-    ///   the row-at-a-time `INSERT OR REPLACE` this replaced, where the **last** write won. So a
-    ///   caller that stops deduping gets quiet data loss rather than a failed run — the one way
-    ///   this path is not behaviour-preserving, and why each caller says where its uniqueness
-    ///   comes from.
-    ///
-    ///   Conflicts with rows *already in the table* are a different matter: those are the
-    ///   point, and both strategies resolve them as intended.
-    /// - **The Appender writes physical columns**, bypassing the planner, so none of the
-    ///   implicit casting an `INSERT` performs happens — which is why the gradient and
-    ///   association writers name the `duckdb::types::Value` themselves rather than letting a
-    ///   JSON value find its own way to the column. For `file_id` that is `Value::Text`
-    ///   holding the canonical UUID spelling: duckdb-rs has no UUID variant, and DuckDB's
-    ///   appender casts a mismatched value with `DefaultTryCastAs` and *throws* when it
-    ///   cannot — so a malformed id is a failed run, not a corrupted key.
-    ///
-    /// Requires `table_name` to have a primary key (nothing to upsert on otherwise) and no
-    /// generated columns (`SELECT *` would materialize them, and inserting into a generated
-    /// column is an error).
-    fn upsert_staged(
-        &self,
-        table_name: &str,
-        how: Upsert,
-        fill: impl FnOnce(&mut duckdb::Appender<'_>) -> Result<()>,
-    ) -> Result<()> {
-        // `table_name` is always an internal literal, never user input.
-        let stage = format!("{table_name}_upsert_stage");
-        // Built before anything is staged, so a table with no key to upsert on fails first.
-        let move_rows = match how {
-            Upsert::InsertOrReplace => {
-                format!("INSERT OR REPLACE INTO {table_name} SELECT * FROM {stage};")
-            }
-            Upsert::DeleteThenInsert => {
-                let key: Vec<String> = self
-                    .primary_key(table_name)?
-                    .iter()
-                    .map(|column| schema::dynamic::quote_ident(column))
-                    .collect();
-                let same_key = key
-                    .iter()
-                    .map(|column| format!("s.{column} = {table_name}.{column}"))
-                    .collect::<Vec<_>>()
-                    .join(" AND ");
-                let key = key.join(", ");
-                // The `DELETE` uses a semi-join, not `DELETE … USING`. A join emits a row once
-                // for each staged row that matches it, so a staged duplicate makes the `DELETE`
-                // count one row twice. On DuckDB 1.5.5 that fails when the row was written
-                // earlier in the same transaction ("Failed to delete all rows from index"). The
-                // semi-join emits each row once. The `min(rowid)` keeps the first row appended
-                // under each key, the same row `INSERT OR REPLACE` keeps.
-                format!(
-                    "DELETE FROM {table_name} \
-                       WHERE EXISTS (SELECT 1 FROM {stage} s WHERE {same_key}); \
-                     INSERT INTO {table_name} SELECT * FROM {stage} \
-                       WHERE rowid IN (SELECT min(rowid) FROM {stage} GROUP BY {key});"
-                )
-            }
-        };
-        // `OR REPLACE` so a previous run that died mid-flight leaves nothing to trip over.
-        self.conn
-            .execute_batch(&format!(
-                "CREATE OR REPLACE TEMP TABLE {stage} AS SELECT * FROM {table_name} LIMIT 0"
-            ))
-            .map_err(duck)
-            .with_context(|| format!("creating the upsert stage for {table_name}"))?;
-        {
-            let mut appender = self
-                .conn
-                .appender(&stage)
+    /// **No two of `rows` may be of the same file, and nothing here checks that.** `INSERT OR REPLACE
+    /// … SELECT` does not raise on a duplicate within what it selects. It keeps the first and drops
+    /// the rest (`tests/test_bulk_writes.rs` pins this).
+    pub fn replace_registry_rows(&self, schema: &Schema, rows: &[Value]) -> Result<()> {
+        let columns = schema
+            .write_columns("file_registry")
+            .context("the schema has no file_registry")?;
+        let names: Vec<String> = columns.iter().map(|c| quote_ident(c)).collect();
+        let values: Vec<String> = columns
+            .iter()
+            .map(|c| format!("value->>{}", sql_lit(c)))
+            .collect();
+        let sql = format!(
+            "INSERT OR REPLACE INTO file_registry ({}) SELECT {} FROM json_each(?)",
+            names.join(", "),
+            values.join(", ")
+        );
+        for rows in rows.chunks(REPLACED_ROWS) {
+            self.conn
+                .execute(&sql, [serde_json::to_string(rows)?])
                 .map_err(duck)
-                .with_context(|| format!("opening an appender on {stage}"))?;
-            fill(&mut appender)?;
-            appender
-                .flush()
-                .map_err(duck)
-                .with_context(|| format!("flushing the upsert stage for {table_name}"))?;
+                .with_context(|| format!("replacing {} rows of file_registry", rows.len()))?;
         }
-        // The one that names a real constraint: this is where a duplicate primary key or a
-        // foreign key into `file_registry` is rejected, and the message otherwise says only
-        // which constraint, never which table it was moving rows into.
-        self.conn
-            .execute_batch(&format!("{move_rows} DROP TABLE {stage};"))
-            .map_err(duck)
-            .with_context(|| format!("moving staged rows into {table_name}"))?;
         Ok(())
     }
 
-    /// `table_name`'s primary-key columns, in column order: the key that
-    /// [`Upsert::DeleteThenInsert`] deletes and dedups by.
-    ///
-    /// Errors if the table has none, since there is nothing to upsert on.
-    fn primary_key(&self, table_name: &str) -> Result<Vec<String>> {
-        let sql = format!(
-            "SELECT name FROM pragma_table_info({}) WHERE pk ORDER BY cid",
-            schema::dynamic::sql_lit(table_name)
-        );
-        let key = self
-            .conn
-            .prepare(&sql)
-            .and_then(|mut stmt| {
-                stmt.query_map([], |row| row.get::<_, String>(0))?
-                    .collect::<duckdb::Result<Vec<_>>>()
-            })
+    /// Let go of the contents of files in S3. DuckDB keeps what it has read of them, in case it is
+    /// read again, until its memory limit is reached.
+    pub fn forget_remote_files(&self) -> Result<()> {
+        // There is no other way to empty this cache than to turn it off.
+        self.conn
+            .execute_batch(
+                "SET GLOBAL enable_external_file_cache = false; \
+                 SET GLOBAL enable_external_file_cache = true;",
+            )
             .map_err(duck)
-            .with_context(|| format!("reading the primary key of {table_name}"))?;
-        anyhow::ensure!(
-            !key.is_empty(),
-            "{table_name} has no primary key to upsert on"
-        );
-        Ok(key)
+            .context("emptying DuckDB's cache of remote files")
     }
 
-    /// Bulk-upsert derived file associations into `file_associations`.
+    /// Write links between files into `file_associations`.
     ///
-    /// `INSERT OR REPLACE`, so that the write does not depend on [`Self::clear_files`] having
-    /// removed the rows of an earlier run. An identical row through a bare Appender would be a
-    /// primary-key violation — which aborts the ingest transaction and takes every later write
-    /// with it.
-    ///
-    /// `OR REPLACE` rather than `OR IGNORE`, because one column sits *outside* the primary
-    /// key and is exactly the one that changes between runs: `target_file_id` is the
-    /// resolution of `target_file_path` against the files the catalog holds, and a target
-    /// absent when this row was first written resolves once its dataset is indexed. Under
-    /// `OR IGNORE` the recomputed row loses the conflict and the NULL is frozen for good --
-    /// which is the normal case for a dataset spanning several roots (docs/adr/0005), where
-    /// an `IntendedFor` routinely names a file another root supplies.
-    ///
-    /// Both halves are had at once through `upsert_staged`. The row-at-a-time
-    /// `INSERT OR REPLACE` this replaced was the dominant cost of the whole run: the schema
-    /// resolves roughly two associations per data file, and at ~0.5 ms of planning per
-    /// statement that was most of the ingest. Measured over ds000117 (2,209 files, 909
-    /// associations and 715 rows in each of `bvals`/`bvecs`, 2026-08), the three writes
-    /// together went 1,183 ms → 5 ms and the whole run 1.50 s → 0.30 s; over an existing
-    /// catalog, where every row conflicts, 1,744 ms → 4 ms.
-    ///
-    /// The caller owns primary-key dedup, and owns it alone: staging cannot check it, and a
-    /// duplicate within one batch is dropped rather than refused (see `upsert_staged`, and
-    /// `tests/test_staged_upsert_duplicates.rs` for the pinned behaviour).
-    pub fn upsert_file_associations(&self, assocs: &[FileAssociation]) -> Result<()> {
-        if assocs.is_empty() {
-            return Ok(());
-        }
-        self.upsert_staged("file_associations", Upsert::InsertOrReplace, |appender| {
-            for assoc in assocs {
-                // The canonical spelling, which the Appender casts to `UUID` on the way
-                // in — duckdb-rs has no UUID `Value` variant, so `Text` is the only way to
-                // hand one over. A value that is not a UUID fails the cast loudly rather
-                // than landing under a corrupted id.
-                let source = duckdb::types::Value::Text(assoc.source_file_id.to_string());
-                let target = match assoc.target_file_id {
-                    Some(id) => duckdb::types::Value::Text(id.to_string()),
-                    None => duckdb::types::Value::Null,
-                };
+    /// No two may have the same source, target path and type, which is the table's primary key.
+    pub fn append_file_associations(&self, links: &[FileAssociation]) -> Result<()> {
+        self.append_static("file_associations", |appender| {
+            for link in links {
                 appender.append_row(params![
-                    source,
-                    target,
-                    &assoc.target_file_path,
-                    &assoc.assoc_type
+                    link.source_file_id.to_string(),
+                    link.target_file_id.map(|id| id.to_string()),
+                    &link.target_file_path,
+                    &link.assoc_type
                 ])?;
             }
             Ok(())
         })
     }
 
-    /// Bulk-upsert every `.bval` file's values, one row per volume, keyed by **that file's** id.
-    ///
-    /// One staged upsert for the whole dataset rather than one per gradient file: a temp table
-    /// per file would cost more than the row-at-a-time path it replaces, and the rows across
-    /// files are independent, so there is nothing to keep them apart.
-    ///
-    /// `INSERT OR REPLACE` for the same reason as the associations above. It does not make
-    /// [`Self::clear_files`] redundant: a file that has got shorter leaves its last volumes
-    /// behind, because no new row conflicts with them.
-    pub fn upsert_bvals(&self, files: &[BvalFile<'_>]) -> Result<()> {
-        if files.is_empty() {
-            return Ok(());
-        }
-        self.upsert_staged("bvals", Upsert::InsertOrReplace, |appender| {
+    /// Write every `.bval` file's values, one row per volume, keyed by **that file's** id.
+    pub fn append_bvals(&self, files: &[BvalFile<'_>]) -> Result<()> {
+        self.append_static("bvals", |appender| {
             for (file_id, bvals) in files {
-                let id = duckdb::types::Value::Text(file_id.to_string());
+                let id = file_id.to_string();
                 for (i, &b) in bvals.iter().enumerate() {
                     appender.append_row(params![id, i as i64, b])?;
                 }
@@ -1325,26 +1249,109 @@ impl BidsDb {
         })
     }
 
-    /// Bulk-upsert every `.bvec` file's directions, one row per volume, keyed by **that
-    /// file's** id.
+    /// Write every `.bvec` file's directions, one row per volume, keyed by **that file's** id.
     ///
     /// Each file's three arrays are its three rows and are the same length (`parse_bvec`
     /// rejects a ragged one), so unlike the pre-ADR-0007 writer there is no cross-file
     /// alignment to guess at here: pairing a `.bvec` with a `.bval` is the `diffusion` view's
     /// job, and it does it through the image both are associated with.
-    pub fn upsert_bvecs(&self, files: &[BvecFile<'_>]) -> Result<()> {
-        if files.is_empty() {
-            return Ok(());
-        }
-        self.upsert_staged("bvecs", Upsert::InsertOrReplace, |appender| {
+    pub fn append_bvecs(&self, files: &[BvecFile<'_>]) -> Result<()> {
+        self.append_static("bvecs", |appender| {
             for (file_id, x, y, z) in files {
-                let id = duckdb::types::Value::Text(file_id.to_string());
+                let id = file_id.to_string();
                 for i in 0..x.len() {
                     appender.append_row(params![id, i as i64, x[i], y[i], z[i]])?;
                 }
             }
             Ok(())
         })
+    }
+
+    /// Append to one of the **static** tables, whose DDL is hand-written in [`crate::schema`].
+    /// They are absent from the schema that [`RowAppender`] shapes its rows by, so `fill` appends
+    /// values in the order of the table's columns.
+    ///
+    /// The Appender casts a value that has another type than its column. An id is handed over as
+    /// text for that reason, because duckdb-rs has no UUID value.
+    fn append_static(
+        &self,
+        table_name: &str,
+        fill: impl FnOnce(&mut duckdb::Appender<'_>) -> duckdb::Result<()>,
+    ) -> Result<()> {
+        let mut appender = self
+            .conn
+            .appender(table_name)
+            .map_err(duck)
+            .with_context(|| format!("opening an appender on {table_name}"))?;
+        fill(&mut appender)
+            .and_then(|()| appender.flush())
+            .map_err(duck)
+            .with_context(|| format!("appending rows to {table_name}"))
+    }
+}
+
+/// Writes rows into one schema-generated table as they are made. [`BidsDb::row_appender`] opens one.
+///
+/// [`Self::finish`] has to be called at the end. An error in the last rows goes unnoticed
+/// otherwise.
+pub struct RowAppender<'a> {
+    schema: &'a Schema,
+    table: &'a str,
+    appender: duckdb::Appender<'a>,
+    /// How many rows were appended so far, for the message of one that fails.
+    rows: usize,
+    /// How many bytes of text the rows have that DuckDB still holds in the appender.
+    pending: usize,
+}
+
+impl RowAppender<'_> {
+    /// Append one row, shaped by [`Schema::row_values`].
+    pub fn append(&mut self, row: &Value) -> Result<()> {
+        let values = self.schema.row_values(self.table, row)?;
+        let refs: Vec<&dyn duckdb::ToSql> =
+            values.iter().map(|v| v as &dyn duckdb::ToSql).collect();
+        // The row's number, because a bulk write fails on *one* row out of thousands. Without it
+        // the message is a bare "Conversion Error", with nothing to look at.
+        self.appender
+            .append_row(refs.as_slice())
+            .map_err(duck)
+            .with_context(|| format!("appending row {} to {}", self.rows, self.table))?;
+        self.rows += 1;
+        self.pending += values.iter().flatten().map(text_bytes).sum::<usize>();
+        if self.pending >= APPENDER_BYTES {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Write what is left. An error in a row can also surface here, such as a key that the table
+    /// already has.
+    pub fn finish(mut self) -> Result<()> {
+        self.flush()
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        self.pending = 0;
+        self.appender
+            .flush()
+            .map_err(duck)
+            .with_context(|| format!("flushing {} rows appended to {}", self.rows, self.table))
+    }
+}
+
+/// How much text a [`RowAppender`] hands DuckDB before it flushes.
+///
+/// DuckDB itself flushes an appender after 204,800 rows, however large they are. A row of
+/// `sidecars` can hold a megabyte of metadata, and what is in the appender cannot be moved to disk.
+const APPENDER_BYTES: usize = 16 << 20;
+
+/// How many rows [`BidsDb::replace_registry_rows`] hands DuckDB at a time.
+const REPLACED_ROWS: usize = 5_000;
+
+fn text_bytes(value: &duckdb::types::Value) -> usize {
+    match value {
+        duckdb::types::Value::Text(text) => text.len(),
+        _ => 0,
     }
 }
 
@@ -1355,73 +1362,3 @@ pub type BvalFile<'a> = (Uuid, &'a [f64]);
 /// One `.bvec` file's three direction rows — `x`, `y`, `z` — alongside the id of the gradient
 /// file they came from. Borrowed from the parse, so a batch costs no copy of the values.
 pub type BvecFile<'a> = (Uuid, &'a [f64], &'a [f64], &'a [f64]);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn catalog_with(ddl: &str) -> BidsDb {
-        let db = BidsDb::new(":memory:").expect("an in-memory catalog");
-        db.conn.execute_batch(ddl).expect("the test table");
-        db
-    }
-
-    /// `sidecars`, the only table that uses [`Upsert::DeleteThenInsert`] today, has a one-column
-    /// key, so its tests cannot tell a `DELETE` that matches on the whole key from one that
-    /// matches on the first column alone. This table can: `(1, 2)` shares `a` with the staged
-    /// `(1, 1)` and has to survive. The duplicate `(1, 1)` checks keep-first per composite key.
-    #[test]
-    fn delete_then_insert_matches_on_every_column_of_a_composite_key() {
-        let db = catalog_with(
-            "CREATE TABLE t (a INTEGER, b INTEGER, v VARCHAR, PRIMARY KEY (a, b));
-             INSERT INTO t VALUES (1, 1, 'old'), (1, 2, 'kept');",
-        );
-        db.upsert_staged("t", Upsert::DeleteThenInsert, |appender| {
-            appender.append_row(params![1, 1, "new"])?;
-            appender.append_row(params![1, 1, "dropped"])?;
-            appender.append_row(params![2, 1, "added"])?;
-            Ok(())
-        })
-        .expect("the upsert");
-
-        let mut stmt = db
-            .conn
-            .prepare("SELECT a, b, v FROM t ORDER BY a, b")
-            .expect("the read-back");
-        let rows: Vec<(i32, i32, String)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .and_then(Iterator::collect)
-            .expect("the read-back rows");
-        assert_eq!(
-            rows,
-            [
-                (1, 1, "new".to_string()),
-                (1, 2, "kept".to_string()),
-                (2, 1, "added".to_string()),
-            ]
-        );
-    }
-
-    /// With no primary key there is nothing to delete by. The refusal comes before anything is
-    /// staged, so it leaves no stage behind.
-    #[test]
-    fn delete_then_insert_refuses_a_table_without_a_primary_key() {
-        let db = catalog_with("CREATE TABLE t (a INTEGER)");
-        let err = db
-            .upsert_staged("t", Upsert::DeleteThenInsert, |_| Ok(()))
-            .expect_err("a table without a key");
-        assert!(
-            format!("{err:#}").contains("t has no primary key"),
-            "{err:#}"
-        );
-        let stages: i64 = db
-            .conn
-            .query_row(
-                "SELECT count(*) FROM duckdb_tables() WHERE table_name = 't_upsert_stage'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("the stage count");
-        assert_eq!(stages, 0, "nothing was staged");
-    }
-}

@@ -13,6 +13,7 @@
 mod common;
 
 use common::{count, count_data_files, ingest};
+use rstest::rstest;
 use std::fs;
 use std::os::unix::fs as unix_fs;
 
@@ -88,5 +89,41 @@ async fn symlinked_dataset_ingests_like_a_real_one() -> anyhow::Result<()> {
     )?;
     assert_eq!(tr, Some(2.0), "sidecar metadata should be inherited");
 
+    Ok(())
+}
+
+/// The walk does not follow a link to a folder, so none of the files in it are cataloged. Its name
+/// still says which datatype the tables above it can be about. With two that both have such a table,
+/// nothing tells which of them it is, so its rows go to neither.
+#[rstest]
+#[case::the_only_datatype("eeg", 1)]
+#[case::beside_another("meg", 0)]
+#[tokio::test]
+async fn a_linked_datatype_folder_counts_for_the_tables_above_it(
+    #[case] linked: &str,
+    #[case] eeg_channels: i64,
+) -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = tmp.path().join("store");
+    let ds = tmp.path().join("ds");
+    fs::create_dir_all(&store)?;
+    fs::create_dir_all(ds.join("sub-01"))?;
+    unix_fs::symlink(&store, ds.join("sub-01").join(linked))?;
+    if linked != "eeg" {
+        fs::create_dir_all(ds.join("sub-01/eeg"))?;
+        fs::write(ds.join("sub-01/eeg/sub-01_task-rest_eeg.edf"), "")?;
+    }
+    fs::write(
+        ds.join("dataset_description.json"),
+        r#"{"Name": "linked", "BIDSVersion": "1.10.0"}"#,
+    )?;
+    fs::write(
+        ds.join("sub-01/sub-01_task-rest_channels.tsv"),
+        "name\ttype\tunits\nCz\tEEG\tuV\n",
+    )?;
+
+    let db = ingest(&ds).await?;
+
+    assert_eq!(count(&db, "eeg_channels")?, eeg_channels);
     Ok(())
 }

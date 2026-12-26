@@ -3,59 +3,76 @@
 //! [`BidsParser::parse`] runs the whole ingest against a [`BidsFileSystem`]
 //! (local or S3), driven by a [`Schema`]. The steps:
 //!
-//! 1. **Walk & categorize.** List every file and bucket it: `dataset_description.json`,
-//!    `participants.tsv`, `sessions.tsv`, and everything else.
+//! 1. **Walk.** List every file, and leave out the hidden and the ignored ones.
 //! 2. **Resolve the dataset id** from the root `dataset_description.json` (nested
 //!    ones under `derivatives/` are sorted shallowest-first so the root wins).
-//! 3. **Process in passes** — dataset_description, then participants, then
-//!    sessions, then all other files — via `process_file`. Filename
-//!    entities are parsed here (`sub-01` → `sub`), participants/sessions are
-//!    implicitly created (deduped in-memory via `seen_participants`/
-//!    `seen_sessions`), and TSV/JSON/bval-bvec files are dispatched to handlers.
-//! 4. **Flush deferred work**: file associations (`IntendedFor` plus the schema's
-//!    structural ones), parsed `.bval`/`.bvec` values, and the `scans` table (a row per
-//!    data file a `*_scans.tsv` describes).
-//! 5. **Apply BIDS inheritance** to build `sidecars`: for each imaging file, the
-//!    applicable dataset-/subject-level JSON sidecars are merged (more-specific wins).
-//!    Candidates are found through a `SidecarIndex` keyed by
-//!    `(dataset_id, suffix, directory)`, so a file consults only the sidecars on its own
-//!    ancestor path rather than every sidecar the dataset holds.
+//! 3. **Index the files, one part of the dataset after the other.** Of the other parts, a run
+//!    holds little more than the path, size and time of each file. For each part:
+//!    1. **Process its files** via `process_file`. Filename entities are parsed here
+//!       (`sub-01` → `sub`), participants/sessions are implicitly created (deduped in-memory
+//!       via `seen_participants`/`seen_sessions`), and TSV/JSON/bval-bvec files are dispatched
+//!       to handlers.
+//!    2. **Flush deferred work**: the file registry, the tables read from the files, file
+//!       associations (`IntendedFor` plus the schema's structural ones), and parsed
+//!       `.bval`/`.bvec` values.
+//!    3. **Apply BIDS inheritance** to build `sidecars`: for each imaging file, the
+//!       applicable dataset-/subject-level JSON sidecars are merged (more-specific wins).
+//!       Candidates are found through a `SidecarIndex` keyed by
+//!       `(dataset_id, suffix, directory)`, so a file consults only the sidecars on its own
+//!       ancestor path rather than every sidecar the part holds.
+//! 4. **Flush the tables that are keyed by an entity or by another file** (`participants`,
+//!    `samples`, `sessions`, `scans`), whose rows can be about files of any part.
+//!
+//! A file that a term map names, because its layout is not BIDS, takes the same steps with the
+//! concepts that the map projected onto it in place of the ones BIDS would read from its name. Two
+//! of them pair files by name, and do that differently for these: each image has the metadata of
+//! the `.json` with its own name and no other, and a file that describes images is linked to the
+//! ones in its folder, or above it, that have its labels.
 //!
 //! Two things about how rows reach the database. Tabular files are deferred and ingested in
-//! header-grouped batches — one `read_csv` over many files — while `scans` and `sidecars` go
-//! through the DuckDB `Appender` (see [`BidsDb::append_rows`]). And the entire parse runs
-//! inside a single transaction (opened by the caller in `main`), so it commits atomically.
+//! header-grouped batches — one `read_csv` over many files — while the rows made here, such as
+//! those of `file_registry` and `sidecars`, go through the DuckDB `Appender` (see
+//! [`BidsDb::append_rows`]). And the entire parse runs inside a single transaction (opened by the
+//! caller in `main`), so it commits atomically.
 
-use crate::db::{BidsDb, BvalFile, BvecFile, FileAssociation, RemovedRows, TabularStatus, Upsert};
-use crate::fs::BidsFileSystem;
+use crate::db::{
+    BidsDb, BvalFile, BvecFile, FileAssociation, RemovedRows, RowAppender, TabularStatus,
+};
+use crate::fs::{BidsFileSystem, FileStat};
 use crate::links;
+use crate::parts;
 use crate::readers::{
-    self, CSV_READER, ContentReader, DIFFUSION_READER, DeclaredTable, MATRIX_READER,
+    self, CSV_READER, ContentReader, DIFFUSION_READER, DeclaredTable, MATRIX_READER, SourceFile,
 };
 use crate::s3::S3Httpfs;
 use crate::schema::dynamic::{quote_ident, sql_lit, sql_uuid_lit};
-use crate::schema::ingestion::{Disposition, Undeclared};
+use crate::schema::ingestion::{Disposition, IngestionRule, Undeclared};
 use crate::schema::recording::ColumnNames;
 use crate::schema::tabular::{ColumnSpec, FileContext, RowIdentity, TableSpec};
-use crate::schema::{Schema, Tenure};
+use crate::schema::{DESCRIPTIONS_TABLE, Schema, Tenure};
 use crate::timing::{self, Counter, Phase};
 use anyhow::{Context, Result};
 use bids_core::entities::read_entities;
 use bids_core::filetree::FileTree;
-use bids_schema::term_map::{FileFacts, TermMap};
+use bids_schema::term_map::{FileFacts, TermMap, filename_extension};
 use duckdb::Connection;
+use futures::stream::StreamExt as _;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// The `read_csv` options every TSV read shares: the tab, BIDS's `n/a`, and the relaxations that
-/// make a read non-poisoning. Both TSV reads use them: the batched read of every header-bearing
-/// file ([`build_tabular_batch_select`]) and the headerless recording read
+/// The `read_csv` options every TSV read shares: the tab, BIDS's `n/a`, the relaxations that make
+/// a read non-poisoning, and `hive_partitioning=false`. Both TSV reads use them: the batched read
+/// of every header-bearing file ([`build_tabular_batch_select`]) and the headerless recording read
 /// ([`BidsParser::ingest_recording`]). Each also states `auto_detect=false` and declares every
 /// column, as `VARCHAR`, so no TSV is read in a dialect DuckDB's sniffer guessed. A macro (not a
 /// `const`) so the literal can be spliced into a `format!`.
+///
+/// Without `hive_partitioning=false`, DuckDB takes a folder called `trial_type=go` for the value of
+/// that column. If all files of a read are below it, their own `trial_type` is replaced by `go`.
 ///
 /// Three relaxations make `read_csv` **non-erroring** on real-world-but-imperfect TSVs, so a bad
 /// file can never abort (poison) the ingest transaction:
@@ -70,8 +87,15 @@ use uuid::Uuid;
 /// - `ignore_errors=true` skips any row that still can't be parsed rather than failing the
 ///   whole read.
 ///
+/// Two things they do not cover:
+/// - DuckDB refuses `null_padding` for a file with a line break inside quotes, unless one thread
+///   reads the whole file. So the batched read also says `parallel=false`.
+/// - A value that begins with a quotation mark goes on until the next one, or to the end of the
+///   file. If the first was a slip, the rows in between are lost, and nothing reports it. Nor does
+///   `bids-validator-rs`, which knows no quotes.
+///
 /// This is a deliberate division of labour. Because these never error, bidslake ingests every
-/// good row and **relies on `bids-validator-rs` — not itself — to be the authority on tabular
+/// other good row and **relies on `bids-validator-rs` — not itself — to be the authority on tabular
 /// malformation**: a genuinely malformed row is padded/dropped rather than refusing the dataset.
 /// It's a catalog, not a validator. A file's rows in its data table reflect exactly what landed,
 /// so a file that lost rows is still observable; DuckDB's reject-table can surface the specifics
@@ -79,11 +103,12 @@ use uuid::Uuid;
 /// validator dry-run, so each file is read once rather than twice.
 macro_rules! non_poisoning_read_flags {
     () => {
-        "delim='\\t', nullstr='n/a', strict_mode=false, null_padding=true, ignore_errors=true"
+        "delim='\\t', nullstr='n/a', strict_mode=false, null_padding=true, ignore_errors=true, \
+         hive_partitioning=false"
     };
 }
 
-/// The same relaxations again, for the whole-line read the `matrix` engine does
+/// The same options again, for the whole-line read the `matrix` engine does
 /// ([`BidsParser::ingest_matrix`]). Second of two: read them together, because they differ only
 /// in the dialect they state and drifting apart would make one file class malformation-poisoning
 /// while the others are not.
@@ -98,9 +123,13 @@ macro_rules! non_poisoning_read_flags {
 macro_rules! non_poisoning_read_flags_lines {
     () => {
         "delim='\\x1e', quote='', escape='', comment='#', \
-         nullstr='n/a', strict_mode=false, null_padding=true, ignore_errors=true"
+         nullstr='n/a', strict_mode=false, null_padding=true, ignore_errors=true, \
+         hive_partitioning=false"
     };
 }
+
+/// The file that says what a dataset is.
+const DESCRIPTION_FILE: &str = "dataset_description.json";
 
 /// The `dataset_description.json` fields that decide whether two ingest roots are the
 /// same dataset, when the `dataset_id` was inferred rather than asserted
@@ -140,20 +169,21 @@ fn stored_matches(have: Option<&str>, want: Option<&Value>) -> bool {
 }
 
 /// One ingest run: the [`BidsFileSystem`] to walk, the [`Schema`] to interpret it with, and
-/// the in-memory accumulators the walk fills.
+/// what the run has learnt from the files so far.
 ///
-/// One parser, one root, one use. [`Self::parse`] leaves every accumulator populated, so
-/// calling it twice would re-write what the first call collected; a dataset that spans several
-/// ingest roots (ADR 0005) is several runs against the same database, each with its own parser
-/// and its own `root_uri`.
+/// One parser, one root, one use. [`Self::parse`] leaves in place what it learnt about the
+/// dataset, such as its id, its type and its subjects. A dataset that spans several ingest roots
+/// (ADR 0005) is several runs against the same database, each with its own parser and its own
+/// `root_uri`.
 ///
-/// Most of the fields are deferred work rather than settings. Associations, gradient payloads,
-/// sidecars, headerless recordings and routed tabular files are all held until the walk is
-/// finished, because each needs something only a finished walk knows: which paths the dataset
-/// actually ships, what every sidecar said, which files share a header and can be read in one
-/// `read_csv`. The consequence is that peak memory scales with the dataset rather than with a
-/// bounded window — the prefetched file bodies are the bulk of it, and are dropped the moment
-/// the serial passes end.
+/// Most of what a file says cannot be written when it is read, because it depends on other files:
+/// which of them the dataset has, what every sidecar says, which tables share a header and can be
+/// read in one `read_csv`. It is collected until those have been seen. The files of one part of
+/// the dataset are enough for that, together with the ones in the folders above it. So a run
+/// finishes one part before it reads the next, and what it has to hold goes with
+/// [the size of a part](Self::with_part_files). Two things grow with the dataset: the list of its
+/// files, by about 150 bytes for each, and what DuckDB keeps of the catalog, which are the indexes
+/// of its keys and up to about 600,000 new rows of each table.
 ///
 /// Built by [`Self::new`], adjusted by the `with_*` builders, then driven by [`Self::parse`];
 /// nothing else on it is public.
@@ -173,76 +203,45 @@ pub struct BidsParser {
     /// walks and classifies every file, so overlay-described derivative outputs a
     /// pipeline hides (e.g. fMRIPrep's `*_timeseries.tsv`, `*_xfm.*`) are indexed.
     apply_bidsignore: bool,
-    pending_associations: Vec<PendingAssociation>,
-    /// Parsed gradient files, keyed by the gradient file's **own** dataset-relative path.
-    pending_gradients: Vec<(String, String, PendingGradient)>,
     schema: Schema,
-    imaging_files: Vec<ImagingFile>,
-    /// Every walked file that is **not** a primary data file, for the file registry
-    /// (docs/adr/0006): sidecars, tabular files, gradients, READMEs — everything an `ignore`
-    /// rule did not claim.
-    ///
-    /// Separate from `imaging_files` rather than one mixed list because
-    /// `promote_orphan_sidecars` builds its `by_dir` index with positions aligned to
-    /// `imaging_files`; a mixed list would put sidecars and READMEs into the orphan check.
-    /// The two are merged at the flush, where a path in both (a promoted metadata-only
-    /// record) resolves to its data-file row.
-    registry_extra: Vec<RegistryEntry>,
-    /// Size and mtime per dataset-relative path, from one `stat_many` after the walk.
-    ///
-    /// Empty when the run was given `--no-stat`, and missing an entry for a file the
-    /// backend could not stat. Both cases leave the registry columns NULL, which is what
-    /// `verify` reads as "presence is all this catalog can tell you".
-    file_stats: HashMap<String, crate::fs::FileStat>,
-    /// Whether to run that pass at all (`--no-stat` turns it off).
+    /// Whether to record each file's size and mtime at all (`--no-stat` turns it off).
     stat_files: bool,
     /// The tenure this run asserts for its root (docs/adr/0007). Defaults to
     /// [`Tenure::Attached`]; `--managed` is what raises it.
     tenure: Tenure,
-    /// Statuses decided during the **walk**, keyed by dataset-relative path.
-    ///
-    /// The registry is written after the walk, so a `record_file_status` UPDATE issued while
-    /// walking would match no row and be silently lost. These are folded into the rows
-    /// instead; statuses decided later (a batch insert's `ingested`/`failed`) do use the
-    /// UPDATE, by which time the row exists.
-    walk_status: HashMap<String, TabularStatus>,
-    /// Whether a `dataset_description.json` was found and inserted. When it wasn't — the
-    /// normal case for a dataset ingested through a layout adapter, which by definition
-    /// has none — a minimal row is synthesized at the end of the walk so the dataset still
-    /// records its `root_uri`.
-    has_dataset_description: bool,
-    sidecars: Vec<SidecarInfo>,
+    /// How many files to index at a time. See [`Self::with_part_files`].
+    part_files: usize,
+    /// Every file of the dataset that this run looks at: what the walk found, without hidden and
+    /// `.bidsignore`d files. In [the order that they are indexed in](parts::order), which is also
+    /// what makes it quick to tell whether the dataset has a file.
+    walked: Vec<PathBuf>,
+    /// Size and mtime of each file in `walked`, or nothing if a local run does not record them.
+    stats: Vec<Option<FileStat>>,
+    /// What the files of the part that is being indexed have said.
+    part: Collected,
+    /// What that part can need from earlier ones.
+    above: Above,
+    /// The files with rows for the tables that are keyed by an entity or by another file
+    /// (`participants`, `samples`, `sessions`, `scans`), each with its size and time if they are
+    /// known. They are read at the end of the run ([`Self::flush_keyed_tabular`]).
+    keyed_tabular: Vec<(PendingTabular, Option<FileStat>)>,
+    /// The columns, with their table, that this run has recorded as undeclared. A producer writes
+    /// the same ones into each of its files, and recording a name takes a statement.
+    recorded_undeclared: HashSet<(String, String)>,
+    /// The files that repeat a column name in their header, by table and repeated names: the
+    /// first one, and how many there are. For a warning at the end of the run.
+    repeated_columns: BTreeMap<(String, Vec<String>), (String, usize)>,
     /// `dataset_description.json`'s `DatasetType` (`raw`/`derivative`), needed to
     /// evaluate the `derivatives.*` tabular selectors (e.g. `dseg` lookups).
     dataset_type: Option<String>,
     /// The BIDS datatype directory names, cached from the schema for classifying
     /// each file's datatype from its path.
     datatypes: HashSet<String>,
-    /// Every datatype directory in the dataset, as `(dir_path, datatype)` — e.g.
-    /// (`sub-01/ses-meg/meg`, `meg`). Used to infer the datatype of a tabular file
-    /// that sits *above* a datatype directory (a session- or subject-level
-    /// `channels.tsv` that applies to the `meg/` runs below it) so it can still be
-    /// routed.
-    datatype_dirs: HashSet<(String, String)>,
-    /// Headerless recordings, ingested in the flush once all sidecars are known.
-    pending_recordings: Vec<PendingRecording>,
-    /// Per-row tabular files deferred for batched ingestion (Lever 1b).
-    pending_tabular: Vec<PendingTabular>,
-    /// Rows produced by adapter [`ContentReader`]s, accumulated per target table in arrival
-    /// order, and appended once per window rather than once per file. See
-    /// [`BidsParser::flush_reader_table`].
-    pending_reader_rows: HashMap<String, Vec<Value>>,
-    /// Matrix-engine files deferred for batched ingestion. See
-    /// [`BidsParser::flush_matrix`].
-    pending_matrix: Vec<PendingMatrix>,
-    /// The `TableSpec` each deferred matrix file routed to, one per table rather than one per
-    /// file — they are identical for every file sharing a table.
-    matrix_specs: HashMap<String, TableSpec>,
-    /// Stub `participants` rows for subjects seen only as a path component, deferred so the
-    /// whole set is one statement. See [`BidsParser::flush_implicit_entities`].
-    pending_participants: Vec<Value>,
-    /// Stub `sessions` rows, deferred for the same reason.
-    pending_sessions: Vec<Value>,
+    /// The datatypes that each folder has somewhere below it, such as `eeg` and `meg` for `sub-01`.
+    /// Used to infer the datatype of a tabular file that sits *above* a datatype directory (a
+    /// session- or subject-level `channels.tsv` that applies to the `meg/` runs below it) so it can
+    /// still be routed.
+    datatypes_below: HashMap<PathBuf, BTreeSet<String>>,
     /// A throwaway in-memory connection used to pre-flight `read_csv` on a file
     /// before the real INSERT. A malformed TSV (empty, truncated, or a non-gzip
     /// git-annex placeholder with a `.gz` name) makes `read_csv` error, and inside
@@ -254,26 +253,142 @@ pub struct BidsParser {
     // per-file loop doesn't re-issue an insert for every file of a subject.
     seen_participants: HashSet<(String, String)>, // (dataset_id, participant_id)
     seen_sessions: HashSet<(String, String, String)>, // (dataset_id, participant_id, session_id)
+    /// Term maps (FreeSurfer, …) that recognize standardized non-BIDS files. Empty for an
+    /// ordinary BIDS ingest, so `process_file` pays only one `is_empty()` check per file.
+    term_maps: Vec<TermMap>,
+    /// For each of `term_maps`, the `desc` labels of the files that it named and that are in the
+    /// catalog. See [`Self::explained_labels`].
+    desc_labels: Vec<BTreeSet<String>>,
+    /// Content readers keyed by name (`fs_stats`, …); parse a recognized file's body into
+    /// rows. Selected by the ingestion schema's `reader`.
+    readers: HashMap<String, Box<dyn ContentReader>>,
+    /// The dataset's own `dataset_description.json`, as [`Self::read_descriptions`] found it,
+    /// which [`Self::record_links`] reads for `SourceDatasets`/`DatasetLinks`/`DatasetDOI`.
+    /// Nested descriptions under `derivatives/` describe *other* datasets and are ignored.
+    root_description_json: Option<Value>,
+    /// `--source-dataset` references declared on the CLI; recorded as `declared` links.
+    declared_sources: Vec<String>,
+}
+
+/// What the files of one part have said, held until the rows about it are written. What later
+/// parts need of it is taken over into [`Above`].
+#[derive(Default)]
+struct Collected {
+    /// The files that sidecars name in their `IntendedFor`.
+    intended_for: Vec<FileAssociation>,
+    /// Parsed gradient files, keyed by the gradient file's **own** dataset-relative path.
+    pending_gradients: Vec<(String, String, PendingGradient)>,
+    imaging_files: Vec<ImagingFile>,
+    /// Every walked file that is **not** a primary data file, for the file registry
+    /// (docs/adr/0006): sidecars, tabular files, gradients, READMEs — everything an `ignore`
+    /// rule did not claim.
+    ///
+    /// Separate from `imaging_files` rather than one mixed list because
+    /// `promote_orphan_sidecars` builds its `by_dir` index with positions aligned to
+    /// `imaging_files`; a mixed list would put sidecars and READMEs into the orphan check.
+    /// The two are merged at the flush, where a path in both (a promoted metadata-only
+    /// record) resolves to its data-file row.
+    registry_extra: Vec<RegistryEntry>,
+    /// Size and mtime per dataset-relative path.
+    ///
+    /// Empty when a local run was given `--no-stat`, and missing an entry for a file the
+    /// backend could not stat. Both cases leave the registry columns NULL, which is what
+    /// `verify` reads as "presence is all this catalog can tell you". A run from S3 has them
+    /// even with that option, for its reads, and does not record them.
+    file_stats: HashMap<String, FileStat>,
+    /// What became of the files that were read, keyed by dataset-relative path.
+    ///
+    /// The registry is written after that, so a `record_file_status` UPDATE issued then
+    /// would match no row and be silently lost. These are folded into the rows
+    /// instead. A file whose rows are written later still counts as `ingested` here, and only if
+    /// that fails is its row updated, because an UPDATE scans the whole registry.
+    walk_status: HashMap<String, TabularStatus>,
+    sidecars: Vec<SidecarInfo>,
+    /// How many of `sidecars` became data files themselves
+    /// ([`BidsParser::promote_orphan_sidecars`]).
+    promoted: usize,
+    /// What each `.json` that a term map claimed says, by its path without the extension. Kept
+    /// apart from `sidecars`, because it is the metadata of one image and nothing inherits it (see
+    /// [`own_metadata`]).
+    projected_sidecars: HashMap<String, serde_json::Map<String, Value>>,
+    /// Term-mapped files whose rows describe images, which are looked for once all of them are
+    /// known (see [`BidsParser::resolve_projected_associations`]).
+    companions: Vec<Companion>,
+    /// Headerless recordings, ingested once all sidecars are known.
+    pending_recordings: Vec<PendingRecording>,
+    /// Per-row tabular files deferred for batched ingestion (Lever 1b).
+    pending_tabular: Vec<PendingTabular>,
+    /// Rows produced by adapter [`ContentReader`]s, accumulated per target table in arrival
+    /// order, and appended once per window rather than once per file. See
+    /// [`BidsParser::flush_reader_table`].
+    pending_reader_rows: HashMap<String, Vec<Value>>,
+    /// The columns those readers left out of their rows, per table that catalogs the names of
+    /// such columns ([`ReaderRows::undeclared`](readers::ReaderRows::undeclared)).
+    reader_undeclared: BTreeMap<String, BTreeSet<String>>,
+    /// Matrix-engine files deferred for batched ingestion. See
+    /// [`BidsParser::flush_matrix`].
+    pending_matrix: Vec<PendingMatrix>,
+    /// Stub `participants` rows for subjects seen only as a path component, deferred so the
+    /// whole set is one statement. See [`BidsParser::flush_implicit_entities`].
+    pending_participants: Vec<Value>,
+    /// Stub `sessions` rows, deferred for the same reason.
+    pending_sessions: Vec<Value>,
     /// Prefetched file bodies read in Rust (rel path → content): JSON sidecars,
     /// `.bval`/`.bvec`, and adapter `read`-disposition files. Filled concurrently
-    /// before the serial passes so each read isn't a separate round-trip on a
+    /// before the serial pass so each read isn't a separate round-trip on a
     /// network filesystem. (TSV bodies are read by DuckDB, not here — only their
     /// headers are prefetched, into `tabular_header`.)
     content_cache: HashMap<String, String>,
     /// Prefetched TSV headers (rel path → the header's column names), same rationale.
     tabular_header: HashMap<String, Option<Vec<String>>>,
-    /// Term maps (FreeSurfer, …) that recognize standardized non-BIDS files. Empty for an
-    /// ordinary BIDS ingest, so `process_file` pays only one `is_empty()` check per file.
-    term_maps: Vec<TermMap>,
-    /// Content readers keyed by name (`fs_stats`, …); parse a recognized file's body into
-    /// rows. Selected by the ingestion schema's `reader`.
-    readers: HashMap<String, Box<dyn ContentReader>>,
-    /// The root `dataset_description.json` (captured on its first, shallowest processing),
-    /// read at finalize by [`Self::record_links`] for `SourceDatasets`/`DatasetLinks`/`DatasetDOI`.
-    /// Nested descriptions under `derivatives/` describe *other* datasets and are ignored.
-    root_description_json: Option<Value>,
-    /// `--source-dataset` references declared on the CLI; recorded as `declared` links.
-    declared_sources: Vec<String>,
+    /// The other files that an adapter's reader wants with the one it reads, by the latter's path:
+    /// those of its [`siblings`](ContentReader::siblings) that the walk found. Their bodies are
+    /// prefetched like any other.
+    siblings: HashMap<String, Vec<String>>,
+}
+
+/// The files of earlier parts that lie directly in a folder above the part that is being indexed.
+/// The rows about them are written, and this is what the files below can still ask for.
+#[derive(Default)]
+struct Above {
+    /// The metadata to inherit.
+    sidecars: Vec<SidecarInfo>,
+    /// The paths of the registered files that BIDS associates with others, such as `events.tsv`.
+    /// Only of those, because every part goes through them, and a folder can have a file for each
+    /// image below it: MRIQC writes its reports like that.
+    registered: Vec<String>,
+    /// The files that a term map named. Among them are the images that a file further down can
+    /// have rows about.
+    projected: Vec<ImagingFile>,
+}
+
+impl Above {
+    /// Go on from the part that `indexed` is about to the one that begins with `next`.
+    /// `associations` are the schema's.
+    fn enter(&mut self, next: &Path, indexed: Collected, associations: &Value) {
+        let is_above = |path: &str| parts::is_above(Path::new(path), next);
+        let can_be_target = |path: &str| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            bids_schema::associations::can_be_target(associations, name)
+        };
+        self.sidecars.retain(|s| is_above(&s.file_path));
+        self.registered.retain(|path| is_above(path));
+        self.projected.retain(|f| is_above(&f.file_path));
+
+        let sidecars = indexed.sidecars.into_iter();
+        self.sidecars
+            .extend(sidecars.filter(|s| is_above(&s.file_path)));
+        let extra = indexed.registry_extra.iter().map(|e| &e.file_path);
+        let registered = extra.chain(indexed.imaging_files.iter().map(|f| &f.file_path));
+        self.registered.extend(
+            registered
+                .filter(|path| is_above(path) && can_be_target(path))
+                .cloned(),
+        );
+        let projected = indexed.imaging_files.into_iter();
+        self.projected
+            .extend(projected.filter(|f| f.projected.is_some() && is_above(&f.file_path)));
+    }
 }
 
 #[derive(Clone)]
@@ -291,15 +406,14 @@ struct ImagingFile {
     projected: Option<Value>,
 }
 
-/// A cross-reference collected during the walk, still in path form.
-///
-/// Distinct from [`FileAssociation`], the row that reaches the database, because a target is
-/// resolved to a `file_id` only at finalize — that is the first point at which the whole set of
-/// walked paths is known, and an `IntendedFor` may name a file the dataset does not ship.
-struct PendingAssociation {
-    source_file: String,
-    target_file: String,
-    assoc_type: String,
+/// A term-mapped file whose rows describe images: the timing of a run's events, its head motion, a
+/// scan's gradients.
+struct Companion {
+    file_path: String,
+    /// The `meta.associations` entry that leads to it from the images, as the policy of its table
+    /// names it ([`Describes`](crate::schema::ingestion::Describes)).
+    association: String,
+    entities: BTreeMap<String, String>,
 }
 
 /// A walked file that is not a primary data file, held until the registry is written
@@ -319,15 +433,15 @@ struct RegistryEntry {
 
 /// Serialize the concepts a term map projected onto a file, for the `projected` column.
 ///
-/// `extension` is deliberately omitted: it is read off the filename, which is
-/// authoritative even for a projected path, so storing it would cost a column in every
-/// row's JSON to restate what the generated column already computes. `None` when the
-/// projection is empty, so a mapping that binds nothing writes no JSON at all.
+/// `extension` is stored only where the term map read it differently from the file's name.
+/// Anywhere else it would cost every row's JSON a key to restate what the generated column
+/// already computes. `None` when the projection is empty, so a mapping that binds nothing
+/// writes no JSON at all.
 ///
 /// Returns the `Value` itself rather than serialized text: handing the appender a
 /// `Value::String` of JSON stores a JSON *string* (`"{\"seg\":\"wmparc\"}"`, whose
 /// `json_type` is VARCHAR), and `json_extract_string` then returns NULL for every key.
-fn projected_json(facts: &FileFacts) -> Option<Value> {
+fn projected_json(rel_path: &str, facts: &FileFacts) -> Option<Value> {
     let mut map = serde_json::Map::new();
     for (k, v) in &facts.entities {
         map.insert(k.clone(), Value::String(v.clone()));
@@ -338,10 +452,44 @@ fn projected_json(facts: &FileFacts) -> Option<Value> {
     if let Some(sfx) = &facts.suffix {
         map.insert("suffix".to_string(), Value::String(sfx.clone()));
     }
+    if let Some(ext) = &facts.extension
+        && filename_extension(rel_path) != Some(ext)
+    {
+        map.insert("extension".to_string(), Value::String(ext.clone()));
+    }
     if map.is_empty() {
         return None;
     }
     Some(Value::Object(map))
+}
+
+/// What a term map said about the file at `rel_path`, read back from its [`projected_json`].
+fn projected_facts(rel_path: &str, projected: &Value) -> FileFacts {
+    let mut facts = FileFacts::of_name(rel_path);
+    for (name, value) in projected.as_object().into_iter().flatten() {
+        if let Some(value) = value.as_str() {
+            facts.state(name, value);
+        }
+    }
+    facts
+}
+
+/// The context that a routing or ingestion selector is evaluated in, for a file that a term map
+/// described. `leading` is its path relative to the dataset root with a slash in front, which is
+/// how selectors spell a path.
+fn projected_context<'a>(
+    leading: &'a str,
+    facts: &'a FileFacts,
+    dataset_type: Option<&'a str>,
+) -> FileContext<'a> {
+    FileContext {
+        path: leading,
+        datatype: facts.datatype.as_deref(),
+        suffix: facts.suffix.as_deref(),
+        extension: facts.extension.as_deref(),
+        sidecar: &Value::Null,
+        dataset_type,
+    }
 }
 
 /// One parsed gradient file, held until the file registry has been written (the `bvals`/
@@ -375,14 +523,15 @@ struct SidecarInfo {
 /// so that bucket holds one sidecar per data file and the scan was quadratic in dataset
 /// size.
 struct SidecarIndex<'a> {
-    sidecars: &'a [SidecarInfo],
+    sidecars: Vec<&'a SidecarInfo>,
     by_dir: HashMap<(&'a str, &'a str, &'a Path), Vec<usize>>,
 }
 
 impl<'a> SidecarIndex<'a> {
-    fn new(sidecars: &'a [SidecarInfo]) -> Self {
+    fn new(sidecars: impl IntoIterator<Item = &'a SidecarInfo>) -> Self {
+        let sidecars: Vec<&'a SidecarInfo> = sidecars.into_iter().collect();
         let mut by_dir: HashMap<(&'a str, &'a str, &'a Path), Vec<usize>> = HashMap::new();
-        for (i, s) in sidecars.iter().enumerate() {
+        for (i, s) in sidecars.iter().copied().enumerate() {
             let dir = Path::new(&s.file_path)
                 .parent()
                 .unwrap_or_else(|| Path::new(""));
@@ -433,9 +582,8 @@ impl<'a> SidecarIndex<'a> {
             }));
             // Path is the secondary key, not decoration: entity count alone leaves two
             // equally-specific sidecars in the same directory ordered by *arrival*, so
-            // nearest-wins would silently depend on walk order. Sorting on the path makes the
-            // winner a property of the dataset instead, which is also what lets the walk be
-            // parallelized without changing which value a merge produces.
+            // nearest-wins would silently depend on the order they were read in. Sorting on the
+            // path makes the winner a property of the dataset instead.
             scratch[start..].sort_by_key(|&i| {
                 (
                     self.sidecars[i].entities.len(),
@@ -502,7 +650,7 @@ fn describes_a_data_file(
 /// A headerless continuous recording (`*_physio.tsv.gz`, `*_stim.tsv.gz`,
 /// `*_physioevents.tsv.gz`, `*_motion.tsv`) deferred to the flush phase: its column
 /// names come from the merged sidecar's `Columns` (or, for motion, the associated
-/// `_channels.tsv`), which is only known once every sidecar has been collected.
+/// `_channels.tsv`), which is only known once every sidecar of the part has been collected.
 struct PendingRecording {
     dataset_id: String,
     rel_path: String,
@@ -532,9 +680,10 @@ struct PendingMatrix {
 
 /// How many accumulated adapter-reader rows force an early flush of one table.
 ///
-/// A bound on memory, not on correctness: the rows are only ever appended, so flushing early is
-/// equivalent to flushing at the end. Sized so a wide FreeSurfer tree holds tens of MB, not the
-/// whole dataset.
+/// A bound on memory. The rows are only ever appended, so flushing early is equivalent to
+/// flushing at the end, unless DuckDB refuses a row: then all that are appended with it are lost
+/// (see [`BidsParser::flush_reader_table`]). Sized so a wide FreeSurfer tree holds tens of MB, not
+/// all that the files of a part say.
 const READER_ROW_WINDOW: usize = 20_000;
 
 /// A header-bearing tabular file deferred so it can be ingested in a **batch** with its
@@ -544,11 +693,12 @@ const READER_ROW_WINDOW: usize = 20_000;
 ///
 /// **Every** routed tabular file is deferred, whatever its [`RowIdentity`]. `sessions` and
 /// `scans` need a per-file value the batch cannot derive from the rows themselves, so it
-/// travels with the file in [`Self::aux`]; and because batching moves the keyed tables' reads
-/// to after the walk has synthesized its stub rows, they insert with `INSERT OR REPLACE` so
+/// travels with the file in [`Self::aux`]; and because the keyed tables are read after the
+/// stub rows have been synthesized, they insert with `INSERT OR REPLACE` so
 /// the file's own row wins (see [`BidsParser::flush_tabular`]).
 struct PendingTabular {
-    spec: TableSpec,
+    /// The table that its rows go to.
+    table: String,
     /// Dataset-relative path (→ `file_path`).
     rel_path: String,
     /// Ready-to-use `read_csv` source (canonical local path or `s3://` URL), passed to
@@ -563,7 +713,8 @@ struct PendingTabular {
     aux: String,
     /// The file's own column names, in file order (see [`tsv_header_from_line`]). With the
     /// table they are the batch key, so every file in a group declares the same columns to
-    /// one `read_csv`, and `other_data` stays exact (no `union_by_name` NULL fillers).
+    /// one `read_csv`, and `other_data` stays exact (no `union_by_name` NULL fillers). Those of a
+    /// keyed table's file are filled in at the end of the run.
     columns: Vec<String>,
 }
 
@@ -609,31 +760,23 @@ impl BidsParser {
             apply_bidsignore,
             stat_files,
             tenure: Tenure::default(),
-            pending_associations: Vec::new(),
-            pending_gradients: Vec::new(),
+            part_files: PART_FILES,
+            walked: Vec::new(),
+            stats: Vec::new(),
+            part: Collected::default(),
+            above: Above::default(),
+            keyed_tabular: Vec::new(),
+            recorded_undeclared: HashSet::new(),
+            repeated_columns: BTreeMap::new(),
             schema,
-            imaging_files: Vec::new(),
-            registry_extra: Vec::new(),
-            file_stats: HashMap::new(),
-            walk_status: HashMap::new(),
-            has_dataset_description: false,
-            sidecars: Vec::new(),
             dataset_type: None,
             datatypes,
-            datatype_dirs: HashSet::new(),
-            pending_recordings: Vec::new(),
-            pending_tabular: Vec::new(),
-            pending_reader_rows: HashMap::new(),
-            pending_matrix: Vec::new(),
-            matrix_specs: HashMap::new(),
-            pending_participants: Vec::new(),
-            pending_sessions: Vec::new(),
+            datatypes_below: HashMap::new(),
             validator: Connection::open_in_memory().expect("open in-memory validator connection"),
             seen_participants: HashSet::new(),
             seen_sessions: HashSet::new(),
-            content_cache: HashMap::new(),
-            tabular_header: HashMap::new(),
             term_maps: Vec::new(),
+            desc_labels: Vec::new(),
             readers: readers::default_readers(),
             root_description_json: None,
             declared_sources: Vec::new(),
@@ -658,10 +801,22 @@ impl BidsParser {
         self
     }
 
+    /// Index `files` files at a time (5,000 if this is not called), and so set how much of the
+    /// dataset is held in memory at once.
+    ///
+    /// What the catalog says does not depend on it. A part can be larger, because no folder is
+    /// divided.
+    #[must_use]
+    pub fn with_part_files(mut self, files: usize) -> Self {
+        self.part_files = files;
+        self
+    }
+
     /// Attach term maps that recognize standardized non-BIDS files (FreeSurfer, …).
     /// Ordinary BIDS ingestion configures none, so the classify hot path in
     /// `process_file` short-circuits on an empty term-map list.
     pub fn with_term_maps(mut self, term_maps: Vec<TermMap>) -> Self {
+        self.desc_labels = vec![BTreeSet::new(); term_maps.len()];
         self.term_maps = term_maps;
         self
     }
@@ -673,6 +828,11 @@ impl BidsParser {
     fn configure_s3_httpfs(&self) -> Result<()> {
         if let Some(cfg) = &self.s3_httpfs {
             crate::s3::configure_httpfs(&self.validator, cfg)?;
+            // This connection reads a file once, unless another one in its batch cannot be read.
+            // So keeping the contents would be of little use.
+            self.validator
+                .execute_batch("SET GLOBAL enable_external_file_cache = false;")
+                .context("turn off the preflight connection's cache of remote files")?;
         }
         Ok(())
     }
@@ -751,15 +911,17 @@ impl BidsParser {
         // not stat, and for every file under `--no-stat`: left out of the row rather than
         // written as a JSON null, so the column is NULL by the write path's own default and
         // "unknown" has one representation.
-        if let Some(st) = self.file_stats.get(file_path) {
+        if self.stat_files
+            && let Some(st) = self.part.file_stats.get(file_path)
+        {
             row.insert(
                 "size_bytes".to_string(),
                 Value::Number(st.size_bytes.into()),
             );
             row.insert("mtime_ns".to_string(), Value::Number(st.mtime_ns.into()));
         }
-        // A status decided during the walk, before this row existed to UPDATE.
-        if let Some(status) = self.walk_status.get(file_path) {
+        // A status decided when the file was read, before this row existed to UPDATE.
+        if let Some(status) = self.part.walk_status.get(file_path) {
             row.insert(
                 "status".to_string(),
                 Value::String(status.as_str().to_string()),
@@ -771,39 +933,85 @@ impl BidsParser {
         Value::Object(row)
     }
 
-    /// Every dataset-relative path the walk registered, for resolving a reference to a
-    /// `file_id`. A reference to a path not in here names a file this dataset does not ship.
+    /// The dataset-relative path of every file that this part registers, and of [those above
+    /// it](Above::registered): what a file of the part can be linked to by where it is.
     fn registered_paths(&self) -> HashSet<&str> {
-        self.registry_extra
-            .iter()
-            .map(|e| e.file_path.as_str())
-            .chain(self.imaging_files.iter().map(|f| f.file_path.as_str()))
-            .collect()
+        let extra = self.part.registry_extra.iter().map(|e| &e.file_path);
+        let data = self.part.imaging_files.iter().map(|f| &f.file_path);
+        let above = self.above.registered.iter();
+        extra.chain(data).chain(above).map(String::as_str).collect()
     }
 
-    /// Every walked file, as registry rows: the non-data files the walk collected, then the
+    /// Whether this run registers a file at `rel_path`: the walk found one, and no rule has it
+    /// ignored.
+    ///
+    /// Asked about a path that another file names, whose own turn may be yet to come. So it takes
+    /// the decisions of [`Self::process_file`] without looking at what that has registered.
+    fn is_registered(&self, rel_path: &str) -> bool {
+        if !parts::contains(&self.walked, rel_path) {
+            return false;
+        }
+        let rule = if let Some((_, facts)) = self.project(rel_path) {
+            let leading = format!("/{rel_path}");
+            let context = projected_context(&leading, &facts, self.dataset_type.as_deref());
+            self.schema.ingestion().classify(&context)
+        } else {
+            let name = read_entities(rel_path.rsplit('/').next().unwrap_or(rel_path));
+            let datatype = bids_core::datatype::parent_datatype(rel_path, &self.datatypes);
+            if rel_path.ends_with(".json") || is_primary_data(&name.extension, datatype) {
+                return true;
+            }
+            self.companion_rule(rel_path, &name.suffix, &name.extension)
+        };
+        rule.is_none_or(|rule| rule.disposition != Disposition::Ignore)
+    }
+
+    /// The ingestion rule for a BIDS-named file that is neither a data file nor a `.json`.
+    ///
+    /// It is asked for by suffix and extension. `datatype` is intentionally not bound, so that a
+    /// configured adapter's datatype-keyed rules can't claim ordinary BIDS files.
+    fn companion_rule(
+        &self,
+        rel_path: &str,
+        suffix: &str,
+        extension: &str,
+    ) -> Option<&IngestionRule> {
+        self.schema.ingestion().classify(&FileContext {
+            path: &format!("/{rel_path}"),
+            datatype: None,
+            suffix: Some(suffix),
+            extension: Some(extension),
+            sidecar: &Value::Null,
+            dataset_type: self.dataset_type.as_deref(),
+        })
+    }
+
+    /// Every file of the part, as registry rows: the non-data files that were collected, then the
     /// data files.
     ///
     /// A path in both lists is a **promoted** metadata-only record — a sidecar whose data file
     /// the dataset does not ship (MRIQC), which `promote_orphan_sidecars` turns into a data
-    /// file after the walk already registered it. The data-file copy wins. Filtered rather
-    /// than left to the upsert to resolve, because both rows share a `file_id` and which one
-    /// landed last would otherwise depend on ordering.
+    /// file after the walk already registered it. Only the data-file copy is written, because
+    /// both would have the same `file_id`.
     fn registry_rows(&self, dataset_id: &str) -> Vec<Value> {
         let data_paths: HashSet<&str> = self
+            .part
             .imaging_files
             .iter()
             .map(|f| f.file_path.as_str())
             .collect();
-        let mut rows = Vec::with_capacity(self.registry_extra.len() + self.imaging_files.len());
+        let mut rows =
+            Vec::with_capacity(self.part.registry_extra.len() + self.part.imaging_files.len());
         rows.extend(
-            self.registry_extra
+            self.part
+                .registry_extra
                 .iter()
                 .filter(|e| !data_paths.contains(e.file_path.as_str()))
                 .map(|e| self.registry_row(dataset_id, &e.file_path, e.projected.as_ref())),
         );
         rows.extend(
-            self.imaging_files
+            self.part
+                .imaging_files
                 .iter()
                 .map(|f| self.registry_row(&f.dataset_id, &f.file_path, f.projected.as_ref())),
         );
@@ -929,8 +1137,8 @@ impl BidsParser {
             .collect())
     }
 
-    /// Run the whole ingest into `db`: walk and route, write the registry and the tables that
-    /// point at it, then apply BIDS inheritance.
+    /// Run the whole ingest into `db`: walk the dataset, then index one part of it after the
+    /// other.
     ///
     /// `db` must already carry this run's [`Schema`] (via [`BidsDb::create_tables`]), and the
     /// caller owns the transaction — `main` wraps this call in one, which is what makes a
@@ -945,13 +1153,12 @@ impl BidsParser {
     /// associations, the gradient payloads, plus a dataset id that cannot be resolved
     /// unambiguously (see [`Self::new`]).
     ///
-    /// The ordering is load-bearing rather than incidental. The root is registered as soon as
-    /// the id is settled, before any per-file pass, so a refused id costs no writes; a re-index
-    /// clears what earlier runs wrote for the files it found before it writes a row of its own,
-    /// because the clear could not tell the two apart; the registry is written before anything
-    /// that foreign-keys into it, which is what lets the batched tabular flush resolve `file_id`s
-    /// by joining it; and inheritance runs last, because a merged sidecar row cannot be built
-    /// until every sidecar in the dataset has been seen.
+    /// The ordering is load-bearing rather than incidental. The descriptions are read first,
+    /// because the dataset's id and type decide what becomes of every other file. The root is
+    /// registered as soon as the id is settled, before any per-file pass, so a refused id costs no
+    /// writes. A re-index clears what earlier runs wrote for the files it found before it writes a
+    /// row of its own, because the clear could not tell the two apart. And what is about files
+    /// of any part waits for the last one.
     pub async fn parse(&mut self, db: &BidsDb) -> Result<()> {
         // Whether the caller named the dataset. Captured before the walk resolves an
         // inferred one, because `resolve_root` treats the two differently: an asserted id
@@ -963,190 +1170,9 @@ impl BidsParser {
         // ingest) before any `read_csv` sniff runs. No-op for local datasets.
         self.configure_s3_httpfs()?;
 
-        // Opt-in phase accounting (`BIDSLAKE_TIMING`); see `crate::timing`.
-        let walk_phase = timing::scope(Phase::Walk);
-
-        // Load .bidsignore patterns before parsing (unless `--no-bidsignore`, which
-        // leaves `ignore_set` empty so nothing is filtered on the parser side either).
-        if self.apply_bidsignore {
-            self.load_bidsignore().await?;
-        }
-
-        // Collect all file paths first
-        let mut dataset_description: Vec<std::path::PathBuf> = Vec::new();
-        let mut participants_tsv: Vec<std::path::PathBuf> = Vec::new();
-        let mut sessions_tsv: Vec<std::path::PathBuf> = Vec::new();
-        let mut other_files: Vec<std::path::PathBuf> = Vec::new();
-
-        // Pseudo-file extensions (`.ds/`, `.ome.zarr/`, …) from the schema, so opaque BIDS
-        // directories are emitted as single files (and become association sources).
-        let pseudo_exts = bids_schema::pseudo_file_extensions(self.schema.raw());
-        let files: Vec<std::path::PathBuf> =
-            self.fs.walk(&pseudo_exts, self.apply_bidsignore).await?;
-        timing::count(Counter::Files, files.len() as u64);
-        // `Counter::Dirs` is charged by the walk itself, which sees each directory once
-        // anyway. It used to be taken here by re-walking the finished tree — a second full
-        // traversal, and one that ran whether or not timing was on, because the argument to
-        // `timing::count` is evaluated either way.
-
-        // The stat pass is its own top-level phase, so the walk scope closes around the
-        // traversal and reopens for the categorize loop below. Charging both to
-        // `Phase::Walk` — which a nested second scope did — made the reported walk cost
-        // `walk + 2 × stat`, and the two want different fixes: the walk is bounded by
-        // serialized `readdir`s, the stat pass by how many are in flight.
-        drop(walk_phase);
-
-        // One concurrent pass over everything the walk found. Free on S3 (the listing
-        // already carried both) and ~2 µs per file locally; on a parallel filesystem it is
-        // a metadata-server round trip each, which is why `stat_many` overlaps them rather
-        // than paying them in turn. `--no-stat` skips it, leaving both columns NULL.
-        if self.stat_files {
-            let _t = timing::scope(Phase::Stat);
-            timing::count(Counter::Stats, files.len() as u64);
-            let stats = self.fs.stat_many(&files).await?;
-            self.file_stats = files
-                .iter()
-                .zip(stats)
-                .filter_map(|(p, st)| st.map(|st| (p.to_string_lossy().into_owned(), st)))
-                .collect();
-        }
-
-        let walk_phase = timing::scope(Phase::Walk);
-
-        for path in files {
-            let file_name = path.file_name().unwrap().to_str().unwrap();
-
-            // Skip dotfiles
-            if file_name.starts_with('.') {
-                continue;
-            }
-
-            // Skip files matching .bidsignore patterns. `matched_path_or_any_parents`
-            // applies gitignore semantics — crucially it also tests parent dirs, so a
-            // directory pattern like `logs/` excludes everything beneath it.
-            if self
-                .ignore_set
-                .matched_path_or_any_parents(&path, false)
-                .is_ignore()
-            {
-                continue;
-            }
-
-            // Record datatype directories so a tabular file sitting above one (a
-            // session- or subject-level channels.tsv) can still be routed. For a
-            // path like `sub-01/ses-meg/meg/…`, note the datatype dir
-            // (`sub-01/ses-meg/meg`, `meg`).
-            let comps: Vec<&str> = path.iter().filter_map(|c| c.to_str()).collect();
-            for (i, comp) in comps.iter().enumerate() {
-                if self.datatypes.contains(*comp) {
-                    self.datatype_dirs
-                        .insert((comps[..=i].join("/"), comp.to_string()));
-                }
-            }
-
-            // Categorize files
-            if file_name == "dataset_description.json" {
-                dataset_description.push(path);
-            } else if file_name == "participants.tsv" {
-                participants_tsv.push(path);
-            } else if file_name == "sessions.tsv" {
-                sessions_tsv.push(path);
-            } else {
-                other_files.push(path);
-            }
-        }
-
-        drop(walk_phase);
-
-        // Concurrently prefetch the file contents the serial passes will read —
-        // JSON sidecars (full) and TSV headers (first 64 KiB). On a network
-        // filesystem these are per-file round-trips; reading them with bounded
-        // concurrency overlaps the latency instead of paying it one file at a time.
-        // Warm local disk sees a negligible change.
-        {
-            let _t = timing::scope(Phase::Prefetch);
-            self.prefetch_contents(&dataset_description, &other_files)
-                .await;
-        }
-
-        // Starts after the prefetch, so `process` is the serial passes alone.
-        let process_phase = timing::scope(Phase::Process);
-
-        // Datasets can carry nested dataset_description.json files (e.g. under
-        // derivatives/). Sort shallowest-first so the dataset root wins when we
-        // resolve the dataset_id and insert the description.
-        //
-        // Depth alone does not order them: `derivatives/fmriprep/` and `derivatives/mriqc/`
-        // sit at the same depth, and the first *parseable* one supplies the inferred
-        // `dataset_id`. Left to arrival order that is a walk-order dependency in the one place
-        // it is most visible — which dataset the catalog thinks it ingested — so the path
-        // breaks the tie.
-        dataset_description.sort_by(|a, b| {
-            a.components()
-                .count()
-                .cmp(&b.components().count())
-                .then_with(|| a.cmp(b))
-        });
-
-        // Pass 0: read the descriptions to resolve the dataset_id, and to capture the
-        // ROOT one — `resolve_root` compares it against what the catalog already holds,
-        // and `record_links` reads its provenance fields at finalize. Captured here rather
-        // than during the walk because `resolve_root` runs before it. The bodies are
-        // already prefetched, and `read_cached` leaves them in place for the second pass.
-        for path in &dataset_description {
-            if self.dataset_id.is_some() && self.root_description_json.is_some() {
-                break;
-            }
-            let content = self.read_cached(path, &path.to_string_lossy()).await?;
-            let desc = match serde_json::from_str::<Value>(&content) {
-                Ok(v) => v,
-                Err(e) => {
-                    eprintln!(
-                        "Warning: skipping unparseable dataset_description.json at {}: {}",
-                        path.display(),
-                        e
-                    );
-                    continue;
-                }
-            };
-            // Shallowest-first, so the first parseable one is the dataset's own; a nested
-            // description under `derivatives/` describes a different dataset.
-            if self.root_description_json.is_none() {
-                self.root_description_json = Some(desc.clone());
-            }
-            if self.dataset_id.is_none()
-                && let Some(name) = desc.get("Name").and_then(|v| v.as_str())
-            {
-                println!("Using dataset name from dataset_description.json: {}", name);
-                self.dataset_id = Some(name.to_string());
-            }
-        }
-
-        // If still no dataset_id, use root name or default
-        if self.dataset_id.is_none() {
-            // For S3, root might be s3://bucket/prefix/
-            // We can try to extract the last part of the prefix
-            let root = self.fs.root();
-            let dir_name = if root.starts_with("s3://") {
-                root.trim_end_matches('/')
-                    .split('/')
-                    .next_back()
-                    .unwrap_or("unknown")
-                    .to_string()
-            } else {
-                Path::new(&root)
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .to_string()
-            };
-
-            println!("Using directory/prefix name as dataset_id: {}", dir_name);
-            self.dataset_id = Some(dir_name);
-        }
-
-        let dataset_id = self.dataset_id.as_ref().unwrap().clone();
+        self.walk().await?;
+        let description = self.read_descriptions().await?;
+        let dataset_id = self.settle_dataset_id();
 
         // The id is settled, so this root can be bound to it — additively, since a dataset
         // may have many roots. Deliberately here rather than before the walk: an inferred
@@ -1156,237 +1182,86 @@ impl BidsParser {
 
         // A first index of a root has no earlier rows to clear, and does not pay for looking.
         let cleared = if indexed_before {
+            let _process = timing::scope(Phase::Process);
             let _t = timing::scope(Phase::ClearOldRows);
-            let found: Vec<Uuid> = [
-                &dataset_description,
-                &participants_tsv,
-                &sessions_tsv,
-                &other_files,
-            ]
-            .into_iter()
-            .flatten()
-            .map(|path| self.file_key(&dataset_id, &path.to_string_lossy()))
-            .collect();
-            Some(db.clear_files(&self.schema, &found)?)
+            let found = self
+                .walked
+                .iter()
+                .map(|path| self.file_key(&dataset_id, &path.to_string_lossy()));
+            Some(db.clear_files(&self.schema, found)?)
         } else {
             None
         };
+        self.write_description(db, &dataset_id, description)?;
 
-        // Process dataset_description.json again to insert it
-        for path in dataset_description {
-            self.process_file(&path, db, &dataset_id).await?;
+        // For all files at once, because one listing in S3 answers for up to 1,000 of them. The
+        // sizes are needed there in any case: without them, reading a table takes one more request.
+        if self.stat_files || self.s3_httpfs.is_some() {
+            let _t = timing::scope(Phase::Stat);
+            timing::count(Counter::Stats, self.walked.len() as u64);
+            self.stats = self.fs.stat_many(&self.walked).await?;
         }
 
-        // Pass 1: Process participants.tsv files
-        for path in participants_tsv {
-            self.process_file(&path, db, &dataset_id).await?;
+        let parts = parts::divide(&self.walked, &self.datatypes, self.part_files);
+        let (mut data_files, mut promoted) = (0, 0);
+        for part in &parts {
+            if parts.len() > 1 {
+                println!(
+                    "Indexing files {} to {} of {}...",
+                    part.start + 1,
+                    part.end,
+                    self.walked.len()
+                );
+            }
+            self.index_part(db, &dataset_id, part.clone(), indexed_before)
+                .await?;
+            let indexed = std::mem::take(&mut self.part);
+            data_files += indexed.imaging_files.len();
+            promoted += indexed.promoted;
+            if let Some(next) = self.walked.get(part.end) {
+                db.forget_remote_files()?;
+                self.above.enter(next, indexed, self.schema.associations());
+            }
         }
-
-        // Pass 2: Process sessions.tsv files
-        for path in sessions_tsv {
-            self.process_file(&path, db, &dataset_id).await?;
-        }
-
-        // Pass 3: Process all other files
-        for path in other_files {
-            self.process_file(&path, db, &dataset_id).await?;
-        }
-
-        // The prefetch caches are dead once the passes are done: every reader of
-        // `content_cache`/`tabular_header` is inside the passes above. Most of those readers
-        // take their entry rather than copying it (see `take_cached`), so the bodies drain as
-        // the passes advance; this drops whatever is left — chiefly the `dataset_description`
-        // entries, which are read twice and so cannot be taken.
-        //
-        // Releasing here matters at scale rather than being tidiness: a derivative dataset's
-        // per-run column dictionaries are hundreds of kilobytes each, so tens of thousands of
-        // them is gigabytes, and they would otherwise stay resident through inheritance, which
-        // is itself the peak (it builds one merged row per data file before appending any).
-        self.content_cache = HashMap::new();
-        self.tabular_header = HashMap::new();
-
-        // A metadata-only derivative (MRIQC's IQM sidecars, …) ships no data file for its
-        // records, so promote those sidecars to data files before anything is written. Runs
-        // here, at the end of the walk, because orphanhood is decided against the complete
-        // data-file set, and the registry write below folds `imaging_files` in — the
-        // promoted file's row must be settled first.
-        self.promote_orphan_sidecars();
-
-        // The registry, before any table that points at it (docs/adr/0006) — including the
-        // batched tabular flush below, whose `scans.tsv` rows resolve their `file_id` by
-        // joining it. Every accumulator it reads is complete once the walk is done.
-        //
-        // Written through the staged upsert rather than the Appender: the registry has a
-        // primary key and no generated columns, so a re-index replaces a row rather than
-        // colliding with itself. It uses `INSERT OR REPLACE`, because the tables below point
-        // at these rows and DuckDB would reject the `DELETE` of a delete-then-insert (see
-        // `Upsert`).
-        //
-        // Fatal, not a warning. Every table below points at the registry, so a run that
-        // failed to write it has produced no catalog at all — and swallowing the error
-        // let that run go on to print "Conversion complete!" and exit 0. Returning here
-        // drops the ingest transaction instead, leaving the catalog as it was.
-        let registry_rows = self.registry_rows(&dataset_id);
-        db.upsert_rows(
-            &self.schema,
-            "file_registry",
-            Upsert::InsertOrReplace,
-            &registry_rows,
-        )
-        .with_context(|| {
-            format!(
-                "writing {} file registry rows for {dataset_id}",
-                registry_rows.len()
-            )
-        })?;
-
-        // Before the tabular flush, which overwrites these stubs with the richer rows a
-        // `participants.tsv`/`_sessions.tsv` supplies.
-        self.flush_implicit_entities(db)?;
-
-        // Lever 1b: ingest the deferred per-row tabular files in header-grouped
-        // batches now that all of them are collected.
-        {
-            let _t = timing::scope(Phase::TabularReadCsv);
-            self.flush_tabular(db).await?;
-        }
-        // The adapter readers' rows, deferred for the same reason and flushed here so both
-        // deferred write paths land before the registry statuses are read back.
-        self.flush_reader_rows(db);
-        self.flush_matrix(db).await?;
-
-        drop(process_phase);
-        let finalize_phase = timing::scope(Phase::Finalize);
-
-        // Every ingested dataset gets a `dataset_description` row, even one that has no
-        // `dataset_description.json` — the normal case for a dataset ingested through a
-        // layout adapter (FreeSurfer `recon-all`, …), which by definition has none. The row
-        // holds nothing but the id, and that is the point: `lake.datasets()` reads this
-        // table, and the wide `files` view LEFT JOINs it, so without a row an adapter
-        // dataset would be absent from both. (Resolution does not depend on it — the roots
-        // are in `dataset_roots`, registered before the walk.)
-        //
-        // Guarded, and after the walk: a bare row must never replace a real description.
-        if !self.has_dataset_description {
-            let mut row = serde_json::Map::new();
-            row.insert(
-                "dataset_id".to_string(),
-                Value::String(dataset_id.to_string()),
+        if promoted > 0 {
+            println!(
+                "Promoted {promoted} metadata-only record(s): sidecars whose data file this \
+                 dataset does not ship."
             );
-            db.insert(&self.schema, "dataset_description", &Value::Object(row))
-                .with_context(|| {
-                    format!("inserting synthesized dataset_description for {dataset_id}")
-                })?;
         }
+
+        self.flush_keyed_tabular(db, &dataset_id).await?;
+        for ((_, names), (first, files)) in &self.repeated_columns {
+            eprintln!(
+                "Warning: {files} file(s) repeat column(s) {names:?} in their header, such as \
+                 {first}; only the first column of each name is ingested"
+            );
+        }
+
+        let _finalize = timing::scope(Phase::Finalize);
+        // What the labels of the run's files mean, where an adapter says so. A catalog without a
+        // term map has none of this, and no `projected` column to look labels up in.
+        let unused_descriptions = if self.term_maps.is_empty() {
+            None
+        } else {
+            db.replace_adapter_descriptions(
+                &self.schema,
+                &dataset_id,
+                &self.root_uri,
+                &self.explained_labels(),
+            )?
+        };
 
         // Cross-dataset links: record what this dataset declares it came from and what it
         // *is*, for the query-time `dataset_relations` view (docs/adr/0003).
         self.record_links(db, &dataset_id)?;
-
-        // File associations: the `IntendedFor` rows collected during the walk, plus the schema's
-        // structural associations (events↔bold, bval/bvec↔dwi, channels↔eeg, …) resolved via the
-        // shared `bids_schema` resolver. Deduped on the `file_associations` primary key (cheaper
-        // than a DB `ON CONFLICT`; the table is tiny), then inserted.
-        let mut associations = std::mem::take(&mut self.pending_associations);
-        {
-            let _t = timing::scope(Phase::Associations);
-            associations.extend(self.resolve_structural_associations());
-        }
-        timing::count(Counter::Associations, associations.len() as u64);
-
-        // Resolving a target to an id needs the whole set of walked paths, which is why this
-        // happens here rather than where the association was collected: an `IntendedFor` may
-        // name a file the dataset does not ship, and that reference is kept (as a path with a
-        // NULL id) rather than dropped.
-        let registered = self.registered_paths();
-        // Dedup on borrowed keys — cloning the key per candidate allocated far more than the
-        // table itself holds.
-        let mut seen: HashSet<(&str, &str, &str)> = HashSet::new();
-        let deduped: Vec<FileAssociation> = associations
-            .iter()
-            .filter(|a| {
-                seen.insert((
-                    a.source_file.as_str(),
-                    a.target_file.as_str(),
-                    a.assoc_type.as_str(),
-                ))
-            })
-            .map(|a| FileAssociation {
-                source_file_id: self.file_key(&dataset_id, &a.source_file),
-                target_file_id: registered
-                    .contains(a.target_file.as_str())
-                    .then(|| self.file_key(&dataset_id, &a.target_file)),
-                target_file_path: a.target_file.clone(),
-                assoc_type: a.assoc_type.clone(),
-            })
-            .collect();
-        // That dedup is against this run's own candidates, and the staged upsert *depends* on
-        // it without being able to check it: a duplicate within one batch is dropped silently
-        // rather than refused (see `BidsDb::upsert_staged`). It holds because the key deduped
-        // above — `(source_file, target_file, assoc_type)` — is the primary key
-        // `(source_file_id, target_file_path, association_type)` under a different name:
-        // `dataset_id` is fixed here, so `file_key` maps source paths to ids one-for-one.
-        //
-        // A row that this dataset has from an earlier run is not in the way: a re-index has
-        // cleared the links of every file it found (see `BidsDb::clear_files`).
-        //
-        // One statement for the whole dataset, so a failure here loses every association
-        // it has — with nothing in the catalog to say so. Fatal, like the registry.
-        {
-            let _t = timing::scope(Phase::Writes);
-            db.upsert_file_associations(&deduped)
-                .with_context(|| format!("writing {} file associations", deduped.len()))?;
-        }
-
-        // Gradient payloads, keyed by the gradient file itself. No lookup and no pairing:
-        // the path is a registered file by construction, so nothing can be skipped for
-        // naming an image that does not exist, and a `.bval` shipped without its `.bvec`
-        // (or either half inherited from a different level) is stored rather than dropped.
-        // Which images they describe is `file_associations`' answer, and the `diffusion`
-        // view's (docs/adr/0003).
-        //
-        // Split by bvals-vs-bvecs and written in two batches rather than a call per file: each
-        // call is one staged upsert: per file that would be a temp table per file, which costs
-        // more than the row-at-a-time path it replaces.
-        //
-        // `(file_id, row_idx)` must be unique across a batch, and the staged upsert cannot
-        // check it (see `BidsDb::upsert_staged`). It holds because `pending_gradients` takes
-        // one entry per walked gradient file and the walk yields a path once, so no two
-        // entries share a `file_key`.
-        let mut bvals: Vec<BvalFile<'_>> = Vec::new();
-        let mut bvecs: Vec<BvecFile<'_>> = Vec::new();
-        for (dataset, path, gradient) in &self.pending_gradients {
-            let file_id = self.file_key(dataset, path);
-            match gradient {
-                PendingGradient::Bvals(b) => bvals.push((file_id, b)),
-                PendingGradient::Bvecs(x, y, z) => bvecs.push((file_id, x, y, z)),
-            }
-        }
-        {
-            let _t = timing::scope(Phase::Writes);
-            // Fatal, unlike the tabular flush's per-file tolerance: a failed tabular file is
-            // still recorded, with `status = "failed"`, so the catalog says the rows are
-            // missing. Gradients have no such bookkeeping — a swallowed error here is a file
-            // whose values are simply absent, indistinguishable from one that never had any.
-            //
-            // Batching costs the file name in that error, the same trade the associations
-            // above already make: one statement for the whole dataset means a failure loses
-            // all of them at once, so there is nothing narrower to name.
-            db.upsert_bvals(&bvals)
-                .with_context(|| format!("writing b-values for {} gradient files", bvals.len()))?;
-            db.upsert_bvecs(&bvecs)
-                .with_context(|| format!("writing b-vectors for {} gradient files", bvecs.len()))?;
-        }
 
         // An empty catalog is almost always a `.bidsignore` that hid the very files the
         // caller wanted. MRIQC, for instance, lists its own `*_T1w.json`/`*_bold.json`
         // IQMs there (they are deliberately not valid BIDS on their own), so a plain
         // index silently yields nothing. Say so, rather than reporting success over an
         // empty database.
-        if self.imaging_files.is_empty()
-            && self.apply_bidsignore
-            && self.ignore_set.num_ignores() > 0
-        {
+        if data_files == 0 && self.apply_bidsignore && self.ignore_set.num_ignores() > 0 {
             eprintln!(
                 "Note: no data files were indexed, and this dataset's .bidsignore is in \
                  force. Pipelines hide their non-standard outputs there (MRIQC hides the \
@@ -1395,47 +1270,392 @@ impl BidsParser {
             );
         }
 
-        // `scans` is the `scans.tsv` satellite, not a file registry (docs/adr/0006), so it is
-        // filled from that file's contents and nothing else — the way `sessions` is filled from
-        // `sessions.tsv`. A dataset without one simply has no rows here.
+        let mut removed: Vec<RemovedRows> = Vec::new();
+        if let Some(cleared) = cleared {
+            removed = db.rows_not_replaced(cleared)?;
+        }
+        removed.extend(unused_descriptions);
+        self.report_removed_rows(&removed);
+
+        Ok(())
+    }
+
+    /// Find the files that this run looks at, and the datatype folders that they are in.
+    async fn walk(&mut self) -> Result<()> {
+        // Opt-in phase accounting (`BIDSLAKE_TIMING`); see `crate::timing`.
+        let _t = timing::scope(Phase::Walk);
+
+        // Load .bidsignore patterns before parsing (unless `--no-bidsignore`, which
+        // leaves `ignore_set` empty so nothing is filtered on the parser side either).
+        if self.apply_bidsignore {
+            self.load_bidsignore().await?;
+        }
+
+        // Pseudo-file extensions (`.ds/`, `.ome.zarr/`, …) from the schema, so opaque BIDS
+        // directories are emitted as single files (and become association sources).
+        let pseudo_exts = bids_schema::pseudo_file_extensions(self.schema.raw());
+        let mut files = self.fs.walk(&pseudo_exts, self.apply_bidsignore).await?;
+        timing::count(Counter::Files, files.len() as u64);
+
+        // Skip dotfiles, and what matches a .bidsignore pattern. `matched_path_or_any_parents`
+        // applies gitignore semantics — crucially it also tests parent dirs, so a
+        // directory pattern like `logs/` excludes everything beneath it.
+        files.retain(|path| {
+            let file_name = path.file_name().unwrap().to_str().unwrap();
+            !file_name.starts_with('.')
+                && !self
+                    .ignore_set
+                    .matched_path_or_any_parents(path, false)
+                    .is_ignore()
+        });
+        files.sort_unstable_by(|a, b| parts::order(a, b));
+        // Two files can have one path. A file called `anat\T1w.nii.gz`, as some programs unpack a
+        // ZIP archive from Windows, has that of the `T1w.nii.gz` in `anat/`. The catalog can only
+        // have one of them.
+        files.dedup_by(|a, b| a.as_os_str() == b.as_os_str());
+
+        // Tell the folders above each datatype directory of it, so that a tabular file sitting
+        // there (a session- or subject-level channels.tsv) can still be routed.
+        let datatype = |folder: &Path| {
+            let name = folder.file_name()?.to_str()?;
+            self.datatypes.contains(name).then(|| name.to_string())
+        };
+        let mut last = Path::new("");
+        for path in &files {
+            // A link to a folder is listed like a file, because the walk does not follow it.
+            let folder = match datatype(path) {
+                Some(_) => path,
+                None => path.parent().unwrap_or(path),
+            };
+            // The files of a folder come one after the other.
+            if folder == last {
+                continue;
+            }
+            last = folder;
+            for directory in folder.ancestors() {
+                let Some(name) = datatype(directory) else {
+                    continue;
+                };
+                for above in directory.ancestors().skip(1) {
+                    let below = self.datatypes_below.entry(above.to_path_buf()).or_default();
+                    below.insert(name.clone());
+                }
+            }
+        }
+        self.walked = files;
+        Ok(())
+    }
+
+    /// Read every `dataset_description.json`, and take from them what the rest of the run needs:
+    /// the dataset's id if the caller did not name it, its type, and what
+    /// [`Self::resolve_root`] compares and [`Self::record_links`] records.
+    ///
+    /// Returns the one to store: the shallowest, and so the dataset's own if it has one. A nested
+    /// one, under `derivatives/` say, describes a *different* dataset. One that a term map claims
+    /// is not stored here, but ingested like the producer's other files.
+    async fn read_descriptions(&mut self) -> Result<Option<Value>> {
+        let _t = timing::scope(Phase::Prefetch);
+        let mut paths: Vec<&PathBuf> = self
+            .walked
+            .iter()
+            .filter(|path| path.ends_with(DESCRIPTION_FILE))
+            .collect();
+        // Shallowest-first, so the dataset root wins. Depth alone does not order them:
+        // `derivatives/fmriprep/` and `derivatives/mriqc/` sit at the same depth, and the first
+        // *parseable* one supplies the inferred `dataset_id`. Left to arrival order that is a
+        // walk-order dependency in the one place it is most visible — which dataset the catalog
+        // thinks it ingested — so the path breaks the tie.
+        paths.sort_by_key(|path| (path.components().count(), *path));
+        let contents: Vec<Result<String>> = futures::stream::iter(&paths)
+            .map(|path| self.fs.read_to_string(path))
+            .buffered(crate::concurrency::data())
+            .collect()
+            .await;
+
+        let mut own = None;
+        for (path, content) in paths.into_iter().zip(contents) {
+            timing::count(Counter::BodiesRead, 1);
+            let is_claimed = self.project(&path.to_string_lossy()).is_some();
+            let content = match content {
+                // A producer's file that cannot be read gets a warning when its turn comes.
+                Err(_) if is_claimed => continue,
+                content => content?,
+            };
+            let description: Value = match serde_json::from_str(&content) {
+                Ok(description) => description,
+                Err(e) => {
+                    eprintln!(
+                        "Warning: skipping unparseable dataset_description.json at {}: {}",
+                        path.display(),
+                        e
+                    );
+                    continue;
+                }
+            };
+            if self.dataset_id.is_none()
+                && let Some(name) = description.get("Name").and_then(|v| v.as_str())
+            {
+                println!("Using dataset name from dataset_description.json: {}", name);
+                self.dataset_id = Some(name.to_string());
+            }
+            if self.root_description_json.is_none() {
+                self.root_description_json = Some(description.clone());
+            }
+            if is_claimed {
+                continue;
+            }
+            // The `derivatives.*` tabular selectors (dseg lookups) gate on it.
+            if self.dataset_type.is_none()
+                && let Some(dt) = description.get("DatasetType").and_then(|v| v.as_str())
+            {
+                self.dataset_type = Some(dt.to_string());
+            }
+            own.get_or_insert(description);
+        }
+        Ok(own)
+    }
+
+    /// The id of the dataset: the caller's, or the `Name` that [`Self::read_descriptions`] found,
+    /// or else the name of the root's folder.
+    fn settle_dataset_id(&mut self) -> String {
+        if let Some(id) = &self.dataset_id {
+            return id.clone();
+        }
+        // For S3, root might be s3://bucket/prefix/
+        // We can try to extract the last part of the prefix
+        let root = self.fs.root();
+        let dir_name = if root.starts_with("s3://") {
+            root.trim_end_matches('/')
+                .split('/')
+                .next_back()
+                .unwrap_or("unknown")
+                .to_string()
+        } else {
+            Path::new(&root)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+
+        println!("Using directory/prefix name as dataset_id: {}", dir_name);
+        self.dataset_id = Some(dir_name.clone());
+        dir_name
+    }
+
+    /// Store the dataset's description.
+    ///
+    /// Every ingested dataset gets a `dataset_description` row, even one that has no
+    /// `dataset_description.json` — the normal case for a dataset ingested through a
+    /// layout adapter (FreeSurfer `recon-all`, …), which by definition has none. The row
+    /// then holds nothing but the id, and that is the point: `lake.datasets()` reads this
+    /// table, and the wide `files` view LEFT JOINs it, so without a row an adapter
+    /// dataset would be absent from both. (Resolution does not depend on it — the roots
+    /// are in `dataset_roots`.)
+    fn write_description(
+        &self,
+        db: &BidsDb,
+        dataset_id: &str,
+        description: Option<Value>,
+    ) -> Result<()> {
+        let id = Value::String(dataset_id.to_string());
+        let Some(mut description) = description else {
+            // Inserted only if there is none, so that it never replaces a real description.
+            let row = serde_json::json!({ "dataset_id": id });
+            return db
+                .insert(&self.schema, "dataset_description", &row)
+                .with_context(|| {
+                    format!("inserting synthesized dataset_description for {dataset_id}")
+                });
+        };
+        if let Value::Object(ref mut map) = description {
+            map.insert("dataset_id".to_string(), id);
+        }
+        // Replace rather than defer to whatever is stored (the `eh-04` follow-up). A
+        // dataset's description is re-read on every index run, so first-writer-wins meant a
+        // re-index kept a stale row: a `dataset_description.json` added or corrected since
+        // the first run never reached the catalog. It matters more now that a dataset can
+        // have several roots, since every one of them re-states this row.
+        db.insert_or_replace(&self.schema, "dataset_description", &description)
+            .with_context(|| format!("inserting dataset_description for {dataset_id}"))
+    }
+
+    /// Index one part of the dataset: read its files, and write everything about them except the
+    /// rows of the keyed tables. `part` is where they are in [`Self::walked`], and `indexed_before`
+    /// whether an earlier run may have registered them already.
+    ///
+    /// The registry is written first, because other tables have foreign keys to it, and because
+    /// the status of a file that could not be read is an UPDATE of its row there. Inheritance
+    /// comes after that, because a merged sidecar row cannot be built until every sidecar that
+    /// might apply has been read. The recordings come last: their columns are named by those
+    /// sidecars, or by the channels tables that the tabular flush wrote.
+    async fn index_part(
+        &mut self,
+        db: &BidsDb,
+        dataset_id: &str,
+        part: Range<usize>,
+        indexed_before: bool,
+    ) -> Result<()> {
+        let files = self.walked[part.clone()].to_vec();
+        if let Some(stats) = self.stats.get(part) {
+            self.part.file_stats = files
+                .iter()
+                .zip(stats)
+                .filter_map(|(p, st)| Some((p.to_string_lossy().into_owned(), (*st)?)))
+                .collect();
+        }
+
+        // Concurrently prefetch the file contents the serial pass will read —
+        // JSON sidecars (full) and TSV headers (first 64 KiB). On a network
+        // filesystem these are per-file round-trips; reading them with bounded
+        // concurrency overlaps the latency instead of paying it one file at a time.
+        // Warm local disk sees a negligible change.
+        {
+            let _t = timing::scope(Phase::Prefetch);
+            self.prefetch_contents(&files).await;
+        }
+
+        // Starts after the prefetch, so `process` is the serial pass alone.
+        let process_phase = timing::scope(Phase::Process);
+        for path in &files {
+            self.process_file(path, db, dataset_id).await?;
+        }
+
+        // The prefetch caches are dead once the pass is done: every reader of
+        // `content_cache`/`tabular_header` is inside it. Those readers take their entry
+        // rather than copying it (see `take_cached`), so this drops only what nothing took.
+        self.part.content_cache = HashMap::new();
+        self.part.tabular_header = HashMap::new();
+
+        // A metadata-only derivative (MRIQC's IQM sidecars, …) ships no data file for its
+        // records, so promote those sidecars to data files before anything is written. Runs
+        // here because orphanhood is decided against every data file that the sidecar could
+        // describe, and the registry write below folds `imaging_files` in — the
+        // promoted file's row must be settled first.
+        self.promote_orphan_sidecars();
+
+        // The registry, before any table that points at it (docs/adr/0006) — including the
+        // batched tabular flush below.
         //
-        // It used to be seeded with a row per discovered data file, so that sidecars and
-        // associations had a referent to point at. That reason is gone: they point at
-        // `file_registry`, which holds every file whether or not a `scans.tsv` mentions it. The
-        // seeding survived the split only as habit, and it made `scans` claim to describe
-        // acquisitions it knew nothing about — 80 all-NULL rows on `ds001`, which ships no
-        // `scans.tsv` at all.
+        // Fatal, not a warning. Every table below points at the registry, so a run that
+        // failed to write it has produced no catalog at all — and swallowing the error
+        // let that run go on to print "Conversion complete!" and exit 0. Returning here
+        // drops the ingest transaction instead, leaving the catalog as it was.
+        let registry_rows = self.registry_rows(dataset_id);
+        let written = if indexed_before {
+            db.replace_registry_rows(&self.schema, &registry_rows)
+        } else {
+            db.append_rows(&self.schema, "file_registry", &registry_rows)
+        };
+        written.with_context(|| {
+            format!(
+                "writing {} file registry rows for {dataset_id}",
+                registry_rows.len()
+            )
+        })?;
+        drop(registry_rows);
 
-        drop(finalize_phase);
-        let inherit_phase = timing::scope(Phase::Inherit);
+        // Rows for the subjects and sessions that the part's paths name. Those that a
+        // `participants.tsv`/`_sessions.tsv` supplies replace them at the end of the run.
+        self.flush_implicit_entities(db)?;
 
-        println!(
-            "Applying BIDS inheritance for {} imaging files...",
-            self.imaging_files.len()
-        );
-        // Inheritance merges the JSON sidecars already collected in memory during
-        // the walk (`process_json_file`) — it never re-reads them from disk. This
-        // matches the tree-based reference resolver exactly (verified row-for-row
-        // across the whole `bids-examples` corpus) and is the single path for every
-        // backend, so a shared sidecar is read once regardless of how many imaging
-        // files inherit it.
-        self.apply_inheritance_collected(db)?;
+        // Ingest the deferred per-row tabular files in header-grouped batches, now that all of
+        // them are collected.
+        {
+            let _t = timing::scope(Phase::TabularReadCsv);
+            let pending = std::mem::take(&mut self.part.pending_tabular);
+            self.flush_tabular(db, dataset_id, &pending)?;
+        }
+        // The adapter readers' rows, deferred for the same reason.
+        self.flush_reader_rows(db)?;
+        self.flush_matrix(db).await?;
+        drop(process_phase);
 
-        drop(inherit_phase);
-        let flush_phase = timing::scope(Phase::Flush);
+        {
+            let _t = timing::scope(Phase::Finalize);
+            self.write_associations(db, dataset_id)?;
+            self.write_gradients(db)?;
+        }
+
+        {
+            let _t = timing::scope(Phase::Inherit);
+            // Inheritance merges the JSON sidecars already collected in memory during
+            // the pass (`process_json_file`) — it never re-reads them from disk. This
+            // matches the tree-based reference resolver exactly (verified row-for-row
+            // across the whole `bids-examples` corpus) and is the single path for every
+            // backend, so a shared sidecar is read once regardless of how many imaging
+            // files inherit it.
+            self.apply_inheritance_collected(db)?;
+        }
 
         // Ingest the deferred headerless recordings now that every sidecar and
         // channels file is available (their columns come from those).
-        self.flush_recordings(db).await?;
+        let _t = timing::scope(Phase::Flush);
+        self.flush_recordings(db).await
+    }
 
-        drop(flush_phase);
-
-        if let Some(cleared) = cleared {
-            let _t = timing::scope(Phase::Finalize);
-            self.report_removed_rows(&db.rows_not_replaced(cleared)?);
+    /// Write the links between the part's files and those that belong with them: what sidecars
+    /// name in `IntendedFor`, plus the schema's structural associations (events↔bold,
+    /// bval/bvec↔dwi, channels↔eeg, …) resolved via the shared `bids_schema` resolver, plus the
+    /// same for the files that a term map named.
+    fn write_associations(&mut self, db: &BidsDb, dataset_id: &str) -> Result<()> {
+        let mut associations = std::mem::take(&mut self.part.intended_for);
+        {
+            let _t = timing::scope(Phase::Associations);
+            associations.extend(self.resolve_structural_associations(dataset_id));
+            associations.extend(self.resolve_projected_associations(dataset_id));
         }
+        timing::count(Counter::Associations, associations.len() as u64);
 
-        Ok(())
+        // Two sidecar entries can name one target, and the table takes a link once. No other row
+        // is in the way: one end of a link is in this part, and a re-index has cleared those of
+        // earlier runs (see `BidsDb::clear_files`).
+        fn primary_key(link: &FileAssociation) -> (Uuid, &str, &str) {
+            (
+                link.source_file_id,
+                &link.target_file_path,
+                &link.assoc_type,
+            )
+        }
+        associations.sort_unstable_by(|a, b| primary_key(a).cmp(&primary_key(b)));
+        associations.dedup_by(|a, b| primary_key(a) == primary_key(b));
+
+        // Fatal, like the registry: a link that is lost leaves nothing in the catalog to say so.
+        let _t = timing::scope(Phase::Writes);
+        db.append_file_associations(&associations)
+            .with_context(|| format!("writing {} file associations", associations.len()))
+    }
+
+    /// Write the part's gradient payloads, keyed by the gradient file itself.
+    ///
+    /// No lookup and no pairing: the path is a registered file by construction, so nothing can be
+    /// skipped for naming an image that does not exist, and a `.bval` shipped without its `.bvec`
+    /// (or either half inherited from a different level) is stored rather than dropped.
+    /// Which images they describe is `file_associations`' answer, and the `diffusion`
+    /// view's (docs/adr/0003).
+    ///
+    /// `(file_id, row_idx)` is unique, as the tables need it to be: `pending_gradients` takes one
+    /// entry per walked gradient file and the walk yields a path once.
+    fn write_gradients(&self, db: &BidsDb) -> Result<()> {
+        let mut bvals: Vec<BvalFile<'_>> = Vec::new();
+        let mut bvecs: Vec<BvecFile<'_>> = Vec::new();
+        for (dataset, path, gradient) in &self.part.pending_gradients {
+            let file_id = self.file_key(dataset, path);
+            match gradient {
+                PendingGradient::Bvals(b) => bvals.push((file_id, b)),
+                PendingGradient::Bvecs(x, y, z) => bvecs.push((file_id, x, y, z)),
+            }
+        }
+        let _t = timing::scope(Phase::Writes);
+        // Fatal, unlike the tabular flush's per-file tolerance: a failed tabular file is
+        // still recorded, with `status = "failed"`, so the catalog says the rows are
+        // missing. Gradients have no such bookkeeping — a swallowed error here is a file
+        // whose values are simply absent, indistinguishable from one that never had any.
+        db.append_bvals(&bvals)
+            .with_context(|| format!("writing b-values for {} gradient files", bvals.len()))?;
+        db.append_bvecs(&bvecs)
+            .with_context(|| format!("writing b-vectors for {} gradient files", bvecs.len()))
     }
 
     /// Say which rows a re-index removed without writing any for the same files again.
@@ -1449,7 +1669,12 @@ impl BidsParser {
         }
         eprintln!("Removed old rows that this run did not replace:");
         for r in removed {
-            eprintln!("  {}: {} row(s) of {} file(s)", r.table, r.rows, r.files);
+            // Only an adapter's descriptions are of no file.
+            if r.files == 0 {
+                eprintln!("  {}: {} label(s) that no file has now", r.table, r.rows);
+            } else {
+                eprintln!("  {}: {} row(s) of {} file(s)", r.table, r.rows, r.files);
+            }
         }
         let unknown: Vec<&str> = removed
             .iter()
@@ -1467,15 +1692,17 @@ impl BidsParser {
 
     /// Build one merged-sidecar row: the merged metadata as `other_data`, plus each
     /// field also flattened to its own column (schema-known fields get typed
-    /// columns). `None` when `merged` is empty. Collected and bulk-inserted via the
-    /// Appender (`sidecars` is very wide and carries the generated columns, so a
-    /// per-row INSERT is especially slow).
+    /// columns). `None` when `merged` is empty. Written through the Appender, because
+    /// `sidecars` is very wide and a per-row INSERT is especially slow.
     ///
     /// When the ingestion policy scopes `undeclared: catalog` onto this file, only the
     /// fields with dedicated columns are kept — the sidecar on disk stays the record of
     /// the rest. fMRIPrep's `desc-confounds_timeseries.json` is the case that motivates
     /// it: a 366 KB column dictionary describing ~2,200 confound regressors, one per
     /// BOLD run, and 100% of the sidecar JSON bytes in a real derivatives catalog.
+    ///
+    /// `projected` is what a term map said of the file, if one named it. What the policy and the
+    /// schema ask about such a file is answered from that, and for any other from its path.
     ///
     /// The filter has to happen *here*, on the flatten loop, not by dropping the
     /// `other_data` insert below: [`Schema::row_values`] treats `other_data` as one of
@@ -1485,6 +1712,7 @@ impl BidsParser {
         &self,
         dataset_id: &str,
         file_path: &str,
+        projected: Option<&FileFacts>,
         merged: serde_json::Map<String, Value>,
     ) -> Option<Value> {
         if merged.is_empty() {
@@ -1497,21 +1725,27 @@ impl BidsParser {
         let ingestion = self.schema.ingestion();
         let sidecar = Value::Null;
         let keep_undeclared = if ingestion.undeclared_needs_context("sidecars") {
-            let (suffix, extension) = split_suffix_ext(file_path);
-            let datatype = self.datatype_dir_in_path(file_path);
             // BIDS selector paths are dataset-relative with a leading slash.
             let path_with_slash = format!("/{file_path}");
-            ingestion.undeclared_for(
-                "sidecars",
-                &FileContext {
-                    path: &path_with_slash,
-                    datatype: datatype.as_deref(),
-                    suffix: Some(&suffix),
-                    extension: Some(&extension),
-                    sidecar: &sidecar,
-                    dataset_type: self.dataset_type.as_deref(),
-                },
-            )
+            let dataset_type = self.dataset_type.as_deref();
+            if let Some(facts) = projected {
+                let context = projected_context(&path_with_slash, facts, dataset_type);
+                ingestion.undeclared_for("sidecars", &context)
+            } else {
+                let (suffix, extension) = split_suffix_ext(file_path);
+                let datatype = self.datatype_dir_in_path(file_path);
+                ingestion.undeclared_for(
+                    "sidecars",
+                    &FileContext {
+                        path: &path_with_slash,
+                        datatype: datatype.as_deref(),
+                        suffix: Some(&suffix),
+                        extension: Some(&extension),
+                        sidecar: &sidecar,
+                        dataset_type,
+                    },
+                )
+            }
         } else {
             ingestion.undeclared_for("sidecars", &FileContext::default())
         } == Undeclared::Store;
@@ -1528,7 +1762,9 @@ impl BidsParser {
         // metadata-heavy dataset.
         let mut sidecar_entry = merged;
         // Before the filter, which knows the fields by their columns' names.
-        self.schema.senses().rekey(file_path, &mut sidecar_entry);
+        self.schema
+            .senses()
+            .rekey(file_path, projected, &mut sidecar_entry);
         if !keep_undeclared {
             sidecar_entry.retain(|k, _| self.schema.declares("sidecars", k));
         }
@@ -1562,6 +1798,7 @@ impl BidsParser {
         // Structural candidates first: a template — no subject, or outside a datatype
         // directory — can never be promoted, so an ordinary dataset usually stops here.
         let candidates: Vec<usize> = self
+            .part
             .sidecars
             .iter()
             .enumerate()
@@ -1577,6 +1814,7 @@ impl BidsParser {
         let promoted: Vec<ImagingFile> = {
             // Parse each data file's name once…
             let facts: Vec<DataFileFacts> = self
+                .part
                 .imaging_files
                 .iter()
                 .map(|f| {
@@ -1593,7 +1831,7 @@ impl BidsParser {
             // orphan check is a lookup rather than a scan (see `DataFilesByDir`).
             let mut by_dir: DataFilesByDir = HashMap::new();
             for (i, f) in facts.iter().enumerate() {
-                let dir = Path::new(&self.imaging_files[i].file_path)
+                let dir = Path::new(&self.part.imaging_files[i].file_path)
                     .parent()
                     .unwrap_or_else(|| Path::new(""));
                 for ancestor in dir.ancestors() {
@@ -1605,123 +1843,180 @@ impl BidsParser {
             }
             candidates
                 .into_iter()
-                .filter(|&i| !describes_a_data_file(&self.sidecars[i], &by_dir, &facts))
+                .filter(|&i| !describes_a_data_file(&self.part.sidecars[i], &by_dir, &facts))
                 .map(|i| ImagingFile {
-                    dataset_id: self.sidecars[i].dataset_id.clone(),
-                    file_path: self.sidecars[i].file_path.clone(),
+                    dataset_id: self.part.sidecars[i].dataset_id.clone(),
+                    file_path: self.part.sidecars[i].file_path.clone(),
                     projected: None,
                 })
                 .collect()
         };
 
-        if !promoted.is_empty() {
-            println!(
-                "Promoting {} metadata-only record(s): sidecars whose data file this dataset does not ship.",
-                promoted.len()
-            );
-            self.imaging_files.extend(promoted);
-        }
+        self.part.promoted = promoted.len();
+        self.part.imaging_files.extend(promoted);
     }
 
     /// BIDS inheritance for the `sidecars` table, merging the JSON sidecars already
-    /// collected in memory during the walk — no disk re-read. Sidecars are keyed by
+    /// collected in memory — no disk re-read. Sidecars are keyed by
     /// `(dataset_id, suffix, directory)` with an entity-subset match, and visited
     /// ancestor-directory order so a nearer (deeper) sidecar overrides. This is the
     /// sole inheritance path (local and S3); it reproduces the tree-based reference
     /// resolver row-for-row across the corpus.
     ///
+    /// A file that a term map named inherits nothing, and has the metadata of its own `.json`
+    /// ([`own_metadata`]).
+    ///
     /// Errors rather than warning if the write fails: these rows are the dataset's
     /// metadata, and a run that lost them has not produced the catalog it reports.
     fn apply_inheritance_collected(&self, db: &BidsDb) -> Result<()> {
-        timing::count(Counter::ImagingFiles, self.imaging_files.len() as u64);
-        timing::count(Counter::Sidecars, self.sidecars.len() as u64);
-        let index = SidecarIndex::new(&self.sidecars);
-        let mut rows: Vec<Value> = Vec::new();
+        timing::count(Counter::ImagingFiles, self.part.imaging_files.len() as u64);
+        let sidecars = self.part.sidecars.len() + self.part.projected_sidecars.len();
+        timing::count(Counter::Sidecars, sidecars as u64);
+        let index = self.sidecar_index();
+        // By name, for the files that a term map named. Most ingests have none.
+        let by_name: HashMap<&str, &serde_json::Map<String, Value>> = if self
+            .part
+            .imaging_files
+            .iter()
+            .any(|f| f.projected.is_some())
+        {
+            self.sidecars_by_name()
+        } else {
+            HashMap::new()
+        };
+        // Each row is written when it is made. All of them together are larger than the sidecars
+        // they come from, because every file that inherits a sidecar has its own copy.
+        //
+        // No row is in the way: a file is in one part, and a re-index has cleared the rows of
+        // earlier runs (see `BidsDb::clear_files`).
+        //
+        // The appender is opened for the first row. That takes 10 ms, the table having so many
+        // columns, and it fails if the catalog's table lacks one of them, which does not matter to
+        // a dataset without metadata.
+        let mut rows: Option<RowAppender<'_>> = None;
         // Reused across files rather than reallocated per file.
         let mut scratch: Vec<usize> = Vec::new();
-        // Split from the append below: the two are different kinds of work — merging
-        // and shaping happen in Rust, appending happens inside DuckDB — and which of
-        // them dominates decides where a fix goes.
-        let merge_phase = timing::scope(Phase::InheritMerge);
-        for img_file in &self.imaging_files {
-            // Extract entities and suffix from imaging file
-            let file_name = img_file.file_path.split('/').next_back().unwrap();
-            let img_parts = read_entities(file_name);
+        for img_file in &self.part.imaging_files {
+            // Split from the append below: the two are different kinds of work — merging
+            // and shaping happen in Rust, appending happens inside DuckDB — and which of
+            // them dominates decides where a fix goes.
+            let merge_phase = timing::scope(Phase::InheritMerge);
+            let (metadata, facts) = if let Some(projected) = &img_file.projected {
+                let Some((metadata, facts)) =
+                    own_metadata(&img_file.file_path, projected, &by_name)
+                else {
+                    continue;
+                };
+                (metadata, Some(facts))
+            } else {
+                // Extract entities and suffix from imaging file
+                let file_name = img_file.file_path.split('/').next_back().unwrap();
+                let img_parts = read_entities(file_name);
 
-            let merged_metadata = index.merged(
-                &img_file.dataset_id,
-                &img_file.file_path,
-                &img_parts.suffix,
-                &img_parts.entities,
-                &mut scratch,
-            );
+                let merged_metadata = index.merged(
+                    &img_file.dataset_id,
+                    &img_file.file_path,
+                    &img_parts.suffix,
+                    &img_parts.entities,
+                    &mut scratch,
+                );
+                (merged_metadata, None)
+            };
             // How much metadata inheritance actually moves, which the row count alone
             // does not say: a dataset whose sidecars carry ten keys and one whose
             // sidecars carry three hundred look identical by row count.
-            timing::count(Counter::MergedKeys, merged_metadata.len() as u64);
+            timing::count(Counter::MergedKeys, metadata.len() as u64);
 
-            if let Some(row) =
-                self.build_sidecar_row(&img_file.dataset_id, &img_file.file_path, merged_metadata)
-            {
-                rows.push(row);
+            let row = self.build_sidecar_row(
+                &img_file.dataset_id,
+                &img_file.file_path,
+                facts.as_ref(),
+                metadata,
+            );
+            drop(merge_phase);
+            if let Some(row) = row {
+                let _t = timing::scope(Phase::InheritAppend);
+                let rows = match &mut rows {
+                    Some(rows) => rows,
+                    None => rows.insert(db.row_appender(&self.schema, "sidecars")?),
+                };
+                rows.append(&row)
+                    .with_context(|| format!("writing the metadata of {}", img_file.file_path))?;
             }
         }
-        drop(merge_phase);
-        let _append_phase = timing::scope(Phase::InheritAppend);
-        // Upserted, not appended, so that the write does not depend on a re-index having cleared
-        // these rows (see `BidsDb::clear_files`). A file's metadata can change without its path
-        // changing, so a row already present has to be replaced rather than skipped.
-        //
-        // Delete-then-insert, the only table that uses it: at about 450 columns `sidecars` is
-        // wide enough for `INSERT OR REPLACE` to dominate the write, and no foreign key points
-        // at it (see `Upsert::DeleteThenInsert`).
-        db.upsert_rows(&self.schema, "sidecars", Upsert::DeleteThenInsert, &rows)
-            .with_context(|| format!("writing {} sidecars rows", rows.len()))
+        let _t = timing::scope(Phase::InheritAppend);
+        rows.map_or(Ok(()), RowAppender::finish)
+    }
+
+    /// The sidecars that can apply to a file of the part: its own, and those above it.
+    fn sidecar_index(&self) -> SidecarIndex<'_> {
+        SidecarIndex::new(self.above.sidecars.iter().chain(&self.part.sidecars))
+    }
+
+    /// Every sidecar of the part by its path without the extension, whichever way it was named.
+    fn sidecars_by_name(&self) -> HashMap<&str, &serde_json::Map<String, Value>> {
+        let bids_named = self
+            .part
+            .sidecars
+            .iter()
+            .filter_map(|s| Some((s.file_path.strip_suffix(".json")?, s.content.as_object()?)));
+        self.part
+            .projected_sidecars
+            .iter()
+            .map(|(name, metadata)| (name.as_str(), metadata))
+            .chain(bids_named)
+            .collect()
     }
 
     /// Read, with bounded concurrency, the file bodies and TSV headers the serial
-    /// passes will consume, into [`Self::content_cache`] / [`Self::tabular_header`],
+    /// pass will consume, into [`Collected::content_cache`] / [`Collected::tabular_header`],
     /// so a network filesystem's per-file latency is overlapped rather than paid one
     /// round-trip at a time.
     ///
     /// A file's body is read either by Rust or by DuckDB; we prefetch every body Rust
     /// reads. Full bodies (→ `content_cache`): JSON sidecars, `.bval`/`.bvec` (the
-    /// `diffusion` reader), and adapter `read`-disposition files (`fs_stats`/…) — see
-    /// [`Self::body_read_in_rust`]. A `.tsv` body is DuckDB's (`read_csv`), so only
-    /// its header is prefetched (→ `tabular_header`). Failed reads are left uncached —
-    /// the consuming pass falls back to a direct read (and handles the error there).
-    async fn prefetch_contents(
-        &mut self,
-        dataset_description: &[std::path::PathBuf],
-        other_files: &[std::path::PathBuf],
-    ) {
-        use futures::stream::StreamExt;
+    /// `diffusion` reader), and adapter `read`-disposition files (`fs_stats`/…) with the
+    /// siblings their readers ask for (→ `siblings`) — see
+    /// [`Self::read_in_rust`]. A `.tsv` body is DuckDB's (`read_csv`), so only
+    /// its header is prefetched (→ `tabular_header`), or for a keyed table not even that
+    /// ([`Self::flush_keyed_tabular`]). A body that cannot be read is left uncached: the
+    /// consuming pass reads it directly, and handles the error there. A header that cannot be
+    /// read is not asked for again.
+    async fn prefetch_contents(&mut self, files: &[PathBuf]) {
         // The data dial: bounded so a huge dataset cannot open thousands of sockets at once,
         // and tunable because the ceiling that helps on one filesystem hurts on another.
         let concurrency = crate::concurrency::data();
 
-        let rel = |p: &std::path::PathBuf| p.to_string_lossy().to_string();
-        // Full-body reads: JSON (sidecars + dataset_description), plus every other
-        // file whose body a pass reads in Rust (`.bval`/`.bvec` and adapter `read`
-        // files, decided by `body_read_in_rust`).
-        let body_paths: Vec<String> = dataset_description
+        let mut body_paths: Vec<String> = Vec::new();
+        for path in files.iter().map(|p| p.to_string_lossy()) {
+            let Some(mut siblings) = self.read_in_rust(&path) else {
+                continue;
+            };
+            // A reader asks for ones that its producer may not have written, and a failed read of
+            // each would cost a round trip.
+            siblings.retain(|sibling| parts::contains(&self.walked, sibling));
+            if !siblings.is_empty() {
+                body_paths.extend(siblings.iter().cloned());
+                self.part.siblings.insert(path.to_string(), siblings);
+            }
+            body_paths.push(path.into_owned());
+        }
+        // Header candidates: uncompressed `.tsv` (`.tsv.gz` is never read here).
+        let tsv_files: Vec<(String, Option<FileStat>)> = files
             .iter()
-            .chain(other_files.iter())
+            .map(|p| p.to_string_lossy())
+            .filter(|p| p.ends_with(".tsv"))
             .filter(|p| {
-                p.extension().is_some_and(|e| e == "json")
-                    || self.body_read_in_rust(&p.to_string_lossy())
+                self.table_of(p)
+                    .is_none_or(|spec| spec.identity == RowIdentity::PerRow)
             })
-            .map(rel)
-            .collect();
-        // Header candidates: uncompressed `.tsv` (per-row files sniff a header;
-        // `.tsv.gz` is never read here).
-        let tsv_paths: Vec<String> = other_files
-            .iter()
-            .filter(|p| p.to_string_lossy().ends_with(".tsv"))
-            .map(rel)
+            .map(|p| {
+                let stat = self.part.file_stats.get(&*p).copied();
+                (p.into_owned(), stat)
+            })
             .collect();
 
-        let (body_res, hdr_res) = {
+        let (body_res, headers) = {
             let fs = &self.fs;
             let body_fut = futures::stream::iter(body_paths)
                 .map(|p| async move {
@@ -1730,92 +2025,114 @@ impl BidsParser {
                 })
                 .buffer_unordered(concurrency)
                 .collect::<Vec<_>>();
-            let hdr_fut = futures::stream::iter(tsv_paths)
-                .map(|p| async move {
-                    let h = fs
-                        .read_head(Path::new(&p), 64 * 1024)
-                        .await
-                        .ok()
-                        .and_then(|c| tsv_header_from_line(c.split('\n').next().unwrap_or("")));
-                    (p, h)
-                })
-                .buffer_unordered(concurrency)
-                .collect::<Vec<_>>();
-            futures::join!(body_fut, hdr_fut)
+            futures::join!(body_fut, self.read_headers(tsv_files))
         };
 
         for (p, c) in body_res {
             if let Some(c) = c {
                 timing::count(Counter::BodiesRead, 1);
-                self.content_cache.insert(p, c);
+                self.part.content_cache.insert(p, c);
             }
         }
-        for (p, h) in hdr_res {
-            timing::count(Counter::HeadsRead, 1);
-            self.tabular_header.insert(p, h);
+        self.part.tabular_header = headers;
+    }
+
+    /// The column names in the header of each of these TSVs, by its path. They are read side by
+    /// side. `None` is for a file that has no header, or that cannot be read.
+    async fn read_headers(
+        &self,
+        files: Vec<(String, Option<FileStat>)>,
+    ) -> HashMap<String, Option<Vec<String>>> {
+        timing::count(Counter::HeadsRead, files.len() as u64);
+        futures::stream::iter(files)
+            .map(|(path, stat)| async move {
+                let head = self.fs.read_head(Path::new(&path), 64 * 1024, stat).await;
+                let header = head
+                    .ok()
+                    .and_then(|c| tsv_header_from_line(c.split('\n').next().unwrap_or("")));
+                (path, header)
+            })
+            .buffer_unordered(crate::concurrency::data())
+            .collect()
+            .await
+    }
+
+    /// What [`Self::read_headers`] finds in one file of the part.
+    async fn read_header(&self, rel_path: &str) -> Option<Vec<String>> {
+        let stat = self.part.file_stats.get(rel_path).copied();
+        let mut read = self.read_headers(vec![(rel_path.to_string(), stat)]).await;
+        read.remove(rel_path).flatten()
+    }
+
+    /// Whether a pass reads this file's body **in Rust** (so [`Self::prefetch_contents`]
+    /// should cache it): `None` if not, and otherwise the other files that it wants with it.
+    ///
+    /// Rust reads the JSON sidecars, `.bval`/`.bvec` (the native `diffusion` reader), and the
+    /// term-map adapter files that the ingestion schema classifies as `read` by a
+    /// [`ContentReader`] (`fs_stats`) — mirroring [`Self::ingest_projected`]. Only the last of
+    /// these can ask for other files ([`ContentReader::siblings`]). `.tsv` bodies are DuckDB's, as
+    /// are the bodies of the `matrix` engine's files.
+    fn read_in_rust(&self, rel_path: &str) -> Option<Vec<String>> {
+        // The descriptions have been read already (`read_descriptions`).
+        let is_sidecar = rel_path.ends_with(".json") && !is_description(rel_path);
+        let Some((_, facts)) = self.project(rel_path) else {
+            let read = is_sidecar || rel_path.ends_with(".bval") || rel_path.ends_with(".bvec");
+            return read.then(Vec::new);
+        };
+        let leading = format!("/{rel_path}");
+        let rule = self.schema.ingestion().classify(&projected_context(
+            &leading,
+            &facts,
+            self.dataset_type.as_deref(),
+        ));
+        match rule.map(|rule| (rule.disposition, rule.reader.as_deref())) {
+            Some((Disposition::Ignore, _)) | Some((Disposition::Read, Some(MATRIX_READER))) => None,
+            Some((Disposition::Read, reader)) => Some(
+                reader
+                    .and_then(|name| self.readers.get(name))
+                    .map(|reader| reader.siblings(rel_path))
+                    .unwrap_or_default(),
+            ),
+            Some((Disposition::Catalog, _)) | None => is_sidecar.then(Vec::new),
         }
     }
 
-    /// Whether a pass reads this file's body **in Rust** (so [`prefetch_contents`]
-    /// should cache it). True for `.bval`/`.bvec` (the native `diffusion` reader) and
-    /// for term-map adapter files the ingestion schema classifies as `read` by a
-    /// [`ContentReader`] (`fs_stats`) — mirroring [`Self::ingest_projected`]. JSON is
-    /// decided by the caller; `.tsv` bodies are DuckDB's and return false here, as do
-    /// the bodies of the `matrix` engine's files, which DuckDB opens for itself.
-    ///
-    /// `dataset_type` isn't known until `dataset_description.json` is processed (after
-    /// prefetch), so it's passed as `None`; the diffusion (`extension`) and adapter
-    /// (`suffix`) `read` rules don't reference it, and a misclassification only
-    /// forgoes a prefetch — the pass still does a direct read.
-    fn body_read_in_rust(&self, rel_path: &str) -> bool {
-        if rel_path.ends_with(".bval") || rel_path.ends_with(".bvec") {
-            return true;
-        }
-        if self.term_maps.is_empty() {
-            return false;
-        }
-        let Some(facts) = self.term_maps.iter().find_map(|tm| tm.classify(rel_path)) else {
-            return false;
-        };
-        let leading = format!("/{rel_path}");
-        let null = Value::Null;
-        let ctx = FileContext {
-            path: &leading,
-            datatype: facts.datatype.as_deref(),
-            suffix: facts.suffix.as_deref(),
-            extension: facts.extension.as_deref(),
-            sidecar: &null,
-            dataset_type: None,
-        };
-        let Some(rule) = self.schema.ingestion().classify(&ctx) else {
-            return false;
-        };
-        rule.disposition == Disposition::Read && rule.reader.as_deref() != Some(MATRIX_READER)
+    /// What the first term map that knows a path says of the file, and the position of that map in
+    /// [`Self::term_maps`].
+    fn project(&self, rel_path: &str) -> Option<(usize, FileFacts)> {
+        self.term_maps
+            .iter()
+            .enumerate()
+            .find_map(|(i, term_map)| Some((i, term_map.classify(rel_path)?)))
+    }
+
+    /// The `desc` labels on this run's files that a term map explains, each with what it means.
+    fn explained_labels(&self) -> Vec<(String, String)> {
+        let explained: BTreeSet<(String, String)> = self
+            .term_maps
+            .iter()
+            .zip(&self.desc_labels)
+            .flat_map(|(term_map, labels)| {
+                labels.iter().filter_map(|label| {
+                    let description = term_map.descriptions().get(label)?;
+                    Some((label.clone(), description.to_string()))
+                })
+            })
+            .collect();
+        explained.into_iter().collect()
     }
 
     /// The file's content from the concurrent prefetch, or a direct read if it
     /// wasn't prefetched. `rel` is the dataset-relative key the prefetch used.
     ///
-    /// Leaves the entry in the cache, so use it only where the body is read more than once
-    /// (`dataset_description.json` is, by the id pass and then by the insert pass). Everywhere
-    /// else prefer [`Self::take_cached`], which does not copy the body.
-    async fn read_cached(&self, path: &Path, rel: &str) -> Result<String> {
-        match self.content_cache.get(rel) {
-            Some(c) => Ok(c.clone()),
-            None => Ok(self.fs.read_to_string(path).await?),
-        }
-    }
-
-    /// Like [`Self::read_cached`], but *moves* the body out of the cache.
-    ///
-    /// For the single-consumer cases — a JSON sidecar, a `.bval`/`.bvec`, an adapter file — the
-    /// body is parsed once and dropped, so cloning it out of the cache copies a whole file for
-    /// nothing. Sidecars are not always small (a converter can attach megabytes of per-slice
-    /// DICOM metadata to one `_bold.json`), and the copies are live at the same time as the
-    /// originals. Moving also lets the cache drain as the passes advance, rather than every body
-    /// staying resident until the passes finish and the caches are released.
+    /// *Moves* the body out of the cache. It is parsed once and dropped, so cloning it out of the
+    /// cache would copy a whole file for nothing. Sidecars are not always small (a converter can
+    /// attach megabytes of per-slice DICOM metadata to one `_bold.json`), and the copies would be
+    /// live at the same time as the originals. Moving also lets the cache drain as the pass
+    /// advances, rather than every body staying resident until the pass finishes and the caches
+    /// are released.
     async fn take_cached(&mut self, path: &Path, rel: &str) -> Result<String> {
-        match self.content_cache.remove(rel) {
+        match self.part.content_cache.remove(rel) {
             Some(c) => Ok(c),
             None => Ok(self.fs.read_to_string(path).await?),
         }
@@ -1857,7 +2174,8 @@ impl BidsParser {
             // Deferred, not written here. A duplicate (e.g. from participants.tsv) is still a
             // no-op — `flush_implicit_entities` writes with `INSERT OR IGNORE`, the batched
             // form of the `WHERE NOT EXISTS` guard this used to rely on.
-            self.pending_participants
+            self.part
+                .pending_participants
                 .push(Value::Object(participant_data));
         }
 
@@ -1876,7 +2194,7 @@ impl BidsParser {
                 session_data.insert("participant_id".to_string(), Value::String(pid.clone()));
 
                 // Duplicate is a no-op via the same guard.
-                self.pending_sessions.push(Value::Object(session_data));
+                self.part.pending_sessions.push(Value::Object(session_data));
             }
         }
         Ok(())
@@ -1894,12 +2212,10 @@ impl BidsParser {
 
         // Standardized non-BIDS files (FreeSurfer, …) are recognized by a term map and
         // handled by the schema-driven ingestion path — they never fall through to BIDS
-        // processing (a term map never claims a BIDS-named file). Consulted only when a term
-        // map is configured, so an ordinary BIDS ingest pays one `is_empty()` check per file.
-        if !self.term_maps.is_empty()
-            && let Some(facts) = self.term_maps.iter().find_map(|tm| tm.classify(rel_path))
-        {
-            self.ingest_projected(db, dataset_id, rel_path, path, facts)
+        // processing (a term map never claims a BIDS-named file). An ordinary BIDS ingest has no
+        // term map to ask.
+        if let Some((term_map, facts)) = self.project(rel_path) {
+            self.ingest_projected(db, dataset_id, path, term_map, facts)
                 .await?;
             return Ok(());
         }
@@ -1926,16 +2242,12 @@ impl BidsParser {
         // Both still earn a registry row under their own path — which is the whole point of
         // the registry, since `sidecars` is keyed by the *data file* a sidecar describes and
         // so leaves the JSON itself unaddressable (docs/adr/0006).
-        if file_name == "dataset_description.json" {
-            self.register(rel_path, None);
-            self.process_dataset_description(path, db, dataset_id)
-                .await?;
-            return Ok(());
-        }
         if file_name.ends_with(".json") {
             self.register(rel_path, None);
-            self.process_json_file(path, db, dataset_id, rel_path, &entities)
-                .await?;
+            if !is_description(rel_path) {
+                self.process_json_file(path, dataset_id, rel_path, &entities)
+                    .await?;
+            }
             return Ok(());
         }
 
@@ -1952,7 +2264,7 @@ impl BidsParser {
         // A data file's registry row comes from `imaging_files` at the flush, so it is not
         // registered here.
         if is_primary_data(&extension, datatype) {
-            self.imaging_files.push(ImagingFile {
+            self.part.imaging_files.push(ImagingFile {
                 dataset_id: dataset_id.to_string(),
                 file_path: rel_path.to_string(), // Use rel_path not file_name
                 projected: None,                 // BIDS-named: its concepts are in the filename
@@ -1966,24 +2278,10 @@ impl BidsParser {
         // (`csv` = the batched tabular ingest, `diffusion` = the bval/bvec accumulator);
         // `catalog` records the file in `file_registry` with its contents
         // left on disk (chiefly compressed continuous recordings, read later with tools
-        // like polars); `ignore` skips it. `datatype` is intentionally not bound here so a
-        // configured adapter's datatype-keyed rules can't claim ordinary BIDS files.
-        let path_with_slash = format!("/{rel_path}");
-        let null = Value::Null;
-        let disposition = {
-            let ctx = FileContext {
-                path: &path_with_slash,
-                datatype: None,
-                suffix: Some(&suffix),
-                extension: Some(&extension),
-                sidecar: &null,
-                dataset_type: self.dataset_type.as_deref(),
-            };
-            self.schema
-                .ingestion()
-                .classify(&ctx)
-                .map(|r| (r.disposition, r.reader.clone()))
-        };
+        // like polars); `ignore` skips it.
+        let disposition = self
+            .companion_rule(rel_path, &suffix, &extension)
+            .map(|r| (r.disposition, r.reader.clone()));
         // `ignore` is the one disposition that yields no registry row: its metaschema text is
         // "neither read nor register it", and a producer uses it to keep files out of the
         // catalog deliberately (FEAT hides `report.html`/`pyfix.log`). Everything else the
@@ -2015,7 +2313,8 @@ impl BidsParser {
             Some((Disposition::Catalog, _)) => {
                 // Left on disk, its registry row marked `on_disk` so queries surface it
                 // (chiefly compressed continuous recordings `*_physio.tsv.gz`).
-                self.walk_status
+                self.part
+                    .walk_status
                     .insert(rel_path.to_string(), TabularStatus::OnDisk);
             }
             Some((Disposition::Ignore, _)) => {}
@@ -2034,7 +2333,7 @@ impl BidsParser {
     /// `promote_orphan_sidecars` and the inheritance pass also read, and are folded into the
     /// registry at the flush by [`Self::registry_rows`].
     fn register(&mut self, rel_path: &str, projected: Option<Value>) {
-        self.registry_extra.push(RegistryEntry {
+        self.part.registry_extra.push(RegistryEntry {
             file_path: rel_path.to_string(),
             projected,
         });
@@ -2045,14 +2344,19 @@ impl BidsParser {
     /// content reader and bulk-inserts the rows (and registers the file); `catalog` registers
     /// the file in `scans` (contents unread, left on disk); `ignore` skips it. Every failure
     /// is non-fatal (logged, then skipped) so one bad file can't poison the ingest txn.
+    ///
+    /// `facts` is what the term map at position `term_map` said of the file.
     async fn ingest_projected(
         &mut self,
         db: &BidsDb,
         dataset_id: &str,
-        rel_path: &str,
         path: &Path,
+        term_map: usize,
         facts: FileFacts,
     ) -> Result<()> {
+        // path from walk() is already relative to dataset root
+        let rel_path = path.to_str().unwrap();
+
         // Register the subject/session the projection found, before the disposition is decided:
         // if a term map recognized a path and read a subject out of it, that subject is in the
         // tree whether or not this particular file earns a `scans` row.
@@ -2065,14 +2369,7 @@ impl BidsParser {
         // The selector context these two questions share. Built once and reused, because
         // evaluating selectors is the expensive part of both and a recon-all tree asks them of
         // thousands of files.
-        let ctx = FileContext {
-            path: &leading,
-            datatype: facts.datatype.as_deref(),
-            suffix: facts.suffix.as_deref(),
-            extension: facts.extension.as_deref(),
-            sidecar: &Value::Null,
-            dataset_type: dataset_type.as_deref(),
-        };
+        let ctx = projected_context(&leading, &facts, dataset_type.as_deref());
         let (disposition, reader) = match self.schema.ingestion().classify(&ctx) {
             Some(rule) => (Some(rule.disposition), rule.reader.clone()),
             // Recognized by a term map but claimed by no ingestion rule — a `recon-all`
@@ -2091,6 +2388,37 @@ impl BidsParser {
             _ => None,
         };
 
+        // A label is explained if some file in the catalog has it, which is every file but the
+        // ignored ones.
+        if disposition != Some(Disposition::Ignore)
+            && let Some(label) = facts.get("desc")
+            && !self.desc_labels[term_map].contains(label)
+        {
+            self.desc_labels[term_map].insert(label.to_string());
+        }
+
+        // A `.json` is neither read into a table nor left alone: it holds the metadata of the
+        // image beside it. So it is registered as a BIDS sidecar is, with no status. Its rule can
+        // still give it to a reader, or ignore it.
+        if rel_path.ends_with(".json")
+            && !matches!(
+                disposition,
+                Some(Disposition::Read) | Some(Disposition::Ignore)
+            )
+        {
+            self.register(rel_path, projected_json(rel_path, &facts));
+            match self.take_cached(path, rel_path).await {
+                Ok(content) => {
+                    if let Value::Object(metadata) = self.parse_sidecar(&content) {
+                        let name = rel_path.trim_end_matches(".json").to_string();
+                        self.part.projected_sidecars.insert(name, metadata);
+                    }
+                }
+                Err(e) => eprintln!("Warning: cannot read {rel_path}: {e}"),
+            }
+            return Ok(());
+        }
+
         // `read` and `catalog` both register the file in the standard `scans` registry,
         // carrying the projection so the registry row answers "what is this file?" the
         // way the term map said it would. Without it a cataloged projected file reaches
@@ -2098,24 +2426,25 @@ impl BidsParser {
         // `datatype` its term map states outright.
         match disposition {
             Some(Disposition::Read | Disposition::Catalog) => {
-                self.imaging_files.push(ImagingFile {
+                self.part.imaging_files.push(ImagingFile {
                     dataset_id: dataset_id.to_string(),
                     file_path: rel_path.to_string(),
-                    projected: projected_json(&facts),
+                    projected: projected_json(rel_path, &facts),
                 });
                 // A cataloged file is deliberately left on disk, contents unread — record
                 // that outcome the way the BIDS-path `catalog` arm does. It is also what
                 // keeps a *cataloged* file distinguishable in the registry from one the
                 // term map merely recognized (disposition `None`, NULL status).
                 if disposition == Some(Disposition::Catalog) {
-                    self.walk_status
+                    self.part
+                        .walk_status
                         .insert(rel_path.to_string(), TabularStatus::OnDisk);
                 }
             }
             // `ignore` is the deliberate opt-out and gets no row at all; a file no rule
             // claimed still belongs in the manifest.
             Some(Disposition::Ignore) => {}
-            None => self.register(rel_path, projected_json(&facts)),
+            None => self.register(rel_path, projected_json(rel_path, &facts)),
         }
 
         let Some(disposition) = disposition else {
@@ -2143,10 +2472,32 @@ impl BidsParser {
             };
             self.ingest_matrix(dataset_id, rel_path, spec, &facts)
                 .await?;
+            self.note_companion(&spec.table, rel_path, &facts);
             // Recorded before the read, which `flush_matrix` defers. A file it then cannot read
             // is downgraded to `failed` there.
-            self.walk_status
+            self.part
+                .walk_status
                 .insert(rel_path.to_string(), TabularStatus::Ingested);
+            return Ok(());
+        }
+
+        // Nor is `diffusion`, whose two tables are not ones a rule of the schema routes to.
+        if reader_name == DIFFUSION_READER {
+            let file_name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+            let read = self
+                .process_diffusion_file(path, db, rel_path, file_name, dataset_id)
+                .await;
+            let status = match read {
+                Ok(()) => {
+                    self.note_companion(gradient_table(file_name), rel_path, &facts);
+                    TabularStatus::Ingested
+                }
+                Err(e) => {
+                    eprintln!("Warning: cannot read the gradients in {rel_path}: {e}");
+                    TabularStatus::Failed
+                }
+            };
+            self.part.walk_status.insert(rel_path.to_string(), status);
             return Ok(());
         }
 
@@ -2157,25 +2508,46 @@ impl BidsParser {
                 return Ok(());
             }
         };
+        let mut siblings: HashMap<String, String> = HashMap::new();
+        for sibling in self.part.siblings.remove(rel_path).unwrap_or_default() {
+            match self.take_cached(Path::new(&sibling), &sibling).await {
+                Ok(content) => {
+                    siblings.insert(sibling, content);
+                }
+                Err(e) => eprintln!("Warning: cannot read {sibling} for {rel_path}: {e}"),
+            }
+        }
         let Some(rdr) = self.readers.get(&reader_name) else {
             eprintln!("Warning: reader `{reader_name}` is not registered; skipping {rel_path}");
             return Ok(());
         };
-        let declared = routed.as_ref().map(|spec| DeclaredTable {
-            table: &spec.table,
-            columns: &spec.columns,
-        });
-        match rdr.read(
-            self.file_key(dataset_id, rel_path),
-            &content,
-            &facts,
-            declared,
-        ) {
+        let file = SourceFile {
+            file_id: self.file_key(dataset_id, rel_path),
+            path: rel_path,
+            content: &content,
+            facts: &facts,
+            declared: routed.as_ref().map(|spec| DeclaredTable {
+                table: &spec.table,
+                columns: &spec.columns,
+            }),
+            siblings: &siblings,
+        };
+        match rdr.read(&file) {
             Ok(batches) => {
                 // Accumulated, not written here. See `flush_reader_table`.
                 let mut ready: Vec<String> = Vec::new();
                 for batch in batches {
+                    if !batch.undeclared.is_empty()
+                        && self.schema.ingestion().undeclared(&batch.table) == Undeclared::Catalog
+                    {
+                        self.part
+                            .reader_undeclared
+                            .entry(batch.table.clone())
+                            .or_default()
+                            .extend(batch.undeclared);
+                    }
                     let pending = self
+                        .part
                         .pending_reader_rows
                         .entry(batch.table.clone())
                         .or_default();
@@ -2187,7 +2559,11 @@ impl BidsParser {
                 for table in ready {
                     self.flush_reader_table(db, &table);
                 }
-                self.walk_status
+                if let Some(spec) = &routed {
+                    self.note_companion(&spec.table, rel_path, &facts);
+                }
+                self.part
+                    .walk_status
                     .insert(rel_path.to_string(), TabularStatus::Ingested);
             }
             Err(e) => eprintln!("Warning: reader `{reader_name}` failed on {rel_path}: {e}"),
@@ -2195,29 +2571,45 @@ impl BidsParser {
         Ok(())
     }
 
-    async fn process_json_file(
-        &mut self,
-        path: &Path,
-        _db: &BidsDb, // db not used here anymore
-        dataset_id: &str,
-        rel_path: &str,
-        entities: &HashMap<String, String>,
-    ) -> Result<()> {
-        let content = self.take_cached(path, rel_path).await?;
-        let mut json_value: Value = serde_json::from_str(&content).unwrap_or(Value::Null);
+    /// Note that the rows of a term-mapped file describe images, if the table they go to says so
+    /// of its rows ([`Describes`](crate::schema::ingestion::Describes)).
+    fn note_companion(&mut self, table: &str, rel_path: &str, facts: &FileFacts) {
+        if let Some(describes) = self.schema.ingestion().describes(table) {
+            self.part.companions.push(Companion {
+                file_path: rel_path.to_string(),
+                association: describes.association.clone(),
+                entities: facts.entities.clone(),
+            });
+        }
+    }
 
-        // Drop the keys the ingestion policy says `sidecars` never stores, here at the
-        // parse rather than at the insert. A key dropped now is never merged for the
-        // files that inherit it, never copied into a row, and never held in memory for
-        // the rest of the run — which is the whole point, since what motivates the
-        // policy is single keys of a few megabytes.
+    /// The content of a `.json` sidecar, without the keys that the ingestion policy says
+    /// `sidecars` never stores. Null if it does not parse.
+    ///
+    /// They are dropped here at the parse rather than at the insert. A key dropped now is never
+    /// merged for the files that inherit it, never copied into a row, and never held in memory
+    /// with the metadata of the other files. That is the whole point, since what motivates the
+    /// policy is single keys of a few megabytes.
+    fn parse_sidecar(&self, content: &str) -> Value {
+        let mut json_value: Value = serde_json::from_str(content).unwrap_or(Value::Null);
         let ignore = self.schema.ingestion().ignore_keys("sidecars");
         if !ignore.is_empty()
             && let Some(obj) = json_value.as_object_mut()
         {
             obj.retain(|k, _| !ignore.iter().any(|i| i == k));
         }
-        let json_value = json_value;
+        json_value
+    }
+
+    async fn process_json_file(
+        &mut self,
+        path: &Path,
+        dataset_id: &str,
+        rel_path: &str,
+        entities: &HashMap<String, String>,
+    ) -> Result<()> {
+        let content = self.take_cached(path, rel_path).await?;
+        let json_value = self.parse_sidecar(&content);
 
         // Extract the BIDS suffix from the filename via the shared bids-core parser.
         let file_name = path.file_name().unwrap().to_str().unwrap();
@@ -2225,10 +2617,10 @@ impl BidsParser {
 
         // Check for IntendedFor field to create associations (borrows the parsed
         // value before it is moved into the sidecar store below).
-        self.process_intended_for(rel_path, &json_value)?;
+        self.process_intended_for(dataset_id, rel_path, &json_value);
 
         // Store sidecar info for later inheritance processing.
-        self.sidecars.push(SidecarInfo {
+        self.part.sidecars.push(SidecarInfo {
             dataset_id: dataset_id.to_string(),
             file_path: rel_path.to_string(),
             entities: entities.clone(),
@@ -2236,63 +2628,6 @@ impl BidsParser {
             content: json_value,
         });
 
-        Ok(())
-    }
-
-    async fn process_dataset_description(
-        &mut self,
-        path: &Path,
-        db: &BidsDb,
-        dataset_id: &str,
-    ) -> Result<()> {
-        let content = self.read_cached(path, &path.to_string_lossy()).await?;
-        let mut json_value: Value = match serde_json::from_str(&content) {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!(
-                    "Warning: skipping unparseable dataset_description.json at {}: {}",
-                    path.display(),
-                    e
-                );
-                return Ok(());
-            }
-        };
-
-        // Remember DatasetType (raw/derivative) — the `derivatives.*` tabular
-        // selectors (dseg lookups) gate on it. Only the root description sets it;
-        // nested ones are processed later and must not clobber it.
-        if self.dataset_type.is_none()
-            && let Some(dt) = json_value.get("DatasetType").and_then(|v| v.as_str())
-        {
-            self.dataset_type = Some(dt.to_string());
-        }
-
-        // Only the dataset's OWN description is stored — the shallowest, which this pass
-        // reaches first. A nested one under `derivatives/` describes a *different* dataset,
-        // and the write below replaces rather than defers, so letting one through here
-        // would overwrite this dataset's row with a derivative's.
-        //
-        // (`root_description_json`, which `record_links` reads at finalize, is captured in
-        // `parse`'s pass 0 instead: `resolve_root` needs it before the walk gets here.)
-        if self.has_dataset_description {
-            return Ok(());
-        }
-
-        if let Value::Object(ref mut map) = json_value {
-            map.insert(
-                "dataset_id".to_string(),
-                Value::String(dataset_id.to_string()),
-            );
-        }
-
-        // Replace rather than defer to whatever is stored (the `eh-04` follow-up). A
-        // dataset's description is re-read on every index run, so first-writer-wins meant a
-        // re-index kept a stale row: a `dataset_description.json` added or corrected since
-        // the first run never reached the catalog. It matters more now that a dataset can
-        // have several roots, since every one of them re-states this row.
-        db.insert_or_replace(&self.schema, "dataset_description", &json_value)
-            .with_context(|| format!("inserting dataset_description for {dataset_id}"))?;
-        self.has_dataset_description = true;
         Ok(())
     }
 
@@ -2394,13 +2729,14 @@ impl BidsParser {
         // being a sibling, being compressed, or existing at all. Which images these values
         // describe is resolved from the schema's `meta.associations`, which already handles
         // the inherited case, `.nii` as well as `.nii.gz`, and `epi` as well as `dwi`.
-        let gradient = if file_name.ends_with(".bval") {
+        let gradient = if gradient_table(file_name) == "bvals" {
             PendingGradient::Bvals(self.parse_bval(&content)?)
         } else {
             let (x, y, z) = self.parse_bvec(&content)?;
             PendingGradient::Bvecs(x, y, z)
         };
-        self.pending_gradients
+        self.part
+            .pending_gradients
             .push((dataset_id.to_string(), rel_path.to_string(), gradient));
 
         Ok(())
@@ -2454,8 +2790,8 @@ impl BidsParser {
     ///
     /// The file's `(path, suffix, extension, datatype, dataset_type)` are matched against
     /// `rules.tabular_data`. Uncompressed headerless recordings (`*_motion`, …) are
-    /// deferred to the recordings flush; every other tabular file — ingested, deferred,
-    /// or unmatched — records a `status` on its registry row so nothing is silently dropped.
+    /// deferred to the recordings flush. Every tabular file records a `status` on its registry
+    /// row so nothing is silently dropped.
     async fn process_tabular_file(
         &mut self,
         rel_path: &str,
@@ -2463,128 +2799,158 @@ impl BidsParser {
         dataset_id: &str,
         entities: &HashMap<String, String>,
     ) -> Result<()> {
-        let (suffix, extension) = split_suffix_ext(file_name);
+        let (suffix, _) = split_suffix_ext(file_name);
 
         // Uncompressed headerless recordings — chiefly the motion time-series —
         // are still ingested. They have no header row; their column names come from
         // the merged sidecar `Columns` or the associated channels file, so they are
-        // deferred to the flush once every sidecar has been collected.
+        // deferred until every sidecar of the part has been collected.
         let datatype_dir = self.datatype_dir_in_path(rel_path);
         let recordings = self.schema.recordings();
         if recordings.contains(&suffix, datatype_dir.as_deref()) {
-            self.pending_recordings.push(PendingRecording {
+            self.part.pending_recordings.push(PendingRecording {
                 dataset_id: dataset_id.to_string(),
                 rel_path: rel_path.to_string(),
                 suffix,
                 entities: entities.clone(),
             });
+            self.part
+                .walk_status
+                .insert(rel_path.to_string(), TabularStatus::Ingested);
             return Ok(());
         }
 
+        let Some(spec) = self.table_of(rel_path) else {
+            // A validated dataset should not reach here (all its tabular files
+            // are schema-described). Warn rather than fail so a newer BIDS
+            // extension than the vendored schema doesn't abort ingest.
+            eprintln!("Warning: no tabular_data rule for {rel_path}; skipping");
+            self.part
+                .walk_status
+                .insert(rel_path.to_string(), TabularStatus::Skipped);
+            return Ok(());
+        };
+        let (table, identity) = (spec.table.clone(), spec.identity.clone());
+
+        // `scans.tsv` builds its `file_path` from its own `filename` column relative to the
+        // directory it sits in; a session table stamps the subject it belongs to. Both vary per
+        // file, so they travel with it into the batch's path map.
+        let aux = match &identity {
+            RowIdentity::PerFile => rel_path
+                .rsplit_once('/')
+                .map(|(dir, _)| dir)
+                .unwrap_or("")
+                .to_string(),
+            RowIdentity::PerEntity {
+                per_subject: true, ..
+            } => {
+                let Some(sub) = entities.get("sub") else {
+                    let status = if self.read_header(rel_path).await.is_some() {
+                        eprintln!(
+                            "Warning: {rel_path} names no subject, so its rows have no key in \
+                             {table}; none are ingested"
+                        );
+                        TabularStatus::Failed
+                    } else {
+                        // It has no rows to lose.
+                        TabularStatus::Ingested
+                    };
+                    self.part.walk_status.insert(rel_path.to_string(), status);
+                    return Ok(());
+                };
+                format!("sub-{sub}")
+            }
+            _ => String::new(),
+        };
+
+        // Defer every tabular file, whatever its identity, so siblings whose headers name the same
+        // columns are ingested in one batched `read_csv`. The header is read in Rust to group by
+        // those names, for a keyed table at the end of the run. The batch declares them to
+        // `read_csv` outright, so no file pays for a dialect sniff.
+        //
+        // Statement-per-file is what this replaces, and the cost it avoided grows with the width
+        // of the target table, because each statement binds every column of it again.
+        let _t = timing::scope(Phase::TabularReadCsv);
+        let file = PendingTabular {
+            table,
+            rel_path: rel_path.to_string(),
+            // A ready-to-use `read_csv` source (absolute local path or `s3://`
+            // URL); the backend has already resolved the scheme.
+            source: self.fs.read_csv_source(Path::new(rel_path)).await?,
+            aux,
+            columns: Vec::new(),
+        };
+        self.part
+            .walk_status
+            .insert(rel_path.to_string(), TabularStatus::Ingested);
+        if identity != RowIdentity::PerRow {
+            let stat = self.part.file_stats.get(rel_path).copied();
+            self.keyed_tabular.push((file, stat));
+            return Ok(());
+        }
+
+        // Header from the concurrent prefetch; fall back to a direct read
+        // if it wasn't prefetched (shouldn't happen for a per-row `.tsv`).
+        let header = match self.part.tabular_header.remove(rel_path) {
+            Some(header) => header,
+            None => self.read_header(rel_path).await,
+        };
+        // An unreadable or column-less file contributes no rows, but is still recorded, so the
+        // tabular-coverage invariant holds.
+        if let Some(columns) = header {
+            self.part
+                .pending_tabular
+                .push(PendingTabular { columns, ..file });
+        }
+        Ok(())
+    }
+
+    /// The table that the schema's column rules (`rules.tabular_data`) give the rows of a TSV with
+    /// a header.
+    fn table_of(&self, rel_path: &str) -> Option<&TableSpec> {
+        let (suffix, extension) = split_suffix_ext(rel_path.rsplit('/').next().unwrap_or(rel_path));
         // Datatype from the path, or — for a file above a datatype directory, like
         // a session-level channels.tsv — inferred from the datatype dirs beneath it.
-        let datatype = datatype_dir.or_else(|| self.infer_datatype(rel_path, &suffix, &extension));
-        // BIDS selector paths are dataset-relative with a leading slash.
-        let path_with_slash = format!("/{rel_path}");
-        let sidecar = Value::Null;
-        let ctx = FileContext {
-            path: &path_with_slash,
+        let datatype = self
+            .datatype_dir_in_path(rel_path)
+            .or_else(|| self.infer_datatype(rel_path, &suffix, &extension));
+        self.schema.tabular().route(&FileContext {
+            // BIDS selector paths are dataset-relative with a leading slash.
+            path: &format!("/{rel_path}"),
             datatype: datatype.as_deref(),
             suffix: Some(&suffix),
             extension: Some(&extension),
-            sidecar: &sidecar,
+            sidecar: &Value::Null,
             dataset_type: self.dataset_type.as_deref(),
+        })
+    }
+
+    /// Ingest the files of the keyed tables, once every part is indexed. The rows of a `scans.tsv`
+    /// find their `file_id` by joining the registry, and can be about files of any part.
+    ///
+    /// Their headers are read only now, because a run from S3 forgets the files it has fetched
+    /// after each part, and `read_csv` would fetch these a second time.
+    ///
+    /// `scans` is the `scans.tsv` satellite, not a file registry (docs/adr/0006), so it is
+    /// filled from that file's contents and nothing else — the way `sessions` is filled
+    /// from `sessions.tsv`. A dataset without one simply has no rows here.
+    async fn flush_keyed_tabular(&mut self, db: &BidsDb, dataset_id: &str) -> Result<()> {
+        let keyed = std::mem::take(&mut self.keyed_tabular);
+        let mut headers = {
+            let _t = timing::scope(Phase::Prefetch);
+            let files = keyed.iter().map(|(f, stat)| (f.rel_path.clone(), *stat));
+            self.read_headers(files.collect()).await
         };
-
-        let table = self.schema.tabular().route(&ctx).cloned();
-        match table {
-            Some(spec) => {
-                // Defer every tabular file, whatever its identity, so siblings whose headers
-                // name the same columns are ingested in one batched `read_csv`. The header is
-                // read here in Rust to group by those names, and the batch declares them to
-                // `read_csv` outright, so no file pays for a dialect sniff.
-                //
-                // Statement-per-file is what this replaces, and the cost it avoided grows
-                // with the width of the target table: a keyed table like `scans` carries a
-                // generated concept column per BIDS entity, and a row-at-a-time INSERT
-                // re-binds every one of them.
-                //
-                // Scoped so the timer covers only the reads, not the routing and bookkeeping
-                // in the match below.
-                let (source, header) = {
-                    let _t = timing::scope(Phase::TabularReadCsv);
-                    // A ready-to-use `read_csv` source (absolute local path or `s3://`
-                    // URL); the backend has already resolved the scheme.
-                    let source = self.fs.read_csv_source(Path::new(rel_path)).await?;
-                    // Header from the concurrent prefetch; fall back to a direct read
-                    // if it wasn't prefetched (shouldn't happen for a per-row `.tsv`).
-                    let header = match self.tabular_header.get(rel_path) {
-                        Some(h) => h.clone(),
-                        None => self
-                            .fs
-                            .read_head(Path::new(rel_path), 64 * 1024)
-                            .await
-                            .ok()
-                            .and_then(|c| tsv_header_from_line(c.split('\n').next().unwrap_or(""))),
-                    };
-                    (source, header)
-                };
-
-                match header {
-                    None => {
-                        // Unreadable or column-less: contributes no rows, but is
-                        // still recorded so the tabular-coverage invariant holds.
-                        self.walk_status
-                            .insert(rel_path.to_string(), TabularStatus::Ingested);
-                    }
-                    Some(columns) => {
-                        // `scans.tsv` builds its `file_path` from its own `filename`
-                        // column relative to the directory it sits in; a session table
-                        // stamps the subject it belongs to. Both vary per file, so they
-                        // travel with it into the batch's path map.
-                        let aux = match &spec.identity {
-                            RowIdentity::PerFile => rel_path
-                                .rsplit_once('/')
-                                .map(|(dir, _)| dir)
-                                .unwrap_or("")
-                                .to_string(),
-                            RowIdentity::PerEntity {
-                                per_subject: true, ..
-                            } => {
-                                let Some(sub) = entities.get("sub") else {
-                                    eprintln!(
-                                        "Warning: {rel_path} names no subject, so its rows have \
-                                         no key in {}; none are ingested",
-                                        spec.table
-                                    );
-                                    self.walk_status
-                                        .insert(rel_path.to_string(), TabularStatus::Failed);
-                                    return Ok(());
-                                };
-                                format!("sub-{sub}")
-                            }
-                            _ => String::new(),
-                        };
-                        self.pending_tabular.push(PendingTabular {
-                            aux,
-                            spec,
-                            rel_path: rel_path.to_string(),
-                            source,
-                            columns,
-                        });
-                    }
-                }
-            }
-            None => {
-                // A validated dataset should not reach here (all its tabular files
-                // are schema-described). Warn rather than fail so a newer BIDS
-                // extension than the vendored schema doesn't abort ingest.
-                eprintln!("Warning: no tabular_data rule for {rel_path}; skipping");
-                self.walk_status
-                    .insert(rel_path.to_string(), TabularStatus::Skipped);
-            }
-        }
-        Ok(())
+        let _process = timing::scope(Phase::Process);
+        let _t = timing::scope(Phase::TabularReadCsv);
+        let with_header: Vec<PendingTabular> = keyed
+            .into_iter()
+            .filter_map(|(file, _)| {
+                let columns = headers.remove(&file.rel_path).flatten()?;
+                Some(PendingTabular { columns, ..file })
+            })
+            .collect();
+        self.flush_tabular(db, dataset_id, &with_header)
     }
 
     /// Ingest every deferred tabular file (Lever 1b), grouped by
@@ -2600,21 +2966,23 @@ impl BidsParser {
     /// non-erroring relaxations in `non_poisoning_read_flags!` (`ignore_errors` /
     /// `null_padding` / `strict_mode=false`), so a bad row is padded or dropped
     /// rather than aborting the statement — `bids-validator-rs`, not bidslake, is
-    /// the authority on tabular malformation. Because a read cannot error, there is no
-    /// dry-run and no per-file fallback.
+    /// the authority on tabular malformation. Because a malformed file cannot fail the read,
+    /// there is no dry-run and no per-file fallback.
     ///
-    /// The trade-off that buys: each group is one batch `INSERT`, so if it fails (an IO or read
-    /// error, say) the whole group's rows are dropped for this run with no per-file isolation.
-    /// The affected files are recorded with `status = "failed"` rather than `"ingested"` on their
-    /// registry rows, so the loss is visible instead of looking like an empty-but-successful
-    /// ingest.
-    async fn flush_tabular(&mut self, db: &BidsDb) -> Result<()> {
-        if self.pending_tabular.is_empty() {
+    /// The trade-off that buys: a batch is one `INSERT`, so if DuckDB cannot plan it (the files
+    /// lack the column that their table is keyed by, say), none of its files gets any rows. They
+    /// are recorded with `status = "failed"` rather than `"ingested"` on their registry rows, so
+    /// the loss is visible instead of looking like an empty-but-successful ingest. An error while
+    /// the batch runs, such as an IO error, aborts the transaction and with it the run.
+    fn flush_tabular(
+        &mut self,
+        db: &BidsDb,
+        dataset_id: &str,
+        pending: &[PendingTabular],
+    ) -> Result<()> {
+        if pending.is_empty() {
             return Ok(());
         }
-        let dataset_id = self.dataset_id.as_ref().unwrap().clone();
-        // Move the pending list out so the group loop can borrow `&self`.
-        let pending = std::mem::take(&mut self.pending_tabular);
 
         // Group by (table, column names). The batch declares the key's columns to one
         // `read_csv`, so every column resolves identically in every member. Borrowed from
@@ -2622,16 +2990,10 @@ impl BidsParser {
         let mut groups: HashMap<(&str, &[String]), Vec<usize>> = HashMap::new();
         for (i, p) in pending.iter().enumerate() {
             groups
-                .entry((p.spec.table.as_str(), p.columns.as_slice()))
+                .entry((p.table.as_str(), p.columns.as_slice()))
                 .or_default()
                 .push(i);
         }
-
-        // Undeclared column names already recorded this run. An undeclared name is a
-        // property of the *table*, not of the file it was seen in, and a wide derivative
-        // table repeats the same names in every one of its files — so recording each name
-        // once per run yields the same catalog as recording it once per file.
-        let mut recorded_undeclared: HashSet<(String, String)> = HashSet::new();
 
         timing::count(Counter::PendingTabular, pending.len() as u64);
         timing::count(Counter::TabularGroups, groups.len() as u64);
@@ -2646,24 +3008,26 @@ impl BidsParser {
         // be a statement tens of megabytes long.
         //
         // Safe to split because nothing in the body is group-wide: `row_idx` is partitioned
-        // by `__src`, so it is already per file, and the statuses are recorded for the window's
-        // own files.
-        for (&(_, columns), idxs) in &groups {
+        // by `__src`, so it is already per file.
+        //
+        // The registry says already that the files are `ingested` (see `Collected::walk_status`).
+        for (&(table, columns), idxs) in &groups {
+            let Some(spec) = self.schema.tabular().table(table) else {
+                continue;
+            };
             // A name the header repeats in exactly the same spelling is read once (see
-            // `ReadColumns`). Said once per header, not once per window.
-            let head = &pending[idxs[0]];
+            // `ReadColumns`).
             let repeated = ReadColumns::new(columns).exact_repeats();
             if !repeated.is_empty() {
-                eprintln!(
-                    "Warning: the header of {} repeats column(s) {repeated:?} ({} file(s) share \
-                     it); only the first column of each name is ingested",
-                    head.rel_path,
-                    idxs.len()
-                );
+                let names = repeated.into_iter().map(str::to_string).collect();
+                let (_, files) = self
+                    .repeated_columns
+                    .entry((table.to_string(), names))
+                    .or_insert_with(|| (pending[idxs[0]].rel_path.clone(), 0));
+                *files += idxs.len();
             }
             for window in idxs.chunks(BATCH_WINDOW_FILES) {
                 let members: Vec<&PendingTabular> = window.iter().map(|&i| &pending[i]).collect();
-                let spec = &members[0].spec;
                 let files: Vec<(&str, &str, &str)> = members
                     .iter()
                     .map(|m| (m.source.as_str(), m.rel_path.as_str(), m.aux.as_str()))
@@ -2685,19 +3049,26 @@ impl BidsParser {
                     self.schema.ingestion().undeclared(&spec.table) == Undeclared::Store;
                 let (select, undeclared) = build_tabular_batch_select(
                     spec,
-                    &dataset_id,
+                    dataset_id,
                     &self.root_uri,
                     &files,
                     columns,
                     preserve_order,
                     store_undeclared,
                 );
+                // An undeclared name is a property of the *table*, not of the file it was seen in,
+                // and a wide derivative table repeats the same names in every one of its files —
+                // so recording each name once yields the same catalog as recording it once per
+                // file.
                 let fresh: Vec<String> = if store_undeclared {
                     Vec::new()
                 } else {
                     undeclared
                         .into_iter()
-                        .filter(|n| recorded_undeclared.insert((spec.table.clone(), n.clone())))
+                        .filter(|n| {
+                            self.recorded_undeclared
+                                .insert((spec.table.clone(), n.clone()))
+                        })
                         .collect()
                 };
                 if !fresh.is_empty()
@@ -2708,9 +3079,9 @@ impl BidsParser {
                         spec.table
                     );
                 }
-                // Keyed tables take the TSV's row over the stub the walk synthesized. Both
-                // always exist by now — the walk creates a stub for every subject and session
-                // it sees, and this flush runs after it — so the two do collide on the primary
+                // Keyed tables take the TSV's row over the synthesized stub. Both
+                // always exist by now — there is a stub for every subject and session
+                // seen, and these tables come last — so the two do collide on the primary
                 // key, and the verb is what decides the winner. `OR REPLACE` states that
                 // precedence outright rather than leaving it to whichever row is written first.
                 // It decides between two roots' copies of one `participants.tsv` or
@@ -2722,27 +3093,22 @@ impl BidsParser {
                     _ => "INSERT OR REPLACE",
                 };
                 let sql = format!("{verb} INTO {} BY NAME {select}", spec.table);
-                // A batch-INSERT execution failure (e.g. an IO/read error) drops this
-                // group's rows for the run — record its members as `failed` so the
-                // registry can distinguish that from an empty-but-successful ingest,
-                // rather than claiming `ingested` with 0 rows.
-                let status = if let Err(e) = db.conn.execute(&sql, []) {
+                // None of the batch's rows are written. Its files are recorded as `failed`, so
+                // that the registry tells them from those that were read and have no rows.
+                if let Err(e) = db.conn.execute(&sql, []) {
                     eprintln!(
                         "Warning: batched tabular insert into {} failed: {e}",
                         spec.table
                     );
-                    TabularStatus::Failed
-                } else {
-                    TabularStatus::Ingested
-                };
-                // One statement for the window, not one per member: the predicate scans
-                // `file_registry` rather than using its primary key, so a per-file update
-                // makes this pass cost `files × registry_rows`.
-                let ids: Vec<Uuid> = members
-                    .iter()
-                    .map(|m| self.file_key(&dataset_id, &m.rel_path))
-                    .collect();
-                db.record_file_statuses(&ids, status)?;
+                    // One statement for the window, not one per member: the predicate scans
+                    // `file_registry` rather than using its primary key, so a per-file update
+                    // makes this pass cost `files × registry_rows`.
+                    let ids: Vec<Uuid> = members
+                        .iter()
+                        .map(|m| self.file_key(dataset_id, &m.rel_path))
+                        .collect();
+                    db.record_file_statuses(&ids, TabularStatus::Failed)?;
+                }
             }
         }
         Ok(())
@@ -2758,9 +3124,10 @@ impl BidsParser {
     ///
     /// Errors are logged, not propagated — matching what the per-file writes did, so a table
     /// an overlay names but the schema does not declare still leaves its file recorded
-    /// `ingested` rather than aborting the dataset.
+    /// `ingested` rather than aborting the dataset. The same goes for a value that DuckDB refuses,
+    /// which costs every file in the batch its rows.
     fn flush_reader_table(&mut self, db: &BidsDb, table: &str) {
-        let Some(pending) = self.pending_reader_rows.get_mut(table) else {
+        let Some(pending) = self.part.pending_reader_rows.get_mut(table) else {
             return;
         };
         let rows = std::mem::take(pending);
@@ -2786,11 +3153,10 @@ impl BidsParser {
     /// is recorded `failed`, so its missing rows show in the registry instead of passing for an
     /// empty file that was read.
     async fn flush_matrix(&mut self, db: &BidsDb) -> Result<()> {
-        if self.pending_matrix.is_empty() {
+        if self.part.pending_matrix.is_empty() {
             return Ok(());
         }
-        let pending = std::mem::take(&mut self.pending_matrix);
-        let specs = std::mem::take(&mut self.matrix_specs);
+        let pending = std::mem::take(&mut self.part.pending_matrix);
 
         let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, p) in pending.iter().enumerate() {
@@ -2805,7 +3171,7 @@ impl BidsParser {
         let mut failed: Vec<Uuid> = Vec::new();
 
         for (table, idxs) in groups {
-            let Some(spec) = specs.get(table) else {
+            let Some(spec) = self.schema.tabular().table(table) else {
                 continue;
             };
             let preserve_order = self.schema.ingestion().ordered(table);
@@ -2813,7 +3179,11 @@ impl BidsParser {
 
             for window in idxs.chunks(BATCH_WINDOW_FILES) {
                 let members: Vec<&PendingMatrix> = window.iter().map(|&i| &pending[i]).collect();
-                let read_csv = matrix_read_csv(&members);
+                let files: Vec<String> = members
+                    .iter()
+                    .map(|m| self.csv_file(&m.rel_path, &m.source))
+                    .collect();
+                let read_csv = matrix_read_csv(&files);
                 // One preflight for the window rather than one per file. It reads every file to
                 // its end, a second, parallel read of the window, so it catches an unreadable file
                 // wherever it sits. It reads the bare call, not the ordered shape the insert
@@ -2850,26 +3220,34 @@ impl BidsParser {
 
     /// Write the deferred stub `participants` and `sessions` rows.
     ///
-    /// Must run **before** `flush_tabular`: a keyed tabular table is ingested with
-    /// `INSERT OR REPLACE` precisely so the row read from `participants.tsv` beats the stub the
-    /// walk synthesized, and that ordering is what decides the winner. Writing the stubs after
-    /// the flush would invert it.
+    /// A row read from `participants.tsv` beats the stub of that subject. The two verbs see to
+    /// that: a stub is inserted only if there is no row, and the keyed tables are ingested with
+    /// `INSERT OR REPLACE`.
     fn flush_implicit_entities(&mut self, db: &BidsDb) -> Result<()> {
-        let participants = std::mem::take(&mut self.pending_participants);
+        let participants = std::mem::take(&mut self.part.pending_participants);
         db.insert_many_if_absent(&self.schema, "participants", &participants)?;
-        let sessions = std::mem::take(&mut self.pending_sessions);
+        let sessions = std::mem::take(&mut self.part.pending_sessions);
         db.insert_many_if_absent(&self.schema, "sessions", &sessions)?;
         Ok(())
     }
 
-    /// Flush every table's remaining accumulated reader rows. Run once, after the per-file
-    /// pass, beside the other deferred writes.
-    fn flush_reader_rows(&mut self, db: &BidsDb) {
-        let tables: Vec<String> = self.pending_reader_rows.keys().cloned().collect();
+    /// Flush every table's remaining accumulated reader rows, and record the columns that the
+    /// readers left out of them. Run after the per-file pass, beside the other deferred
+    /// writes.
+    fn flush_reader_rows(&mut self, db: &BidsDb) -> Result<()> {
+        let tables: Vec<String> = self.part.pending_reader_rows.keys().cloned().collect();
         for table in tables {
             self.flush_reader_table(db, &table);
         }
-        self.pending_reader_rows.clear();
+        self.part.pending_reader_rows.clear();
+        for (table, names) in std::mem::take(&mut self.part.reader_undeclared) {
+            let fresh: Vec<String> = names
+                .into_iter()
+                .filter(|n| self.recorded_undeclared.insert((table.clone(), n.clone())))
+                .collect();
+            db.record_undeclared_columns(&table, &fresh)?;
+        }
+        Ok(())
     }
 
     /// The BIDS datatype for a file, taken from *any* datatype directory in its
@@ -2890,25 +3268,8 @@ impl BidsParser {
     /// *below* the file, and the schema's rules decide between them
     /// ([`Tabular::infer_datatype`](crate::schema::tabular::Tabular::infer_datatype)).
     fn infer_datatype(&self, rel_path: &str, suffix: &str, extension: &str) -> Option<String> {
-        let dir = Path::new(rel_path)
-            .parent()
-            .and_then(|p| p.to_str())
-            .unwrap_or("");
-        // Datatype directories beneath the file's directory. A root-level file
-        // (dir empty) is above every datatype directory in the dataset.
-        let prefix = if dir.is_empty() {
-            String::new()
-        } else {
-            format!("{dir}/")
-        };
-        let mut candidates: Vec<&str> = self
-            .datatype_dirs
-            .iter()
-            .filter(|(p, _)| p.starts_with(&prefix))
-            .map(|(_, dt)| dt.as_str())
-            .collect();
-        candidates.sort_unstable();
-        candidates.dedup();
+        let below = self.datatypes_below.get(Path::new(rel_path).parent()?)?;
+        let candidates: Vec<&str> = below.iter().map(String::as_str).collect();
 
         let path_with_slash = format!("/{rel_path}");
         let sidecar = Value::Null;
@@ -2924,27 +3285,22 @@ impl BidsParser {
         Some(datatype.to_string())
     }
 
-    /// Ingest the deferred headerless recordings. Run in the flush phase, after all
+    /// Ingest the part's deferred headerless recordings. Run in the flush phase, after its
     /// sidecars are collected (physio/stim column names come from the merged
-    /// sidecar `Columns`) and all channels are ingested (motion column names come
+    /// sidecar `Columns`) and its channels are ingested (motion column names come
     /// from the associated `_channels.tsv`).
     async fn flush_recordings(&self, db: &BidsDb) -> Result<()> {
-        if self.pending_recordings.is_empty() {
+        if self.part.pending_recordings.is_empty() {
             return Ok(());
         }
-        println!(
-            "Ingesting {} continuous recordings (physio/stim/motion)...",
-            self.pending_recordings.len()
-        );
         // Built once for the whole flush: every recording asks the same index which
         // sidecars apply to it.
-        let index = SidecarIndex::new(&self.sidecars);
-        // Statuses are collected and written per outcome at the end, for the reason
-        // `record_file_statuses` documents: the update scans `file_registry`, so issuing one
-        // per recording costs `recordings × registry_rows`.
-        let mut ingested: Vec<Uuid> = Vec::new();
+        let index = self.sidecar_index();
+        // The registry has all of them as `ingested`. Those that are not are collected and
+        // recorded at the end, for the reason `record_file_statuses` documents: the update scans
+        // `file_registry`, so issuing one per recording costs `recordings × registry_rows`.
         let mut skipped: Vec<Uuid> = Vec::new();
-        for rec in &self.pending_recordings {
+        for rec in &self.part.pending_recordings {
             let table = self
                 .ingest_recording(db, rec, &index)
                 .await
@@ -2955,16 +3311,24 @@ impl BidsParser {
                     );
                     None
                 });
-            let id = self.file_key(&rec.dataset_id, &rec.rel_path);
-            if table.is_some() {
-                ingested.push(id);
-            } else {
-                skipped.push(id);
+            if table.is_none() {
+                skipped.push(self.file_key(&rec.dataset_id, &rec.rel_path));
             }
         }
-        db.record_file_statuses(&ingested, TabularStatus::Ingested)?;
-        db.record_file_statuses(&skipped, TabularStatus::Skipped)?;
-        Ok(())
+        db.record_file_statuses(&skipped, TabularStatus::Skipped)
+    }
+
+    /// The file `rel_path`, as an entry of the list that `read_csv` is given. `source` is its path or
+    /// URL.
+    ///
+    /// One in S3 goes with its size, if that is known, which saves a request. DuckDB refuses a list
+    /// in which only some files do. So if a file has disappeared from S3 since the walk, the batched
+    /// read of the matrix files with it fails, and they are read one by one.
+    fn csv_file(&self, rel_path: &str, source: &str) -> String {
+        match self.part.file_stats.get(rel_path) {
+            Some(&stat) if self.s3_httpfs.is_some() => crate::s3::with_stat(source, stat),
+            _ => sql_lit(source),
+        }
     }
 
     /// Ingest one headerless recording. Returns `(table, rows)`, or `(None, 0)` if
@@ -3034,7 +3398,8 @@ impl BidsParser {
         // Pre-flight on the validator connection: many recordings are non-gzip
         // git-annex placeholders whose read errors would otherwise poison the
         // transaction. A readable-but-empty file passes and simply yields 0 rows.
-        let read_from = format!("read_csv({}, {read_opts})", sql_lit(&source));
+        let file = self.csv_file(&rec.rel_path, &source);
+        let read_from = format!("read_csv([{file}], {read_opts})");
         if !self.read_csv_ok(&read_from) {
             return Ok(Some(table.to_string()));
         }
@@ -3044,7 +3409,7 @@ impl BidsParser {
         let store_undeclared = self.schema.ingestion().undeclared(&spec.table) == Undeclared::Store;
         let (sql, undeclared) = build_tabular_insert_sql(
             &spec,
-            &source,
+            &file,
             self.file_key(&rec.dataset_id, &rec.rel_path),
             &colnames,
             &read_opts,
@@ -3088,10 +3453,9 @@ impl BidsParser {
     /// `row_idx` *is* the volume ordinal, and dropping a line would silently shift every later
     /// volume against the image it describes. A NULL row is visible; a shifted trace is not.
     ///
-    /// These tables get no `describes` view, though their rows do describe an image.
-    /// [`Self::resolve_structural_associations`] skips any file whose *path-derived* datatype is
-    /// `None`, and a tree that needs this engine has no datatype directories — so there is no
-    /// `file_associations` edge for such a view to join through.
+    /// The rows may describe an image, as a motion table's do. The table's policy says so with a
+    /// `describes`, and the images are then found by [`Self::resolve_projected_associations`]. No
+    /// table that bidslake ships for this engine declares one yet.
     async fn ingest_matrix(
         &mut self,
         dataset_id: &str,
@@ -3120,7 +3484,7 @@ impl BidsParser {
 
         let source = self.fs.read_csv_source(Path::new(rel_path)).await?;
         // Deferred, not written here. See `flush_matrix`.
-        self.pending_matrix.push(PendingMatrix {
+        self.part.pending_matrix.push(PendingMatrix {
             table: spec.table.clone(),
             rel_path: rel_path.to_string(),
             source,
@@ -3133,9 +3497,6 @@ impl BidsParser {
                 .map(|c| facts.get(c).map(str::to_string))
                 .collect(),
         });
-        self.matrix_specs
-            .entry(spec.table.clone())
-            .or_insert_with(|| spec.clone());
         Ok(())
     }
 
@@ -3153,7 +3514,6 @@ impl BidsParser {
         spec: &TableSpec,
     ) -> Result<TabularStatus> {
         let rel_path = &pending.rel_path;
-        let source = pending.source.clone();
         let file_key = sql_uuid_lit(pending.file_key);
 
         // An order-preserving read of one file stays sequential: `row_number()` is assigned in
@@ -3170,7 +3530,8 @@ impl BidsParser {
                 ""
             }
         );
-        let read_from = format!("read_csv({}, {read_opts})", sql_lit(&source));
+        let file = self.csv_file(rel_path, &pending.source);
+        let read_from = format!("read_csv([{file}], {read_opts})");
         // Pre-flight on the throwaway connection, as the recording path does: a file DuckDB
         // cannot open would otherwise poison the whole ingest transaction.
         if let Err(e) = self.preflight_whole_read(&read_from) {
@@ -3237,7 +3598,7 @@ impl BidsParser {
 
     /// Column names for a physio/stim/physioevents recording, from the merged sidecar's
     /// `Columns` array (BIDS requires it for these files). Merged from the sidecars
-    /// collected in memory during the walk — no disk re-read.
+    /// collected in memory — no disk re-read.
     fn sidecar_columns(&self, rec: &PendingRecording, index: &SidecarIndex) -> Vec<String> {
         let merged = index.merged(
             &rec.dataset_id,
@@ -3321,47 +3682,37 @@ impl BidsParser {
 
     /// Process IntendedFor field in sidecar to create file associations. Takes
     /// the already-parsed sidecar value so the JSON isn't re-parsed here.
-    fn process_intended_for(&mut self, source_file: &str, sidecar: &Value) -> Result<()> {
-        if let Some(intended_for) = sidecar.get("IntendedFor") {
-            // Association type = the source file's BIDS datatype (fmap → "fieldmap"), derived from
-            // the schema rather than guessed from path substrings.
-            let assoc_type =
-                match bids_core::datatype::parent_datatype(source_file, &self.datatypes) {
-                    Some("fmap") => "fieldmap".to_string(),
-                    Some(dt) => dt.to_string(),
-                    None => "intended_for".to_string(),
-                };
-
-            match intended_for {
-                Value::String(target) => {
-                    // Single target — skipped if it names another dataset (unresolved).
-                    if let Some(normalized_target) = Self::normalize_path(target, source_file) {
-                        self.pending_associations.push(PendingAssociation {
-                            source_file: source_file.to_string(),
-                            target_file: normalized_target,
-                            assoc_type: assoc_type.clone(),
-                        });
-                    }
-                }
-                Value::Array(targets) => {
-                    // Multiple targets
-                    for target in targets {
-                        if let Some(target_str) = target.as_str()
-                            && let Some(normalized_target) =
-                                Self::normalize_path(target_str, source_file)
-                        {
-                            self.pending_associations.push(PendingAssociation {
-                                source_file: source_file.to_string(),
-                                target_file: normalized_target,
-                                assoc_type: assoc_type.clone(),
-                            });
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(())
+    ///
+    /// A target can be anywhere in the dataset, or not in it: such a reference is kept, as a path
+    /// with a NULL id, rather than dropped.
+    fn process_intended_for(&mut self, dataset_id: &str, source_file: &str, sidecar: &Value) {
+        let targets = match sidecar.get("IntendedFor") {
+            Some(Value::Array(targets)) => targets.as_slice(),
+            Some(target) => std::slice::from_ref(target),
+            None => return,
+        };
+        // Association type = the source file's BIDS datatype (fmap → "fieldmap"), derived from
+        // the schema rather than guessed from path substrings.
+        let assoc_type = match bids_core::datatype::parent_datatype(source_file, &self.datatypes) {
+            Some("fmap") => "fieldmap",
+            Some(dt) => dt,
+            None => "intended_for",
+        };
+        // One that names another dataset is skipped (unresolved).
+        let links: Vec<FileAssociation> = targets
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|target| Self::normalize_path(target, source_file))
+            .map(|target| FileAssociation {
+                source_file_id: self.file_key(dataset_id, source_file),
+                target_file_id: self
+                    .is_registered(&target)
+                    .then(|| self.file_key(dataset_id, &target)),
+                target_file_path: target,
+                assoc_type: assoc_type.to_string(),
+            })
+            .collect();
+        self.part.intended_for.extend(links);
     }
 
     /// Normalize an IntendedFor target into a full dataset-relative path so it matches
@@ -3408,21 +3759,27 @@ impl BidsParser {
         Some(target.to_string())
     }
 
-    /// Schema-driven structural associations for the whole dataset: for each data file in the
+    /// Schema-driven structural associations of the part: for each data file in the
     /// tree, resolve the schema's `meta.associations` (via the shared `bids_schema` resolver)
     /// into `(source data file → discovered associated file)` rows — events↔bold, bval/bvec↔dwi,
     /// channels/electrodes/coordsystem↔electrophysiology, physio, …
     ///
-    /// The tree comes from the **registry path set**, not from the backend, so this runs on
-    /// every backend rather than only the ones that can produce a `read_file_tree`. The
-    /// resolver is pure path matching — it reads no file content — so a content-less
-    /// [`FileTree::from_paths`] is exactly enough, and `registered_paths` is the same set the
-    /// walk produced (`test_file_registry::every_walked_file_has_a_registry_row` asserts the
-    /// two are equal). It differs only where an ingestion `ignore` rule fired, which is the
-    /// reading we want: a file bidslake was told not to register is not an association target
-    /// either, so a structural association's `target_file_id` is never NULL.
-    fn resolve_structural_associations(&self) -> Vec<PendingAssociation> {
-        let tree = FileTree::from_paths("", self.registered_paths());
+    /// The tree is made from the [registered paths](Self::registered_paths) of the part and of
+    /// the folders above it, not read from the backend. The resolver only matches paths, so this
+    /// works on every backend. A file that an `ignore` rule keeps out of the registry is not in
+    /// the tree, so a structural association's `target_file_id` is never NULL.
+    ///
+    /// The files above the part are in the tree to be found. None of them can be the source of an
+    /// association: only a file in a datatype folder can, and such a file is never above a part.
+    fn resolve_structural_associations(&self, dataset_id: &str) -> Vec<FileAssociation> {
+        let in_datatype_folder =
+            |path: &str| bids_core::datatype::parent_datatype(path, &self.datatypes).is_some();
+        let paths = self.registered_paths();
+        // As in a dataset that needs an adapter, and then the tree would be built for nothing.
+        if !paths.iter().any(|path| in_datatype_folder(path)) {
+            return Vec::new();
+        }
+        let tree = FileTree::from_paths("", paths);
         let meta_assoc = self.schema.associations();
         // The entity, datatype and modality lookups depend only on the schema, so derive them
         // once here rather than re-walking the schema JSON for every file in the tree.
@@ -3448,15 +3805,170 @@ impl BidsParser {
                 &assoc_index,
                 &ctx_value,
             ) {
-                out.push(PendingAssociation {
-                    source_file: file.path.trim_start_matches('/').to_string(),
-                    target_file: h.target_file.path.trim_start_matches('/').to_string(),
+                let target = h.target_file.path.trim_start_matches('/');
+                out.push(FileAssociation {
+                    source_file_id: self.file_key(dataset_id, file.path.trim_start_matches('/')),
+                    target_file_id: Some(self.file_key(dataset_id, target)),
+                    target_file_path: target.to_string(),
                     assoc_type: h.name,
                 });
             }
         }
         out
     }
+
+    /// The same for the files that a term map named: for each one whose rows describe images, the
+    /// images they describe.
+    ///
+    /// The rule is BIDS's, read off the projected concepts instead of the names. An image has to
+    /// be one that can have the association (its `selectors`), and it has to have every label of
+    /// the other file but the ones the association leaves free (its `target.entities`). Only the
+    /// search differs. BIDS looks from an image up through the folders above it, where a file
+    /// applies to everything below. A producer's layout puts what belongs to one run in the folder
+    /// of that run, and often deeper than the images (`EVs/`). So this looks from the other file
+    /// up, and stops at the first folder that has an image for it.
+    ///
+    /// Each folder is gone through once for each association, however many files are below it. A
+    /// subject has hundreds of timing files, and asking every image about each of them would make
+    /// the cost grow with the square of the dataset.
+    fn resolve_projected_associations(&self, dataset_id: &str) -> Vec<FileAssociation> {
+        let mut out = Vec::new();
+        if self.part.companions.is_empty() {
+            return out;
+        }
+        let meta_assoc = self.schema.associations();
+        let index = bids_schema::context::SchemaIndex::new(self.schema.raw());
+
+        fn folders(file_path: &str) -> impl Iterator<Item = &Path> {
+            Path::new(file_path).ancestors().skip(1)
+        }
+        let mut images: HashMap<&Path, Vec<(&str, FileFacts)>> = self
+            .part
+            .companions
+            .iter()
+            .flat_map(|companion| folders(&companion.file_path))
+            .map(|folder| (folder, Vec::new()))
+            .collect();
+        for file in self.above.projected.iter().chain(&self.part.imaging_files) {
+            let Some(projected) = &file.projected else {
+                continue;
+            };
+            let folder = folders(&file.file_path).next();
+            if let Some(images) = folder.and_then(|folder| images.get_mut(folder))
+                && is_image(&file.file_path)
+            {
+                let facts = projected_facts(&file.file_path, projected);
+                // As for BIDS's own files: what has no datatype is not a data file.
+                if facts.datatype.is_some() {
+                    images.push((&file.file_path, facts));
+                }
+            }
+        }
+
+        let mut candidates: HashMap<(&Path, &str), Vec<&(&str, FileFacts)>> = HashMap::new();
+        for companion in &self.part.companions {
+            let association = companion.association.as_str();
+            let free = bids_schema::associations::free_entities(meta_assoc, association);
+            for folder in folders(&companion.file_path) {
+                let candidates = candidates.entry((folder, association)).or_insert_with(|| {
+                    let can_have = |(path, facts): &&(&str, FileFacts)| {
+                        let context =
+                            bids_schema::context::FileContext::projected(path, facts, &index);
+                        bids_schema::associations::can_have(
+                            meta_assoc,
+                            association,
+                            &context.to_selector_value(),
+                        )
+                    };
+                    images[folder].iter().filter(can_have).collect()
+                });
+                let found = out.len();
+                out.extend(
+                    candidates
+                        .iter()
+                        .filter(|(_, image)| {
+                            companion.entities.iter().all(|(entity, label)| {
+                                free.contains(&entity.as_str())
+                                    || image.get(entity) == Some(label.as_str())
+                            })
+                        })
+                        .map(|(image, _)| FileAssociation {
+                            source_file_id: self.file_key(dataset_id, image),
+                            target_file_id: Some(self.file_key(dataset_id, &companion.file_path)),
+                            target_file_path: companion.file_path.clone(),
+                            assoc_type: association.to_string(),
+                        }),
+                );
+                if out.len() > found {
+                    break;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Whether a file from another layout is an image: NIfTI or GIFTI, by the end of its name, which
+/// takes in the CIFTI and surface variants (`.dtseries.nii`, `.func.gii`).
+///
+/// A term map puts text, tables and reports in the same datatype as the images they were made from.
+/// BIDS tells the two apart by where a file is allowed to be, and says nothing about these. What
+/// has rows that describe an image needs the difference, because the `selectors` of an association
+/// may exclude no more than `.json`, as the one of `events` does.
+fn is_image(file_path: &str) -> bool {
+    [".nii", ".nii.gz", ".gii"]
+        .iter()
+        .any(|extension| file_path.ends_with(extension))
+}
+
+/// The metadata of a file that a term map named, with what the map said of it: the content of the
+/// `.json` that has its name, in its folder. `by_name` holds each by its path without the
+/// extension. `None` for a file without one, and for a companion file, whose `.json` is about the
+/// image they both go with.
+///
+/// BIDS inheritance is not for these. It compares the entities and the suffix in the names of two
+/// files, and a name from another layout has neither: `…_rfMRI_REST1_AP` and
+/// `…_SpinEchoFieldMap1_AP` both read as no entities and the suffix `AP`, so each of the two would
+/// get the metadata of both.
+fn own_metadata(
+    file_path: &str,
+    projected: &Value,
+    by_name: &HashMap<&str, &serde_json::Map<String, Value>>,
+) -> Option<(serde_json::Map<String, Value>, FileFacts)> {
+    let extension = projected
+        .get("extension")
+        .and_then(Value::as_str)
+        .or_else(|| filename_extension(file_path))
+        .unwrap_or_default();
+    if COMPANION_EXTENSIONS.contains(&extension) {
+        return None;
+    }
+    let metadata = by_name.get(file_path.strip_suffix(extension)?)?;
+    Some(((*metadata).clone(), projected_facts(file_path, projected)))
+}
+
+/// The table that a gradient file's values go to. BIDS has b-values and b-vectors differ in their
+/// extension. A layout that a term map describes may keep the names FSL gives them, `bvals` and
+/// `bvecs`.
+fn gradient_table(file_name: &str) -> &'static str {
+    if file_name.ends_with(".bval") || file_name == "bvals" {
+        "bvals"
+    } else {
+        "bvecs"
+    }
+}
+
+/// Files per part of a dataset, unless [`BidsParser::with_part_files`] says otherwise.
+///
+/// What a part needs depends on its metadata. fMRIPrep writes some 100 KB of JSON for every ten
+/// files, and this many of those take a gigabyte. Each part has statements of its own, so smaller
+/// ones take time: a run was 4 to 13% slower with 2,000 files. With 10,000 it was 2 to 4% faster,
+/// but took up to 60% more memory.
+const PART_FILES: usize = 5_000;
+
+/// Whether the file at `rel_path` is a `dataset_description.json`.
+fn is_description(rel_path: &str) -> bool {
+    Path::new(rel_path).ends_with(DESCRIPTION_FILE)
 }
 
 /// Files per batched-tabular window (see the loop in [`BidsParser::flush_tabular`]).
@@ -3628,14 +4140,15 @@ impl<'a> ReadColumns<'a> {
 /// `colnames` is the file's column names, from the sidecar `Columns` or the associated
 /// channels table (a headerless file has no header to read them from). Columns the schema
 /// declares but the file lacks are simply omitted — `INSERT … BY NAME` leaves them NULL.
-/// `read_opts` is the `read_csv` argument list after the path. It must declare each column
-/// under the name [`ReadColumns`] gives it, which this derives from `colnames` too.
+/// `file` is what [`BidsParser::csv_file`] makes of it, and `read_opts` is the `read_csv` argument
+/// list after it. It must declare each column under the name [`ReadColumns`] gives it, which this
+/// derives from `colnames` too.
 // A SQL builder with many distinct inputs; grouping them into a struct would add
 // indirection without clarity, and `preserve_order` mirrors `build_tabular_batch_select`.
 #[allow(clippy::too_many_arguments)]
 fn build_tabular_insert_sql(
     spec: &TableSpec,
-    source: &str,
+    file: &str,
     file_id: Uuid,
     colnames: &[String],
     read_opts: &str,
@@ -3697,10 +4210,9 @@ fn build_tabular_insert_sql(
         ""
     };
     let sql = format!(
-        "INSERT INTO {} BY NAME SELECT {} FROM read_csv({}, {read_opts}{sequential})",
+        "INSERT INTO {} BY NAME SELECT {} FROM read_csv([{file}], {read_opts}{sequential})",
         spec.table,
         selects.join(", "),
-        sql_lit(source),
     );
     (sql, extras.into_iter().map(str::to_string).collect())
 }
@@ -3836,6 +4348,11 @@ fn build_tabular_batch_select(
         }
         RowIdentity::PerRow => {
             selects.push("m.fid AS file_id".to_string());
+            // The one per-row table that says which dataset a row is about, because an adapter's
+            // rows in it have no file to say it for them.
+            if spec.table == DESCRIPTIONS_TABLE {
+                selects.push(format!("{} AS dataset_id", sql_lit(dataset_id)));
+            }
             // `row_idx` only when the table has the column, which is only when its order is
             // load-bearing — the same condition, so the two cannot disagree. The read below
             // keeps each file's lines in line order, so numbering a file's rows by `__grn`
@@ -3898,8 +4415,11 @@ fn build_tabular_batch_select(
     // `column2` was then read from the empty one. It also guessed a dialect per file, taking a
     // `'` for a quote or a `#` line for a comment, where every other header is read in the one
     // dialect stated here.
+    // `parallel=false` is for the line breaks inside quotes that Python and spreadsheets write. In
+    // a read of few files, DuckDB would otherwise divide each one among threads, and refuse the
+    // whole read because of one such file (see `non_poisoning_read_flags!`).
     let read_opts = format!(
-        "header=true, auto_detect=false, columns={{{}}}, {}",
+        "header=true, auto_detect=false, parallel=false, columns={{{}}}, {}",
         cols.struct_fields(),
         non_poisoning_read_flags!()
     );
@@ -3928,13 +4448,12 @@ fn build_tabular_batch_select(
         .collect::<Vec<_>>()
         .join(", ");
 
-    // Both reads are DuckDB's default parallel scan, which overlaps the batch's files, one per
-    // worker thread, instead of paying each file's open latency in turn. The ordered read
+    // Both reads overlap the batch's files, one per worker thread, instead of paying each file's
+    // open latency in turn. The ordered read
     // lands in a `MATERIALIZED` CTE and is numbered from there, because a `row_number()`
     // window directly over `read_csv` serializes the scan beneath it to one file at a time,
-    // with or without `parallel=false`. The CTE keeps each file's lines in line order, even
-    // where DuckDB splits one large file across threads, which is all `ORDERED_ROW_IDX` needs
-    // (psadil/bidslake#39).
+    // with or without `parallel=false`. The CTE keeps each file's lines in line order, which is
+    // all `ORDERED_ROW_IDX` needs (psadil/bidslake#39).
     let from = if preserve_order {
         // Project inside the CTE rather than `SELECT *`. The CTE holds its entire input, and
         // `*` makes that every column of every row where the outer select reads a handful. On
@@ -3994,16 +4513,14 @@ fn build_tabular_batch_select(
 ///
 /// The window's preflight reads this call bare, and [`matrix_read_from`] shapes it for the
 /// insert, so the check reads exactly the files and options the insert does.
-fn matrix_read_csv(members: &[&PendingMatrix]) -> String {
-    let locals = members
-        .iter()
-        .map(|m| sql_lit(&m.source))
-        .collect::<Vec<_>>()
-        .join(", ");
+///
+/// `files` are what [`BidsParser::csv_file`] makes of them.
+fn matrix_read_csv(files: &[String]) -> String {
     format!(
-        "read_csv([{locals}], header=false, auto_detect=false, columns={{'line': 'VARCHAR'}}, \
+        "read_csv([{files}], header=false, auto_detect=false, columns={{'line': 'VARCHAR'}}, \
          {}, filename='__src')",
         non_poisoning_read_flags_lines!(),
+        files = files.join(", "),
     )
 }
 
@@ -4216,7 +4733,10 @@ pub fn build_bidsignore(content: &str) -> Result<Gitignore> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BidsParser, build_bidsignore, file_id, is_primary_data};
+    use super::{
+        Above, BidsParser, Collected, RegistryEntry, build_bidsignore, file_id, is_primary_data,
+    };
+    use crate::schema::Schema;
     use proptest::prelude::*;
     use rstest::rstest;
     use std::path::Path;
@@ -4262,6 +4782,31 @@ mod tests {
             BidsParser::normalize_path("ses-1/func/x.nii.gz", "sub-03/fmap/y.json"),
             Some("sub-03/ses-1/func/x.nii.gz".to_string())
         );
+    }
+
+    #[test]
+    fn a_part_goes_through_no_reports_of_earlier_ones() {
+        let schema = Schema::load(None).unwrap();
+        let files = [
+            "README",
+            "sub-01_task-rest_bold.html",
+            "task-rest_events.tsv",
+        ];
+        let indexed = Collected {
+            registry_extra: files
+                .map(|path| RegistryEntry {
+                    file_path: path.to_string(),
+                    projected: None,
+                })
+                .into(),
+            ..Collected::default()
+        };
+        let mut above = Above::default();
+
+        let next = Path::new("sub-01/func/sub-01_task-rest_bold.nii.gz");
+        above.enter(next, indexed, schema.associations());
+
+        assert_eq!(above.registered, ["task-rest_events.tsv"]);
     }
 
     fn ignored(content: &str, path: &str) -> bool {
@@ -4320,6 +4865,7 @@ mod tests {
             ORDERED_ROW_IDX, PendingMatrix, build_tabular_batch_select, build_tabular_insert_sql,
             matrix_batch_sql, matrix_read_csv, matrix_read_from,
         };
+        use crate::schema::dynamic::sql_lit;
         use crate::schema::tabular::{ColumnSpec, RowIdentity, TableSpec};
 
         let spec = |table: &str, identity| TableSpec {
@@ -4330,11 +4876,10 @@ mod tests {
             rule_ids: Vec::new(),
         };
 
-        // An ordered batch: the default parallel scan into a materialized CTE, each file's rows
-        // numbered by the global row number taken over that CTE. Not `parallel=false`, and not
-        // the global number rebased to each file's first, which needs the files contiguous.
-        let assert_parallel_ordered = |sql: &str| {
-            assert!(!sql.contains("parallel=false"), "{sql}");
+        // An ordered batch: a scan of several files at once into a materialized CTE, each file's
+        // rows numbered by the global row number taken over that CTE. Not the global number
+        // rebased to each file's first, which needs the files contiguous.
+        let assert_ordered = |sql: &str| {
             assert!(sql.contains("WITH __read AS MATERIALIZED"), "{sql}");
             assert!(
                 sql.contains("row_number() OVER () AS __grn FROM __read"),
@@ -4347,7 +4892,7 @@ mod tests {
         let single = |spec: &TableSpec, preserve| {
             build_tabular_insert_sql(
                 spec,
-                "/t/f.tsv",
+                "'/t/f.tsv'",
                 file_id("ds", "file:///r", "x.tsv"),
                 &[],
                 RECORDING_READ_OPTS,
@@ -4378,11 +4923,10 @@ mod tests {
             .0
         };
         let ordered = batched(&spec("fmriprep_confounds", RowIdentity::PerRow), true);
-        assert_parallel_ordered(&ordered);
+        assert_ordered(&ordered);
 
         // Order-insensitive per-row (e.g. events) → streamed from `read_csv`, unnumbered.
         let unordered = batched(&spec("events", RowIdentity::PerRow), false);
-        assert!(!unordered.contains("parallel=false"), "{unordered}");
         assert!(!unordered.contains("MATERIALIZED"), "{unordered}");
         assert!(!unordered.contains("row_idx"), "{unordered}");
 
@@ -4392,7 +4936,6 @@ mod tests {
             per_subject: false,
         };
         let pk = batched(&spec("participants", entity), true);
-        assert!(!pk.contains("parallel=false"), "{pk}");
         assert!(!pk.contains("MATERIALIZED"), "{pk}");
         assert!(!pk.contains("row_idx"), "{pk}");
 
@@ -4413,14 +4956,50 @@ mod tests {
             concepts: Vec::new(),
         };
         let matrix = |preserve| {
-            let read_from = matrix_read_from(&matrix_read_csv(&[&pending]), preserve);
+            let read_csv = matrix_read_csv(&[sql_lit(&pending.source)]);
+            let read_from = matrix_read_from(&read_csv, preserve);
             matrix_batch_sql(&motion, &[&pending], &[], preserve, &read_from)
         };
-        assert_parallel_ordered(&matrix(true));
+        assert_ordered(&matrix(true));
         let unordered = matrix(false);
         assert!(!unordered.contains("parallel=false"), "{unordered}");
         assert!(!unordered.contains("MATERIALIZED"), "{unordered}");
         assert!(!unordered.contains("row_idx"), "{unordered}");
+    }
+
+    /// `read_csv` is told the size of a file in S3, which saves a request. It needs none for a
+    /// local one.
+    #[test]
+    fn read_csv_is_told_what_s3_said_of_a_file() -> anyhow::Result<()> {
+        use crate::{
+            fs::{FileStat, LocalFileSystem},
+            s3,
+            schema::Schema,
+        };
+        use std::{collections::HashMap, path::PathBuf};
+
+        let stat = FileStat {
+            size_bytes: 12,
+            mtime_ns: 1_700_000_000_000_000_000,
+        };
+        let s3 = s3::S3Httpfs {
+            root: "s3://b/ds/".to_string(),
+            region: "us-east-1".to_string(),
+            signing: s3::SigningMode::Anonymous,
+        };
+        let csv_file = |s3_httpfs, rel_path| -> anyhow::Result<String> {
+            let fs = Box::new(LocalFileSystem::new(PathBuf::from("/ds")));
+            let mut parser = BidsParser::new(fs, None, Schema::load(None)?, s3_httpfs, true, true);
+            parser.part.file_stats = HashMap::from([("a.par".to_string(), stat)]);
+            Ok(parser.csv_file(rel_path, "s3://b/ds/a.par"))
+        };
+        assert_eq!(
+            csv_file(Some(s3.clone()), "a.par")?,
+            s3::with_stat("s3://b/ds/a.par", stat)
+        );
+        assert_eq!(csv_file(Some(s3), "gone.par")?, "'s3://b/ds/a.par'");
+        assert_eq!(csv_file(None, "a.par")?, "'s3://b/ds/a.par'");
+        Ok(())
     }
 
     /// The `matrix` preflight reads to the last file of a full window. An unreadable file there
@@ -4432,7 +5011,7 @@ mod tests {
     #[test]
     fn the_matrix_preflight_reaches_the_last_file_of_a_window() -> anyhow::Result<()> {
         use super::{BATCH_WINDOW_FILES, PendingMatrix, matrix_read_csv};
-        use crate::{fs::LocalFileSystem, schema::Schema};
+        use crate::{fs::LocalFileSystem, schema::Schema, schema::dynamic::sql_lit};
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir()?;
@@ -4464,10 +5043,10 @@ mod tests {
             true,
             true,
         );
-        let members: Vec<&PendingMatrix> = window.iter().collect();
+        let files: Vec<String> = window.iter().map(|m| sql_lit(&m.source)).collect();
 
         let err = parser
-            .preflight_whole_read(&matrix_read_csv(&members))
+            .preflight_whole_read(&matrix_read_csv(&files))
             .expect_err("the window's last file is unreadable");
 
         let name = format!("p{:03}.par", BATCH_WINDOW_FILES - 1);
@@ -4503,7 +5082,7 @@ mod tests {
         for store in [true, false] {
             let (single, dropped_single) = build_tabular_insert_sql(
                 &spec,
-                "/t/f.tsv",
+                "'/t/f.tsv'",
                 file_id("ds", "file:///r", "x.tsv"),
                 &header,
                 RECORDING_READ_OPTS,
@@ -4701,11 +5280,10 @@ mod tests {
     proptest! {
         /// No two distinct identity triples in a catalog-sized corpus share an id.
         ///
-        /// `file_id` is a primary key written with `INSERT OR REPLACE`, so a collision would
-        /// merge two files into one row rather than raise — which `BidsDb::check_id_collisions`
-        /// now refuses at the upsert. This is the half that can be checked without a catalog,
-        /// and the half that would fail first if the hash, the truncation to 128 bits, the
-        /// version/variant stamp, or the `\x1f` join ever changed.
+        /// `file_id` is a primary key. A first index would fail on a collision, and a re-index
+        /// would merge the two files into one row without a word. This test is what would fail
+        /// first if the hash, the truncation to 128 bits, the version/variant stamp, or the
+        /// `\x1f` join ever changed.
         ///
         /// The alphabets include `/`, `:`, `.`, `_` and `-` because the claim being tested is
         /// that the unit separator "cannot occur in a path or URI" — an alphabet of bare

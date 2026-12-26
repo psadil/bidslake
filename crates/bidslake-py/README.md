@@ -250,6 +250,19 @@ file one directory level up, which has no `sub` to join on. The associations com
 the BIDS schema's own `meta.associations`
 ([ADR 0003](../../docs/adr/0003-associations.md)).
 
+The `timeseries` view has the same rows with that join already made, and HCP's beside them. What both
+pipelines measure of head motion is in the same column and unit. So this is the shorter form, and
+the one for a study that mixes fMRIPrep and HCP data:
+
+```python
+motion = lake.sql("""
+    SELECT f.dataset_id, f.file_path, t.volume_idx, t.rot_x, t.rmsd
+    FROM timeseries t JOIN all_files f USING (file_id)
+    WHERE f.extension = '.nii.gz' AND f.space = 'MNI152NLin6Asym'
+    ORDER BY ALL
+""")
+```
+
 ### Querying an augmented catalog
 
 The bundled models and `GetFilters` are pinned to the BIDS schema this build ships, so a
@@ -314,6 +327,14 @@ knowing which roles are special:
 ```python
 out = bidslake.layout("feat").under(dst / stem, training="UKBiobank", threshold="1", rater="ab")
 [out[role] for role in out.layout.roles]             # all 28, no special-casing
+```
+
+`feat`, `freesurfer` and `hcp` have a layout. `hcp`'s is rooted at a subject folder, and its file
+names take the subject from the placeholder `id`:
+
+```python
+out = bidslake.layout("hcp").under(dst / "000001", id="000001", run="rfMRI_REST1_LR")
+out["motion"]        # <dst>/000001/MNINonLinear/Results/rfMRI_REST1_LR/Movement_Regressors.txt
 ```
 
 A layout is a separate artifact from the adapter's term map rather than that term map run

@@ -213,9 +213,9 @@ async fn one_predicate_reaches_both_producers_thickness_maps() -> anyhow::Result
 
     // Both roots are indexed with both adapters configured, which is what a caller accumulating
     // them into one catalog does — and is required, not stylistic: the registry's columns are
-    // fixed by the run that creates the table, and a term map adds `projected` to them. A second
-    // run configured without one writes a narrower row than the table holds and fails in the
-    // appender (docs/adr/0006, *A catalog cannot gain `projected` short of a rebuild*).
+    // fixed by the run that creates the table, and a term map adds `projected` to them. A run
+    // configured with one is refused if the table was made without it, and the other way round
+    // (docs/adr/0006, *A catalog cannot gain `projected` short of a rebuild*).
     let db = bidslake::db::BidsDb::new(":memory:")?;
     let adapters = ["freesurfer", "fmriprep"];
     common::ingest_with_adapters_into(&db, fs_dir.path(), &adapters, Some("recon")).await?;

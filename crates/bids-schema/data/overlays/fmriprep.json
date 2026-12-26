@@ -98,7 +98,7 @@
       "rmsd__confounds": {
         "name": "rmsd",
         "display_name": "RMS displacement",
-        "description": "Root-mean-square framewise displacement relative to the reference volume (mm).\n",
+        "description": "Root-mean-square displacement of the head from the previous volume (Jenkinson et al.), a scalar summary of head motion (mm).\n",
         "type": "number"
       },
       "global_signal__confounds": {

@@ -27,6 +27,8 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::descriptions::{Descriptions, bundled_descriptions_source};
+
 /// The hand-written JSON-Schema metaschema (draft 2020-12) for term-map documents.
 pub const TERM_MAPPING_METASCHEMA_JSON: &str = include_str!("../data/term-mapping-metaschema.json");
 
@@ -114,13 +116,13 @@ pub enum TermMapError {
 #[derive(Debug, Clone, Deserialize)]
 pub struct TermMapFile {
     /// The BIDS release whose entity, datatype and suffix vocabulary the mappings are written
-    /// against (`"1.11.1"` in both bundled maps). The metaschema *requires* the key; the
+    /// against (`"1.11.1"` in every bundled map). The metaschema *requires* the key; the
     /// `Option` reflects only that [`TermMap::from_file`] will compile a document that never
     /// passed through [`load_term_map`]'s validation. Nothing branches on the value — it is
     /// provenance, not a compatibility gate.
     #[serde(rename = "BIDSVersion", default)]
     pub bids_version: Option<String>,
-    /// The version of the BEP-043 *mapping format* (`"0.1.0"` in both bundled maps), distinct
+    /// The version of the BEP-043 *mapping format* (`"0.1.0"` in every bundled map), distinct
     /// from [`bids_version`](Self::bids_version): that one versions the BIDS vocabulary the
     /// mappings name, this one the grammar they are written in — the key that would select the
     /// `Template` dialect (see the [module docs](crate::term_map) for the dialect this crate
@@ -163,7 +165,7 @@ pub struct Mapping {
     pub concepts: Concepts,
     /// BEP-043 `Metadata`: free-form JSON the rule asserts about every file it matches, the way
     /// a sidecar would. The metaschema constrains it no further than `type: object`, so any
-    /// key/value shape validates. Copied verbatim into [`FileFacts::metadata`]; neither bundled
+    /// key/value shape validates. Copied verbatim into [`FileFacts::metadata`]; no bundled
     /// map sets it and no consumer reads it yet, so today it is carried, not applied.
     #[serde(rename = "Metadata", default)]
     pub metadata: Map<String, Value>,
@@ -174,7 +176,8 @@ pub struct Mapping {
 pub struct Concepts {
     /// The BIDS datatype the matched file belongs to (`"anat"`, `"func"`). Lowercase and
     /// unrenamed because it is a BIDS *concept* name, not one of BEP-043's PascalCase document
-    /// keys. Optional; `None` leaves the datatype unknown, and the concept is then absent from
+    /// keys. Optional; `None` leaves it to a group named `datatype` in the template. Without one
+    /// the datatype is unknown, and the concept is then absent from
     /// [`TermMap::projectable_concepts`] unless some other mapping supplies it. Not checked
     /// against the schema's datatype list here — an unknown datatype compiles, classifies, and
     /// only surfaces downstream.
@@ -208,38 +211,68 @@ pub struct FileFacts {
     /// group that did not participate in the match contributes no key at all, so an optional
     /// `(?:_ses-…)?` group leaves `ses` absent rather than present-and-empty.
     pub entities: BTreeMap<String, String>,
-    /// [`Concepts::datatype`] of the winning mapping, verbatim. `None` is an answer, not a
-    /// failure: it says the producer's own tooling owns this file but it is not data — a log,
-    /// a `touch` marker, a shipped template subject. What it buys is narrow, and worth stating
-    /// exactly: it keeps the bundled `datatype == "anat"` catalog rule from claiming the file,
-    /// so the file earns a plain `file_registry` row rather than a `scans` row (ADR 0006), and
-    /// the validator still counts the path as recognized. It does not mean the file leaves no
-    /// trace — that registry row still carries the projection, so any `sub` the template
-    /// captured registers a participant. Suppressing the row itself takes an `ignore` rule,
-    /// which is the ingestion schema's business, not this field's.
+    /// [`Concepts::datatype`] of the winning mapping, verbatim, or else what its template captured
+    /// as `datatype`. `None` is an answer, not a failure: it says the producer's own tooling owns
+    /// this file but it is not data — a log, a `touch` marker, a shipped template subject. What it
+    /// buys is narrow, and worth stating exactly: it keeps the bundled `datatype == "anat"`
+    /// catalog rule from claiming the file, so the file earns a plain `file_registry` row rather
+    /// than a `scans` row (ADR 0006), and the validator still counts the path as recognized. It
+    /// does not mean the file leaves no trace — that registry row still carries the projection, so
+    /// any `sub` the template captured registers a participant. Suppressing the row itself takes
+    /// an `ignore` rule, which is the ingestion schema's business, not this field's.
     pub datatype: Option<String>,
-    /// [`Concepts::suffix`] of the winning mapping, verbatim. `None` is what keeps a content
-    /// reader from being dispatched, so a catch-all match yields a file that is cataloged with
-    /// its body never opened.
+    /// [`Concepts::suffix`] of the winning mapping, verbatim, or else what its template captured
+    /// as `suffix`. `None` is what keeps a content reader from being dispatched, so a catch-all
+    /// match yields a file that is cataloged with its body never opened.
     pub suffix: Option<String>,
-    /// The final path component from its **first** `.` onward. Computed from the path, never
-    /// declared by a mapping — the filename is authoritative even for a projected path, which
-    /// is also why `extension` is never a member of [`TermMap::projectable_concepts`]. These
-    /// are BIDS filename semantics applied to names BIDS never had to parse, so a producer name
-    /// with dots in its stem gives a wide answer: `lh.aparc.a2009s.stats` yields
-    /// `.aparc.a2009s.stats`, not `.stats`. `None` when the last component has no `.` at all.
+    /// What the winning template captured as `extension`, or else the final path component from
+    /// its **first** `.` onward ([`filename_extension`]). The first `.` is where BIDS begins an
+    /// extension, because no BIDS label or suffix may contain one. A producer's name may, so
+    /// without a capture `lh.aparc.a2009s.stats` yields `.aparc.a2009s.stats`, not `.stats`: a
+    /// mapping whose files have dots in their stems has to say where the extension starts.
+    /// `None` when the last component has no `.` at all.
     pub extension: Option<String>,
     /// The winning mapping's [`Mapping::metadata`], cloned. Populated straight from the
     /// document with no merging across mappings (only one mapping ever wins) and no
-    /// interaction with BIDS sidecar inheritance. Empty for both bundled maps, and no consumer
+    /// interaction with BIDS sidecar inheritance. Empty for every bundled map, and no consumer
     /// reads it today.
     pub metadata: Map<String, Value>,
 }
 
 impl FileFacts {
+    /// What the name of a file says of it by itself, which is only where its extension starts.
+    /// [`state`](Self::state) adds to that what is known from elsewhere.
+    pub fn of_name(rel_path: &str) -> Self {
+        Self {
+            entities: BTreeMap::new(),
+            datatype: None,
+            suffix: None,
+            extension: filename_extension(rel_path).map(str::to_string),
+            metadata: Map::new(),
+        }
+    }
+
     /// Look up an entity value by (aliased) BIDS key.
     pub fn get(&self, key: &str) -> Option<&str> {
         self.entities.get(key).map(String::as_str)
+    }
+
+    /// Record what a capture group or an `Entities` literal states under `name`.
+    ///
+    /// BEP-043 lets a template use three names that are not entities: `datatype`, `suffix` and
+    /// `extension`. Each fills the field it names, so that a selector sees it.
+    pub fn state(&mut self, name: &str, value: &str) {
+        let concept = match name {
+            "datatype" => &mut self.datatype,
+            "suffix" => &mut self.suffix,
+            "extension" => &mut self.extension,
+            _ => {
+                self.entities
+                    .insert(alias_entity(name).to_string(), value.to_string());
+                return;
+            }
+        };
+        *concept = Some(value.to_string());
     }
 }
 
@@ -256,6 +289,7 @@ struct CompiledMapping {
 pub struct TermMap {
     mappings: Vec<CompiledMapping>,
     set: regex::RegexSet,
+    descriptions: Descriptions,
 }
 
 impl TermMap {
@@ -277,13 +311,29 @@ impl TermMap {
             template: "<set>".to_string(),
             source,
         })?;
-        Ok(TermMap { mappings, set })
+        Ok(TermMap {
+            mappings,
+            set,
+            descriptions: Descriptions::default(),
+        })
+    }
+
+    /// Say what the `desc` labels that this map gives out mean. They are no part of the BEP-043
+    /// document, which has nowhere to put them.
+    pub fn with_descriptions(mut self, descriptions: Descriptions) -> Self {
+        self.descriptions = descriptions;
+        self
+    }
+
+    /// What the `desc` labels that this map gives out mean. Empty for a map that explains none.
+    pub fn descriptions(&self) -> &Descriptions {
+        &self.descriptions
     }
 
     /// Every BIDS concept this term map is capable of projecting onto some path:
     /// the literal `Entities` keys, the named capture groups of each `Template`
     /// (aliased to BIDS short keys), and whichever of `datatype`/`suffix` its
-    /// `Concepts` set.
+    /// `Concepts` set. `extension` is a member only if some template captures it.
     ///
     /// This is the *static* upper bound over all mappings, not what any one path
     /// yields, and it is deliberately derived rather than declared: a term map
@@ -292,9 +342,6 @@ impl TermMap {
     /// decide which generated concept columns must consult the stored projection
     /// (see `bidslake::schema::dynamic`) — a set worth keeping tight, because every
     /// column in it pays a `COALESCE` on read.
-    ///
-    /// `extension` is never included: it is read off the filename, which is
-    /// authoritative even for a projected path.
     pub fn projectable_concepts(&self) -> std::collections::BTreeSet<String> {
         let mut out = std::collections::BTreeSet::new();
         for m in &self.mappings {
@@ -321,11 +368,11 @@ impl TermMap {
         let mapping = &self.mappings[idx];
         let caps = mapping.regex.captures(rel_path)?;
 
-        // Named capture groups -> entities (aliased to BIDS short keys).
-        let mut entities: BTreeMap<String, String> = BTreeMap::new();
+        let mut facts = FileFacts::of_name(rel_path);
+        facts.metadata = mapping.spec.metadata.clone();
         for name in mapping.regex.capture_names().flatten() {
             if let Some(m) = caps.name(name) {
-                entities.insert(alias_entity(name).to_string(), m.as_str().to_string());
+                facts.state(name, m.as_str());
             }
         }
         // Literal Entities override/augment — aliased on the same terms as the capture groups
@@ -333,19 +380,15 @@ impl TermMap {
         // an unaliased literal produced a fact keyed `subject` while `projectable_concepts`
         // advertised `sub`. `bidslake::schema::dynamic` reads that set to decide which
         // generated columns consult the stored projection, so the column never looked and the
-        // value read NULL. Both bundled maps happen to use short keys, which is why no test
-        // over them could see it.
+        // value read NULL. Every bundled map happens to use short keys, which is why no
+        // test over them could see it.
         for (k, v) in &mapping.spec.entities {
-            entities.insert(alias_entity(k).to_string(), v.clone());
+            facts.state(k, v);
         }
-
-        Some(FileFacts {
-            entities,
-            datatype: mapping.spec.concepts.datatype.clone(),
-            suffix: mapping.spec.concepts.suffix.clone(),
-            extension: filename_extension(rel_path),
-            metadata: mapping.spec.metadata.clone(),
-        })
+        let concepts = &mapping.spec.concepts;
+        facts.datatype = concepts.datatype.clone().or(facts.datatype);
+        facts.suffix = concepts.suffix.clone().or(facts.suffix);
+        Some(facts)
     }
 
     /// Whether this term map recognizes `path` at *any* depth: the path itself, then each of its
@@ -387,9 +430,12 @@ pub fn any_recognizes_under(term_maps: &[TermMap], path: &str) -> bool {
 }
 
 /// The extension of the final path component, from its first `.` (BIDS filename semantics).
-fn filename_extension(path: &str) -> Option<String> {
+///
+/// What a file is taken to have unless a template captures an `extension`, so comparing the two
+/// tells whether [`FileFacts::extension`] says anything the name does not.
+pub fn filename_extension(path: &str) -> Option<&str> {
     let fname = path.rsplit('/').next().unwrap_or(path);
-    fname.find('.').map(|i| fname[i..].to_string())
+    fname.find('.').map(|i| &fname[i..])
 }
 
 // ---------------------------------------------------------------------------
@@ -413,22 +459,28 @@ pub fn validate_term_map(document: &Value) -> Vec<String> {
 }
 
 /// Term maps bidslake ships, addressable by name.
-pub const BUNDLED_TERM_MAP_NAMES: &[&str] = &["freesurfer", "feat"];
+pub const BUNDLED_TERM_MAP_NAMES: &[&str] = &["freesurfer", "feat", "hcp"];
 
 /// The raw JSON source of a bundled term map, or `None` if `name` is not bundled.
 pub fn bundled_term_map_source(name: &str) -> Option<&'static str> {
     Some(match name {
         "freesurfer" => include_str!("../data/term-maps/freesurfer.json"),
         "feat" => include_str!("../data/term-maps/feat.json"),
+        "hcp" => include_str!("../data/term-maps/hcp.json"),
         _ => return None,
     })
 }
 
-/// The parsed+compiled bundled term map for `name` (build-tested, hence `expect`).
+/// The parsed+compiled bundled term map for `name`, with the adapter's descriptions of its
+/// `desc` labels if it has any (build-tested, hence `expect`).
 pub fn bundled_term_map(name: &str) -> Option<TermMap> {
     let raw = bundled_term_map_source(name)?;
     let file: TermMapFile = serde_json::from_str(raw).expect("bundled term map must be valid JSON");
-    Some(TermMap::from_file(file).expect("bundled term map must compile"))
+    let map = TermMap::from_file(file).expect("bundled term map must compile");
+    Some(match bundled_descriptions_source(name) {
+        Some(tsv) => map.with_descriptions(tsv.parse().expect("bundled descriptions must parse")),
+        None => map,
+    })
 }
 
 /// Read, validate, parse, and compile a term map from disk.
@@ -468,6 +520,10 @@ mod tests {
         bundled_term_map("feat").expect("bundled")
     }
 
+    fn hcp() -> TermMap {
+        bundled_term_map("hcp").expect("bundled")
+    }
+
     proptest! {
         /// Every concept a path actually projects is one the map said it could project.
         ///
@@ -476,34 +532,41 @@ mod tests {
         /// produces a key outside it, the column that key belongs to is never told to look, and
         /// the value reads NULL — a wrong answer with nothing logged.
         ///
-        /// The entity key is generated across both spellings BEP-043 allows. Both bundled maps
-        /// happen to use the short forms, so no test over them can reach this: the long forms
-        /// are exactly what a BEP-043 author writes, which is why `alias_entity` exists.
+        /// The entity key is generated across both spellings BEP-043 allows. The bundled maps
+        /// use one spelling each, so no test over them can reach this: the long forms are exactly
+        /// what a BEP-043 author writes, which is why `alias_entity` exists. The three names that
+        /// are not entities are generated too, because each fills a field instead of a key.
         #[test]
         fn every_concept_a_path_projects_was_declared_projectable(
-            declared in prop::sample::select(&["subject", "session", "sub", "ses", "desc"][..]),
+            declared in prop::sample::select(
+                &["subject", "session", "sub", "ses", "desc", "datatype", "suffix", "extension"][..]
+            ),
             captured in prop::sample::select(&["subject", "session", "desc"][..]),
+            concept in prop::sample::select(&["datatype", "suffix", "extension", "seg"][..]),
+            stated in prop::option::of(Just(
+                serde_json::json!({ "datatype": "anat", "suffix": "segstats" })
+            )),
             label in "[0-9A-Za-z]{1,6}",
         ) {
-            let doc = serde_json::json!({
-                "BIDSVersion": "1.11.1",
-                "BIDSMapVersion": "0.1.0",
-                "Mappings": [{
-                    "Template": format!("(?P<{captured}>[0-9A-Za-z]+)/stats/aseg.stats"),
-                    "Entities": { declared: "fixed" },
-                    "Concepts": { "datatype": "anat", "suffix": "segstats" }
-                }]
-            });
-            let file: TermMapFile = serde_json::from_value(doc).expect("built well-formed");
-            let map = TermMap::from_file(file).expect("template is a valid regex");
+            let map = mapping(
+                &format!(r"(?P<{captured}>[0-9A-Za-z]+)/stats/aseg.a2009s(?P<{concept}>\.stats)"),
+                serde_json::json!({ declared: "fixed" }),
+                stated.unwrap_or_else(|| serde_json::json!({})),
+            );
             let declarable = map.projectable_concepts();
+            let path = format!("{label}/stats/aseg.a2009s.stats");
 
-            let facts = map.classify(&format!("{label}/stats/aseg.stats"));
+            let facts = map
+                .classify(&path)
+                .expect("the template matches this path by construction");
 
+            let named = facts.extension.as_deref() == filename_extension(&path);
             let projected: std::collections::BTreeSet<String> = facts
-                .expect("the template matches this path by construction")
                 .entities
                 .into_keys()
+                .chain(facts.datatype.map(|_| "datatype".to_string()))
+                .chain(facts.suffix.map(|_| "suffix".to_string()))
+                .chain((!named).then(|| "extension".to_string()))
                 .collect();
             prop_assert!(
                 projected.is_subset(&declarable),
@@ -531,6 +594,65 @@ mod tests {
             bundled_term_map(name)
                 .unwrap_or_else(|| panic!("bundled term map {name:?} does not compile"));
         }
+    }
+
+    /// A one-mapping term map, for the tests of what a mapping may state.
+    fn mapping(template: &str, entities: Value, concepts: Value) -> TermMap {
+        let doc = serde_json::json!({
+            "BIDSVersion": "1.11.1",
+            "BIDSMapVersion": "0.1.0",
+            "Mappings": [{ "Template": template, "Entities": entities, "Concepts": concepts }]
+        });
+        let file: TermMapFile = serde_json::from_value(doc).expect("built well-formed");
+        TermMap::from_file(file).expect("template is a valid regex")
+    }
+
+    /// HCP separates a surface's fields with dots, so the filename rule takes most of the name
+    /// for the extension. A template that captures `extension` says where it starts.
+    #[rstest]
+    #[case::captured(
+        r"(?P<sub>[0-9]+)\.[LR]\.white\.32k(?P<extension>\.surf\.gii)",
+        ".surf.gii"
+    )]
+    #[case::not_captured(
+        r"(?P<sub>[0-9]+)\.[LR]\.white\.32k\.surf\.gii",
+        ".L.white.32k.surf.gii"
+    )]
+    // An optional group that takes no part in the match states nothing.
+    #[case::group_not_in_the_match(
+        r"(?P<sub>[0-9]+)\.[LR]\.white\.32k\.surf(?:\.gii|(?P<extension>\.gz))",
+        ".L.white.32k.surf.gii"
+    )]
+    fn an_extension_starts_where_the_template_says(#[case] template: &str, #[case] expected: &str) {
+        let map = mapping(template, serde_json::json!({}), serde_json::json!({}));
+
+        let facts = map.classify("01.L.white.32k.surf.gii").expect("match");
+
+        assert_eq!(facts.extension.as_deref(), Some(expected));
+        // It is not an entity: `extension` is one of the three names that fill a field.
+        assert_eq!(facts.entities.keys().collect::<Vec<_>>(), ["sub"]);
+    }
+
+    /// `Concepts` is where BEP-043 puts a literal datatype and suffix, so they win over a capture
+    /// of the same name, as a literal entity wins over a captured one.
+    #[rstest]
+    #[case::captured(serde_json::json!({}), "func", "bold")]
+    #[case::stated(serde_json::json!({ "datatype": "dwi", "suffix": "sbref" }), "dwi", "sbref")]
+    fn a_captured_datatype_and_suffix_give_way_to_literal_concepts(
+        #[case] concepts: Value,
+        #[case] datatype: &str,
+        #[case] suffix: &str,
+    ) {
+        let template = r"(?P<datatype>func)/(?P<suffix>bold)\.nii";
+        let map = mapping(template, serde_json::json!({}), concepts);
+
+        let facts = map.classify("func/bold.nii").expect("match");
+
+        assert_eq!(
+            (facts.datatype.as_deref(), facts.suffix.as_deref()),
+            (Some(datatype), Some(suffix))
+        );
+        assert!(facts.entities.is_empty(), "{:?}", facts.entities);
     }
 
     #[test]
@@ -907,8 +1029,8 @@ mod tests {
     /// stay tight, since every member costs a `COALESCE` on read.
     ///
     /// The exact set is what encodes two rules that are easy to get wrong. `extension` is
-    /// deliberately absent: it comes off the filename even for a projected path, so wrapping
-    /// it would buy nothing and cost a COALESCE per row. And the members are `sub`/`ses`, not
+    /// absent because no template of this map captures it: it comes off the filename then, so
+    /// wrapping it would buy nothing and cost a COALESCE per row. And the members are `sub`/`ses`, not
     /// `subject`/`session` — capture groups use BEP-043's long forms, while the DDL needs the
     /// BIDS short keys, so the aliasing has to happen before a concept lands here.
     #[test]
@@ -936,6 +1058,611 @@ mod tests {
         let got = feat().projectable_concepts();
         let want: std::collections::BTreeSet<String> = [
             "datatype", "desc", "from", "mode", "run", "seg", "ses", "sub", "suffix", "task", "to",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(got, want);
+    }
+
+    /// A file's labels on one line: `datatype suffix extension entity=label …`, with `-` for one
+    /// that the file does not have.
+    fn labels(map: &TermMap, path: &str) -> String {
+        let facts = map
+            .classify(path)
+            .unwrap_or_else(|| panic!("unrecognized: {path}"));
+        [&facts.datatype, &facts.suffix, &facts.extension]
+            .map(|label| label.as_deref().unwrap_or("-").to_string())
+            .into_iter()
+            .chain(facts.entities.iter().map(|(k, v)| format!("{k}={v}")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// The folder names a run: its task, its number, its phase-encoding direction and, for a 7T
+    /// run, its scanner. Young Adult 3T, Young Adult 7T, Aging and Development each do it their
+    /// own way, and a volume's grid follows from which of them it is.
+    #[rstest]
+    #[case::rest(
+        "000001/MNINonLinear/Results/rfMRI_REST1_LR/rfMRI_REST1_LR.nii.gz",
+        "func bold .nii.gz desc=preproc dir=LR res=2 run=1 space=MNI152NLin6Asym sub=000001 task=rest"
+    )]
+    #[case::rest_cleaned(
+        "000001/MNINonLinear/Results/rfMRI_REST1_LR/rfMRI_REST1_LR_hp2000_clean.nii.gz",
+        "func bold .nii.gz desc=hp2000clean dir=LR res=2 run=1 space=MNI152NLin6Asym sub=000001 task=rest"
+    )]
+    #[case::task(
+        "000001/MNINonLinear/Results/tfMRI_WM_RL/tfMRI_WM_RL.nii.gz",
+        "func bold .nii.gz desc=preproc dir=RL res=2 space=MNI152NLin6Asym sub=000001 task=WM"
+    )]
+    #[case::reference_image(
+        "000001/MNINonLinear/Results/tfMRI_WM_RL/tfMRI_WM_RL_SBRef.nii.gz",
+        "func sbref .nii.gz dir=RL res=2 space=MNI152NLin6Asym sub=000001 task=WM"
+    )]
+    // fMRIPrep writes this mask as well, as `desc-goodvoxels_mask`.
+    #[case::surface_mapping_mask(
+        "000001/MNINonLinear/Results/tfMRI_WM_RL/RibbonVolumeToSurfaceMapping/goodvoxels.nii.gz",
+        "func mask .nii.gz desc=goodvoxels dir=RL res=2 space=MNI152NLin6Asym sub=000001 task=WM"
+    )]
+    #[case::surface_mapping_mask_of_rest(
+        "HCA0000001_V1_MR/MNINonLinear/Results/rfMRI_REST2_PA/RibbonVolumeToSurfaceMapping/goodvoxels.nii.gz",
+        "func mask .nii.gz desc=goodvoxels dir=PA res=2 run=2 ses=V1 space=MNI152NLin6Asym sub=HCA0000001 task=rest"
+    )]
+    #[case::surface_mapping_mask_7t(
+        "000001/MNINonLinear/Results/tfMRI_MOVIE1_7T_AP/RibbonVolumeToSurfaceMapping/goodvoxels.nii.gz",
+        "func mask .nii.gz acq=7T desc=goodvoxels dir=AP res=1p6 run=1 space=MNI152NLin6Asym sub=000001 task=MOVIE"
+    )]
+    #[case::surface_mapping_mask_of_rest_7t(
+        "000001/MNINonLinear/Results/rfMRI_REST2_7T_AP/RibbonVolumeToSurfaceMapping/goodvoxels.nii.gz",
+        "func mask .nii.gz acq=7T desc=goodvoxels dir=AP res=1p6 run=2 space=MNI152NLin6Asym sub=000001 task=rest"
+    )]
+    #[case::rest_7t(
+        "000001/MNINonLinear/Results/rfMRI_REST2_7T_AP/rfMRI_REST2_7T_AP.nii.gz",
+        "func bold .nii.gz acq=7T desc=preproc dir=AP res=1p6 run=2 space=MNI152NLin6Asym sub=000001 task=rest"
+    )]
+    #[case::movie_7t(
+        "000001/MNINonLinear/Results/tfMRI_MOVIE1_7T_AP/tfMRI_MOVIE1_7T_AP.nii.gz",
+        "func bold .nii.gz acq=7T desc=preproc dir=AP res=1p6 run=1 space=MNI152NLin6Asym sub=000001 task=MOVIE"
+    )]
+    #[case::retinotopy_7t(
+        "000001/MNINonLinear/Results/tfMRI_RETCCW_7T_AP/tfMRI_RETCCW_7T_AP_SBRef.nii.gz",
+        "func sbref .nii.gz acq=7T dir=AP res=1p6 space=MNI152NLin6Asym sub=000001 task=RETCCW"
+    )]
+    #[case::aging_rest(
+        "HCA0000001_V1_MR/MNINonLinear/Results/rfMRI_REST2_PA/rfMRI_REST2_PA_hp0_clean.nii.gz",
+        "func bold .nii.gz desc=hp0clean dir=PA res=2 run=2 ses=V1 space=MNI152NLin6Asym sub=HCA0000001 task=rest"
+    )]
+    #[case::development_task(
+        "HCD0000001_V1_MR/MNINonLinear/Results/tfMRI_GUESSING_AP/tfMRI_GUESSING_AP.nii.gz",
+        "func bold .nii.gz desc=preproc dir=AP res=2 ses=V1 space=MNI152NLin6Asym sub=HCD0000001 task=GUESSING"
+    )]
+    // Several runs in one file have neither a number nor a direction, and tasks joined to rest
+    // have no one task either.
+    #[case::every_rest_run(
+        "HCA0000001_V1_MR/MNINonLinear/Results/rfMRI_REST/rfMRI_REST_hp0_clean.nii.gz",
+        "func bold .nii.gz desc=hp0clean res=2 ses=V1 space=MNI152NLin6Asym sub=HCA0000001 task=rest"
+    )]
+    #[case::every_run(
+        "HCA0000001_V1_MR/MNINonLinear/Results/fMRI_CONCAT_ALL/fMRI_CONCAT_ALL_hp0_clean.nii.gz",
+        "func bold .nii.gz desc=hp0clean res=2 ses=V1 space=MNI152NLin6Asym sub=HCA0000001"
+    )]
+    fn hcp_labels_a_run_by_its_folder(#[case] path: &str, #[case] expected: &str) {
+        assert_eq!(labels(&hcp(), path), expected);
+    }
+
+    /// Surfaces and volume in one file. The 1.6 mm files of 7T runs are on the 170k grid, whose
+    /// name has a dot in it, so those templates capture the extension.
+    #[rstest]
+    #[case::folding_aligned(
+        "000001/MNINonLinear/Results/rfMRI_REST1_LR/rfMRI_REST1_LR_Atlas.dtseries.nii",
+        "func bold .dtseries.nii den=91k dir=LR run=1 space=fsLR sub=000001 task=rest"
+    )]
+    #[case::area_aligned(
+        "000001/MNINonLinear/Results/tfMRI_WM_RL/tfMRI_WM_RL_Atlas_MSMAll.dtseries.nii",
+        "func bold .dtseries.nii den=91k desc=MSMAll dir=RL space=fsLR sub=000001 task=WM"
+    )]
+    #[case::cleaned(
+        "000001/MNINonLinear/Results/rfMRI_REST1_LR/rfMRI_REST1_LR_Atlas_hp2000_clean.dtseries.nii",
+        "func bold .dtseries.nii den=91k desc=hp2000clean dir=LR run=1 space=fsLR sub=000001 task=rest"
+    )]
+    #[case::cleaned_and_area_aligned(
+        "000001/MNINonLinear/Results/rfMRI_REST1_LR/rfMRI_REST1_LR_Atlas_MSMAll_hp2000_clean.dtseries.nii",
+        "func bold .dtseries.nii den=91k desc=MSMAllhp2000clean dir=LR run=1 space=fsLR sub=000001 task=rest"
+    )]
+    #[case::fine_grid(
+        "000001/MNINonLinear/Results/tfMRI_MOVIE1_7T_AP/tfMRI_MOVIE1_7T_AP_Atlas_1.6mm_MSMAll_hp2000_clean.dtseries.nii",
+        "func bold .dtseries.nii acq=7T den=170k desc=MSMAllhp2000clean dir=AP run=1 space=fsLR sub=000001 task=MOVIE"
+    )]
+    #[case::aging(
+        "HCA0000001_V1_MR/MNINonLinear/Results/tfMRI_CARIT_PA/tfMRI_CARIT_PA_Atlas_MSMAll_hp0_clean.dtseries.nii",
+        "func bold .dtseries.nii den=91k desc=MSMAllhp0clean dir=PA ses=V1 space=fsLR sub=HCA0000001 task=CARIT"
+    )]
+    #[case::mean_map(
+        "HCD0000001_V1_MR/MNINonLinear/Results/rfMRI_REST1_AP/rfMRI_REST1_AP_Atlas_mean.dscalar.nii",
+        "func boldref .dscalar.nii den=91k desc=mean dir=AP run=1 ses=V1 space=fsLR sub=HCD0000001 task=rest"
+    )]
+    #[case::native_surface(
+        "000001/MNINonLinear/Results/rfMRI_REST1_LR/rfMRI_REST1_LR.L.native.func.gii",
+        "func bold .func.gii dir=LR hemi=L run=1 space=fsnative sub=000001 task=rest"
+    )]
+    fn hcp_labels_a_surface_run_by_its_grid_and_cleaning(
+        #[case] path: &str,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(labels(&hcp(), path), expected);
+    }
+
+    /// Every run folder holds both images of its field map, and they differ in direction. A
+    /// folder's `dir` is the run's, so it is not theirs: the first of the pair is always the one
+    /// with the negative direction.
+    #[rstest]
+    #[case("rfMRI_REST1_LR/PhaseOne_gdc_dc.nii.gz", "LR")]
+    #[case("rfMRI_REST1_LR/PhaseTwo_gdc_dc.nii.gz", "RL")]
+    #[case("rfMRI_REST1_RL/PhaseOne_gdc_dc.nii.gz", "LR")]
+    #[case("tfMRI_WM_RL/PhaseTwo_gdc_dc.nii.gz", "RL")]
+    #[case("tfMRI_MOVIE2_7T_PA/tfMRI_MOVIE2_7T_PA_PhaseOne_gdc_dc.nii.gz", "AP")]
+    #[case("rfMRI_REST2_7T_AP/rfMRI_REST2_7T_AP_PhaseTwo_gdc_dc.nii.gz", "PA")]
+    #[case("rfMRI_REST1_PA/rfMRI_REST1_PA_PhaseOne_gdc_dc.nii.gz", "AP")]
+    fn hcp_labels_a_field_map_with_its_own_direction(#[case] path: &str, #[case] dir: &str) {
+        let facts = hcp()
+            .classify(&format!("000001/MNINonLinear/Results/{path}"))
+            .expect("recognized");
+
+        assert_eq!(
+            (
+                facts.datatype.as_deref(),
+                facts.suffix.as_deref(),
+                facts.get("dir")
+            ),
+            (Some("fmap"), Some("epi"), Some(dir)),
+            "{path}"
+        );
+    }
+
+    /// The text files that the ingestion rules read, with some that look like them. The rules go
+    /// by path and suffix, so a wrong suffix here is a file that is not read, or one that should
+    /// not be.
+    #[rstest]
+    #[case::motion(
+        "000001/MNINonLinear/Results/tfMRI_WM_LR/Movement_Regressors.txt",
+        "func timeseries .txt desc=motion dir=LR sub=000001 task=WM"
+    )]
+    #[case::motion_detrended(
+        "000001/MNINonLinear/Results/tfMRI_WM_LR/Movement_Regressors_dt.txt",
+        "func timeseries .txt desc=dt dir=LR sub=000001 task=WM"
+    )]
+    #[case::displacement(
+        "000001/MNINonLinear/Results/tfMRI_WM_LR/Movement_RelativeRMS.txt",
+        "func timeseries .txt desc=RelativeRMS dir=LR sub=000001 task=WM"
+    )]
+    // One number for the whole run, so it is not a time series.
+    #[case::mean_displacement(
+        "000001/MNINonLinear/Results/tfMRI_WM_LR/Movement_RelativeRMS_mean.txt",
+        "func - .txt dir=LR sub=000001 task=WM"
+    )]
+    #[case::tissue_signal(
+        "000001/MNINonLinear/Results/rfMRI_REST1_LR/rfMRI_REST1_LR_CSF.txt",
+        "func timeseries .txt desc=CSF dir=LR run=1 sub=000001 task=rest"
+    )]
+    #[case::events(
+        "000001/MNINonLinear/Results/tfMRI_WM_LR/EVs/0bk_body.txt",
+        "func events .txt dir=LR sub=000001 task=WM"
+    )]
+    #[case::scanner_sync(
+        "000001/MNINonLinear/Results/tfMRI_WM_LR/EVs/Sync.txt",
+        "func - .txt dir=LR sub=000001 task=WM"
+    )]
+    #[case::raw_events(
+        "000001/unprocessed/3T/tfMRI_WM_LR/LINKED_DATA/EPRIME/EVs/0bk_body.txt",
+        "func events .txt dir=LR sub=000001 task=WM"
+    )]
+    #[case::raw_events_in_development(
+        "HCD0000001_V1_MR/unprocessed/tfMRI_CARIT_AP/LINKED_DATA/PSYCHOPY/EVs/go.txt",
+        "func events .txt dir=AP ses=V1 sub=HCD0000001 task=CARIT"
+    )]
+    #[case::gradient_values(
+        "000001/T1w/Diffusion/bvals",
+        "dwi dwi - desc=preproc space=T1w sub=000001"
+    )]
+    #[case::gradient_directions_7t(
+        "000001/T1w/Diffusion_7T/bvecs",
+        "dwi dwi - acq=7T desc=preproc space=T1w sub=000001"
+    )]
+    #[case::raw_gradient_values(
+        "000001/unprocessed/3T/Diffusion/000001_3T_DWI_dir95_LR.bval",
+        "dwi dwi .bval acq=dir95 dir=LR sub=000001"
+    )]
+    fn hcp_labels_the_text_files_beside_a_run(#[case] path: &str, #[case] expected: &str) {
+        assert_eq!(labels(&hcp(), path), expected);
+    }
+
+    /// `contrast` is the number that HCP gives the contrast, and `stat` is FSL's name for the
+    /// map. `Contrasts.txt` has the same `task` and `desc` as the maps, which is how a query gets
+    /// from a contrast's name to its files.
+    #[rstest]
+    #[case::names(
+        "s2_level2_MSMAll.feat/Contrasts.txt",
+        "func design .txt desc=s2MSMAll sub=000001 task=WM"
+    )]
+    #[case::effect(
+        "s2_level2_MSMAll.feat/GrayordinatesStats/cope11.feat/cope1.dtseries.nii",
+        "func statmap .dtseries.nii contrast=11 den=91k desc=s2MSMAll space=fsLR stat=cope sub=000001 task=WM"
+    )]
+    #[case::variance(
+        "s4_level2.feat/GrayordinatesStats/cope3.feat/varcope1.dtseries.nii",
+        "func statmap .dtseries.nii contrast=3 den=91k desc=s4 space=fsLR stat=varcope sub=000001 task=WM"
+    )]
+    #[case::residuals(
+        "s2_level2.feat/GrayordinatesStats/cope3.feat/res4d.dtseries.nii",
+        "func statmap .dtseries.nii contrast=3 den=91k desc=s2 space=fsLR stat=res4d sub=000001 task=WM"
+    )]
+    // A label has no underscores, so these two names lose theirs.
+    #[case::degrees_of_freedom(
+        "s2_level2.feat/GrayordinatesStats/cope3.feat/tdof_t1.dtseries.nii",
+        "func statmap .dtseries.nii contrast=3 den=91k desc=s2 space=fsLR stat=tdoft sub=000001 task=WM"
+    )]
+    #[case::random_effects(
+        "s2_level2.feat/GrayordinatesStats/cope3.feat/mean_random_effects_var1.dtseries.nii",
+        "func statmap .dtseries.nii contrast=3 den=91k desc=s2 space=fsLR stat=meanrandomeffectsvar sub=000001 task=WM"
+    )]
+    #[case::mask(
+        "s2_level2.feat/GrayordinatesStats/cope3.feat/mask.dtseries.nii",
+        "func mask .dtseries.nii contrast=3 den=91k desc=s2 space=fsLR sub=000001 task=WM"
+    )]
+    #[case::every_z_map(
+        "s2_level2_MSMAll.feat/000001_tfMRI_WM_level2_hp200_s2_MSMAll.dscalar.nii",
+        "func statmap .dscalar.nii den=91k desc=s2MSMAll space=fsLR stat=zstat sub=000001 task=WM"
+    )]
+    #[case::volume(
+        "s4_level2vol.feat/cope3.feat/stats/zstat1.nii.gz",
+        "func statmap .nii.gz contrast=3 desc=s4 res=2 space=MNI152NLin6Asym stat=zstat sub=000001 task=WM"
+    )]
+    fn hcp_labels_a_second_level_map_by_contrast_and_statistic(
+        #[case] file: &str,
+        #[case] expected: &str,
+    ) {
+        let path = format!("000001/MNINonLinear/Results/tfMRI_WM/tfMRI_WM_hp200_{file}");
+
+        assert_eq!(labels(&hcp(), &path), expected);
+    }
+
+    /// Images in the space of the subject's own T1w image have no `space`, as in fMRIPrep, unless
+    /// they are of something else. What minimal preprocessing hands on is `desc=preproc`.
+    #[rstest]
+    #[case::own_space(
+        "000001/T1w/T1w_acpc_dc_restore.nii.gz",
+        "anat T1w .nii.gz desc=preproc sub=000001"
+    )]
+    #[case::own_space_other_image(
+        "000001/T1w/T2w_acpc_dc_restore.nii.gz",
+        "anat T2w .nii.gz desc=preproc sub=000001"
+    )]
+    #[case::own_space_brain(
+        "000001/T1w/T1w_acpc_dc_restore_brain.nii.gz",
+        "anat T1w .nii.gz desc=brain sub=000001"
+    )]
+    #[case::own_space_diffusion_grid(
+        "000001/T1w/T1w_acpc_dc_restore_1.25.nii.gz",
+        "anat T1w .nii.gz desc=preproc res=1p25 sub=000001"
+    )]
+    #[case::standard_space(
+        "HCA0000001_V1_MR/MNINonLinear/T1w_restore.nii.gz",
+        "anat T1w .nii.gz desc=preproc ses=V1 space=MNI152NLin6Asym sub=HCA0000001"
+    )]
+    #[case::standard_space_2mm(
+        "000001/MNINonLinear/T1w_restore.2.nii.gz",
+        "anat T1w .nii.gz desc=preproc res=2 space=MNI152NLin6Asym sub=000001"
+    )]
+    #[case::standard_space_fine(
+        "000001/MNINonLinear/T2w_restore.1.60.nii.gz",
+        "anat T2w .nii.gz desc=preproc res=1p6 space=MNI152NLin6Asym sub=000001"
+    )]
+    #[case::segmentation(
+        "000001/MNINonLinear/aparc.a2009s+aseg.nii.gz",
+        "anat dseg .nii.gz desc=aparca2009saseg seg=aparc.a2009s+aseg space=MNI152NLin6Asym sub=000001"
+    )]
+    #[case::subcortical_regions(
+        "000001/MNINonLinear/ROIs/Atlas_ROIs.2.nii.gz",
+        "anat dseg .nii.gz desc=AtlasROIs res=2 space=MNI152NLin6Asym sub=000001"
+    )]
+    #[case::tissue_mask(
+        "000001/MNINonLinear/ROIs/CSFReg.2.nii.gz",
+        "anat mask .nii.gz label=CSF res=2 space=MNI152NLin6Asym sub=000001"
+    )]
+    #[case::warp_to_standard_space(
+        "000001/MNINonLinear/xfms/acpc_dc2standard.nii.gz",
+        "anat xfm .nii.gz from=T1w mode=image sub=000001 to=MNI152NLin6Asym"
+    )]
+    #[case::warp_of_a_run(
+        "000001/MNINonLinear/xfms/rfMRI_REST1_LR2standard.nii.gz",
+        "func xfm .nii.gz dir=LR from=boldref mode=image run=1 sub=000001 task=rest to=MNI152NLin6Asym"
+    )]
+    #[case::diffusion(
+        "000001/T1w/Diffusion/data.nii.gz",
+        "dwi dwi .nii.gz desc=preproc space=T1w sub=000001"
+    )]
+    #[case::crossing_fibres(
+        "000001/T1w/Diffusion.bedpostX/dyads2_thr0.05.nii.gz",
+        "dwi - .nii.gz desc=bedpostx space=T1w sub=000001"
+    )]
+    fn hcp_labels_an_image_by_its_space(#[case] path: &str, #[case] expected: &str) {
+        assert_eq!(labels(&hcp(), path), expected);
+    }
+
+    /// `space` is where the coordinates are and `den` is the mesh: the same 32k mesh comes in the
+    /// subject's own space and in HCP's standard one. Every one of these names has dots in it.
+    #[rstest]
+    #[case::own_mesh_and_space(
+        "000001/T1w/Native/000001.L.white.native.surf.gii",
+        "anat white .surf.gii hemi=L sub=000001"
+    )]
+    #[case::standard_mesh_in_own_space(
+        "000001/T1w/fsaverage_LR32k/000001.R.pial.32k_fs_LR.surf.gii",
+        "anat pial .surf.gii den=32k hemi=R space=T1w sub=000001"
+    )]
+    #[case::standard_mesh(
+        "000001/MNINonLinear/fsaverage_LR32k/000001.L.midthickness.32k_fs_LR.surf.gii",
+        "anat midthickness .surf.gii den=32k hemi=L space=fsLR sub=000001"
+    )]
+    #[case::fine_mesh(
+        "000001/MNINonLinear/000001.L.very_inflated.164k_fs_LR.surf.gii",
+        "anat vinflated .surf.gii den=164k hemi=L space=fsLR sub=000001"
+    )]
+    #[case::mesh_for_7t(
+        "000001/MNINonLinear/fsaverage_LR59k/000001.L.inflated_1.6mm_MSMAll.59k_fs_LR.surf.gii",
+        "anat inflated .surf.gii den=59k desc=MSMAll hemi=L space=fsLR sub=000001"
+    )]
+    #[case::registration_sphere(
+        "HCA0000001_V1_MR/MNINonLinear/Native/HCA0000001_V1_MR.L.sphere.reg.reg_LR.native.surf.gii",
+        "anat sphere .surf.gii desc=reg hemi=L ses=V1 space=fsLR sub=HCA0000001"
+    )]
+    #[case::thickness(
+        "000001/MNINonLinear/fsaverage_LR32k/000001.thickness_MSMAll.32k_fs_LR.dscalar.nii",
+        "anat thickness .dscalar.nii den=32k desc=MSMAll space=fsLR sub=000001"
+    )]
+    #[case::thickness_of_one_hemisphere(
+        "000001/MNINonLinear/fsaverage_LR32k/000001.R.thickness.32k_fs_LR.shape.gii",
+        "anat thickness .shape.gii den=32k hemi=R space=fsLR sub=000001"
+    )]
+    #[case::curvature_on_the_own_mesh(
+        "000001/MNINonLinear/Native/000001.curvature.native.dscalar.nii",
+        "anat curv .dscalar.nii sub=000001"
+    )]
+    #[case::myelin(
+        "000001/MNINonLinear/fsaverage_LR32k/000001.MyelinMap_BC.32k_fs_LR.dscalar.nii",
+        "anat T1wT2wratio .dscalar.nii den=32k desc=BC space=fsLR sub=000001"
+    )]
+    #[case::distortion(
+        "000001/MNINonLinear/fsaverage_LR32k/000001.ArealDistortion_MSMSulc.32k_fs_LR.dscalar.nii",
+        "anat distortion .dscalar.nii den=32k desc=ArealMSMSulc space=fsLR sub=000001"
+    )]
+    // Several measures of what one registration does. The suffix is the same for all of them.
+    #[case::distortion_of_edges(
+        "000001/MNINonLinear/fsaverage_LR59k/000001.EdgeDistortion_1.6mm_MSMAll.59k_fs_LR.dscalar.nii",
+        "anat distortion .dscalar.nii den=59k desc=EdgeMSMAll space=fsLR sub=000001"
+    )]
+    #[case::strain(
+        "HCA0000001_V1_MR/MNINonLinear/Native/HCA0000001_V1_MR.L.StrainR_MSMAll.native.shape.gii",
+        "anat distortion .shape.gii desc=StrainRMSMAll hemi=L ses=V1 sub=HCA0000001"
+    )]
+    #[case::distortion_by_no_registration(
+        "000001/MNINonLinear/Native/000001.SphericalDistortion.native.dscalar.nii",
+        "anat distortion .dscalar.nii desc=Spherical sub=000001"
+    )]
+    #[case::distortion_by_no_registration_resampled(
+        "000001/MNINonLinear/fsaverage_LR32k/000001.SphericalDistortion_MSMSulc.32k_fs_LR.dscalar.nii",
+        "anat distortion .dscalar.nii den=32k desc=Spherical space=fsLR sub=000001"
+    )]
+    // Aging and Development have this map for both registrations.
+    #[case::myelin_bias(
+        "HCA0000001_V1_MR/MNINonLinear/fsaverage_LR32k/HCA0000001_V1_MR.BiasField_MSMSulc.32k_fs_LR.dscalar.nii",
+        "anat - .dscalar.nii den=32k desc=BiasField ses=V1 space=fsLR sub=HCA0000001"
+    )]
+    #[case::myelin_bias_msmall(
+        "HCA0000001_V1_MR/MNINonLinear/fsaverage_LR32k/HCA0000001_V1_MR.BiasField_MSMAll.32k_fs_LR.dscalar.nii",
+        "anat - .dscalar.nii den=32k desc=BiasFieldMSMAll ses=V1 space=fsLR sub=HCA0000001"
+    )]
+    #[case::parcellation(
+        "000001/MNINonLinear/fsaverage_LR32k/000001.aparc.a2009s.32k_fs_LR.dlabel.nii",
+        "anat dseg .dlabel.nii den=32k parc=aparc.a2009s space=fsLR sub=000001"
+    )]
+    #[case::cortex_mask(
+        "000001/MNINonLinear/fsaverage_LR32k/000001.L.atlasroi.32k_fs_LR.shape.gii",
+        "anat mask .shape.gii den=32k desc=cortex hemi=L space=fsLR sub=000001"
+    )]
+    fn hcp_labels_a_surface_by_its_mesh_and_space(#[case] path: &str, #[case] expected: &str) {
+        assert_eq!(labels(&hcp(), path), expected);
+    }
+
+    /// Raw scans get the labels that BIDS has for them. Young Adult sorts them by scanner, and a
+    /// 7T scan says so in `acq`. A diffusion scan already has an `acq`, its gradient table.
+    #[rstest]
+    #[case::t1w(
+        "000001/unprocessed/3T/T1w_MPR1/000001_3T_T1w_MPR1.nii.gz",
+        "anat T1w .nii.gz run=1 sub=000001"
+    )]
+    #[case::t2w(
+        "000001/unprocessed/3T/T2w_SPC2/000001_3T_T2w_SPC2.nii.gz",
+        "anat T2w .nii.gz run=2 sub=000001"
+    )]
+    #[case::rest(
+        "000001/unprocessed/3T/rfMRI_REST1_LR/000001_3T_rfMRI_REST1_LR.nii.gz",
+        "func bold .nii.gz dir=LR run=1 sub=000001 task=rest"
+    )]
+    #[case::movie_7t(
+        "000001/unprocessed/7T/tfMRI_MOVIE1_AP/000001_7T_tfMRI_MOVIE1_AP.nii.gz",
+        "func bold .nii.gz acq=7T dir=AP run=1 sub=000001 task=MOVIE"
+    )]
+    #[case::spin_echo_field_map(
+        "000001/unprocessed/3T/rfMRI_REST1_LR/000001_3T_SpinEchoFieldMap_RL.nii.gz",
+        "fmap epi .nii.gz dir=RL sub=000001"
+    )]
+    #[case::gradient_echo_field_map(
+        "000001/unprocessed/3T/T1w_MPR1/000001_3T_FieldMap_Phase.nii.gz",
+        "fmap phasediff .nii.gz sub=000001"
+    )]
+    #[case::transmit_field(
+        "000001/unprocessed/3T/T1w_MPR1/000001_3T_AFI.nii.gz",
+        "fmap TB1AFI .nii.gz sub=000001"
+    )]
+    #[case::receive_field(
+        "000001/unprocessed/3T/T1w_MPR1/000001_3T_BIAS_32CH.nii.gz",
+        "fmap RB1COR .nii.gz acq=head sub=000001"
+    )]
+    #[case::diffusion_reference(
+        "000001/unprocessed/7T/Diffusion/000001_7T_DWI_dir71_AP_SBRef.nii.gz",
+        "dwi sbref .nii.gz acq=dir71 dir=AP sub=000001"
+    )]
+    #[case::physiology(
+        "000001/unprocessed/3T/rfMRI_REST1_LR/LINKED_DATA/PHYSIO/000001_3T_rfMRI_REST1_LR_Physio_log.txt",
+        "func physio .txt dir=LR run=1 sub=000001 task=rest"
+    )]
+    #[case::aging_sidecar(
+        "HCA0000001_V1_MR/unprocessed/tfMRI_FACENAME_PA/HCA0000001_V1_MR_tfMRI_FACENAME_PA.json",
+        "func bold .json dir=PA ses=V1 sub=HCA0000001 task=FACENAME"
+    )]
+    #[case::aging_t1w(
+        "HCA0000001_V1_MR/unprocessed/T1w_MPR_vNav_4e_e1e2_mean/HCA0000001_V1_MR_T1w_MPR_vNav_4e_e1e2_mean.nii.gz",
+        "anat T1w .nii.gz ses=V1 sub=HCA0000001"
+    )]
+    #[case::aging_t1w_echo(
+        "HCA0000001_V1_MR/unprocessed/T1w_MPR_vNav_4e_e1e2_mean/OTHER_FILES/HCA0000001_V1_MR_T1w_MPR_vNav_Norm_4e_e2.nii.gz",
+        "anat T1w .nii.gz echo=2 rec=Norm ses=V1 sub=HCA0000001"
+    )]
+    #[case::aging_hippocampus(
+        "HCA0000001_V1_MR/unprocessed/TSE_HiResHp/HCA0000001_V1_MR_TSE_HiResHp.nii.gz",
+        "anat T2w .nii.gz acq=HiResHp ses=V1 sub=HCA0000001"
+    )]
+    #[case::development_perfusion(
+        "HCD0000001_V1_MR/unprocessed/mbPCASLhr/HCD0000001_V1_MR_mbPCASLhr_PA.nii.gz",
+        "perf asl .nii.gz dir=PA ses=V1 sub=HCD0000001"
+    )]
+    #[case::development_diffusion(
+        "HCD0000001_V1_MR/unprocessed/Diffusion/HCD0000001_V1_MR_dMRI_dir98_AP.json",
+        "dwi dwi .json acq=dir98 dir=AP ses=V1 sub=HCD0000001"
+    )]
+    #[case::development_first_volumes(
+        "HCD0000001_V1_MR/unprocessed/rfMRI_REST1_AP/OTHER_FILES/HCD0000001_V1_MR_rfMRI_REST1_AP_InitialFrames.nii.gz",
+        "func bold .nii.gz desc=InitialFrames dir=AP run=1 ses=V1 sub=HCD0000001 task=rest"
+    )]
+    // Young children were scanned in shorter pieces, which are lettered.
+    #[case::development_split_run(
+        "HCD0000001_V1_MR/unprocessed/rfMRI_REST1a_AP/HCD0000001_V1_MR_rfMRI_REST1a_AP.nii.gz",
+        "func bold .nii.gz dir=AP run=1a ses=V1 sub=HCD0000001 task=rest"
+    )]
+    fn hcp_labels_a_raw_scan_as_bids_does(#[case] path: &str, #[case] expected: &str) {
+        assert_eq!(labels(&hcp(), path), expected);
+    }
+
+    /// The subject folder holds a `recon-all` tree and MELODIC's output, which other adapters
+    /// label too. A query finds HCP's by the same labels.
+    #[rstest]
+    #[case::segmentation_volumes(
+        "000001/T1w/000001/stats/aseg.stats",
+        "anat segstats .stats seg=aseg sub=000001"
+    )]
+    #[case::parcellation_statistics(
+        "HCA0000001_V1_MR/T1w/HCA0000001_V1_MR/stats/lh.aparc.a2009s.stats",
+        "anat parcstats .stats hemi=L parc=aparc.a2009s ses=V1 sub=HCA0000001"
+    )]
+    #[case::segmentation(
+        "000001/T1w/000001/mri/wmparc.mgz",
+        "anat dseg .mgz seg=wmparc sub=000001"
+    )]
+    #[case::colour_table(
+        "000001/T1w/000001/label/aparc.annot.ctab",
+        "anat fslabels .ctab sub=000001"
+    )]
+    #[case::component_time_courses(
+        "000001/MNINonLinear/Results/rfMRI_REST1_LR/rfMRI_REST1_LR_hp2000.ica/filtered_func_data.ica/melodic_mix",
+        "func mixing - desc=MELODIC dir=LR run=1 sub=000001 task=rest"
+    )]
+    #[case::component_statistics(
+        "HCD0000001_V1_MR/MNINonLinear/Results/fMRI_CONCAT_ALL/fMRI_CONCAT_ALL_hp0.ica/filtered_func_data.ica/melodic_ICstats",
+        "func metrics - desc=MELODIC ses=V1 sub=HCD0000001"
+    )]
+    #[case::component_maps(
+        "000001/MNINonLinear/Results/tfMRI_MOVIE1_7T_AP/tfMRI_MOVIE1_7T_AP_hp2000.ica/filtered_func_data.ica/melodic_IC.nii.gz",
+        "func components .nii.gz acq=7T desc=IC dir=AP res=1p6 run=1 space=MNI152NLin6Asym sub=000001 task=MOVIE"
+    )]
+    #[case::hand_classification(
+        "HCA0000001_V1_MR/MNINonLinear/Results/rfMRI_REST1_AP/ReclassifyAsNoise.txt",
+        "func classification .txt desc=ReclassifyAsNoise dir=AP run=1 ses=V1 sub=HCA0000001 task=rest"
+    )]
+    fn hcp_labels_other_tools_files_as_their_own_adapters_do(
+        #[case] path: &str,
+        #[case] expected: &str,
+    ) {
+        assert_eq!(labels(&hcp(), path), expected);
+    }
+
+    /// What is not data keeps only its subject, and everything else in a known folder at least
+    /// gets a datatype, so that nothing in a subject folder is unknown.
+    #[rstest]
+    #[case::provenance("000001/.xdlm/000001_3T_Diffusion_unproc.json", "- - .json sub=000001")]
+    #[case::release_notes("000001/release-notes/MEG.txt", "- - .txt sub=000001")]
+    #[case::freesurfer_marker(
+        "000001/T1w/000001/touch/aseg.stats.touch",
+        "- - .stats.touch sub=000001"
+    )]
+    #[case::report(
+        "000001/MNINonLinear/Results/rfMRI_REST1_LR/rfMRI_REST1_LR_hp2000.ica/filtered_func_data.ica/report/f1.txt",
+        "- - .txt sub=000001"
+    )]
+    #[case::raw_scan_list("000001/unprocessed/3T/000001_3T.csv", "- - .csv sub=000001")]
+    #[case::meg(
+        "000001/MEG/Wrkmem/srcavgdics/000001_MEG_Wrkmem_srcavgdics_[LM-TIM-face]_[FB-gammalow].power.Yeo2011.ptseries.nii",
+        "meg - .ptseries.nii sub=000001 task=Wrkmem"
+    )]
+    #[case::anything_else(
+        "HCD0000001_V1_MR/T1w/some_new_file.nii.gz",
+        "anat - .nii.gz ses=V1 sub=HCD0000001"
+    )]
+    fn hcp_labels_the_rest_with_what_is_certain(#[case] path: &str, #[case] expected: &str) {
+        assert_eq!(labels(&hcp(), path), expected);
+    }
+
+    /// The map starts at a subject folder, so BIDS files and other pipelines' trees are not its.
+    #[rstest]
+    #[case::bids("sub-01/func/sub-01_task-rest_bold.nii.gz")]
+    #[case::freesurfer("bert/stats/aseg.stats")]
+    #[case::fsl("sub-01/ses-V1/task-rest/run-01.ica/filtered_func_data.ica/melodic_mix")]
+    #[case::beside_the_subjects("README.txt")]
+    fn hcp_leaves_other_trees_alone(#[case] path: &str) {
+        assert_eq!(hcp().classify(path), None);
+    }
+
+    /// `hcp`'s counterpart. `contrast` and `stat` are the two that BIDS lacks and no other bundled
+    /// adapter declares, so `overlays/hcp.json` does. `extension` is here because HCP's names have
+    /// dots in them.
+    #[test]
+    fn hcp_adds_a_contrast_and_a_statistic_to_the_known_entities() {
+        let got = hcp().projectable_concepts();
+        let want: std::collections::BTreeSet<String> = [
+            "acq",
+            "contrast",
+            "datatype",
+            "den",
+            "desc",
+            "dir",
+            "echo",
+            "extension",
+            "from",
+            "hemi",
+            "label",
+            "mode",
+            "parc",
+            "rec",
+            "res",
+            "run",
+            "seg",
+            "ses",
+            "space",
+            "stat",
+            "sub",
+            "suffix",
+            "task",
+            "to",
         ]
         .iter()
         .map(|s| s.to_string())

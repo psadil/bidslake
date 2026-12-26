@@ -1,40 +1,44 @@
 //! S3-backed [`BidsFileSystem`]: ingest a dataset straight from object storage, such as
 //! OpenNeuro's public `s3://openneuro.org` bucket, anonymously or with AWS credentials.
 //!
-//! All of its I/O goes through DuckDB's **httpfs** extension: the object listing, the JSON
+//! All of its I/O goes through DuckDB's **httpfs** extension: the object listings, the JSON
 //! and TSV-header reads issued from Rust, and the tabular `read_csv`. There is no AWS SDK in
 //! the build, so S3 ingest needs no cargo feature. httpfs is a loadable extension, installed
 //! on first use, as is the `aws` extension for signed access. The first S3 ingest on a
 //! machine therefore needs to reach DuckDB's extension repository.
 //!
-//! Four things make it fast:
+//! What keeps it fast, and its memory small:
 //!
-//! - **One flat listing.** [`BidsFileSystem::walk`] is a single
-//!   `read_blob('s3://bucket/prefix/**')` that projects only `filename`, `size` and
-//!   `last_modified`. httpfs answers that from `ListObjectsV2` pages, with no request per
-//!   object. With `s3_allow_recursive_globbing` off it pages through the prefix rather than
-//!   listing one directory level per request: 3 requests instead of 133 for ds000117. The
-//!   listing also fills the stat cache, so [`BidsFileSystem::stat_many`] costs nothing.
-//! - **The HTTP metadata cache.** It is on for the whole DuckDB instance. It keeps the size
-//!   and ETag the listing reported for every object, so each later read is one GET with no
-//!   HEAD before it.
+//! - **One flat listing for the names.** [`BidsFileSystem::walk`] is a single
+//!   `glob('s3://bucket/prefix/**')`. With `s3_allow_recursive_globbing` off, httpfs pages
+//!   through the prefix with `ListObjectsV2` rather than listing one directory level per
+//!   request: 3 requests instead of 133 for ds000117. DuckDB holds about a kilobyte per object
+//!   until the listing ends. For a dataset like HCP's, with millions of files of which few are
+//!   read, that is the most memory an ingest from S3 needs at any time.
+//! - **Further listings for the sizes.** [`BidsFileSystem::stat_many`] sends them side by side,
+//!   each for up to 1,000 files whose paths begin alike. In the listing of the names, the sizes
+//!   would take more than twice its memory.
 //! - **Whole-object reads, fetched once.** Each read is one `read_blob` on a pooled
 //!   connection, run on tokio's blocking pool, so `--read-concurrency` still caps how many
 //!   are in flight. A single `read_text` over many files is never used, because httpfs reads
 //!   such a list one file at a time. A TSV's header read fetches the whole object, and
-//!   DuckDB's external file cache keeps it. The tabular `read_csv` of that TSV then makes no
-//!   request at all.
+//!   DuckDB's external file cache keeps it until the next part of the dataset is indexed. The
+//!   tabular `read_csv` of that TSV then makes no request at all. Two kinds of file are fetched
+//!   twice, because they are first checked in a DuckDB instance apart from the catalog's:
+//!   recordings without a header, and the files of the ingestion schema's `matrix` engine.
 //! - **The bucket's own region**, asked for once before anything else (see
 //!   [`S3FileSystem::new`]). httpfs follows a wrong-region redirect by itself, but every new
 //!   request session pays a round trip for it, and every file is a new session.
 //!
 //! Object keys are read literally: a key containing `*`, `[` or `\` names that object, not a
-//! pattern. The listing is the only glob, and it resolves a secret of its own that allows it.
+//! pattern. Only the listings are globs, and they run in a DuckDB instance of their own, whose
+//! secret allows it.
 
 use crate::fs::{BidsFileSystem, FileStat};
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, bail};
+use duckdb::arrow::array::AsArray as _;
 use futures::future::BoxFuture;
-use std::collections::HashMap;
+use futures::stream::{StreamExt as _, TryStreamExt as _};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -47,6 +51,13 @@ const FALLBACK_REGION: &str = "us-east-1";
 /// A header read of an object larger than this waits for the other large ones (see
 /// `S3FileSystem::read_head`).
 const LARGE_OBJECT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// How many objects S3 names in one answer to a listing.
+const LISTING_PAGE: usize = 1000;
+
+/// The characters that have a meaning in a pattern. httpfs asks S3 for all keys that begin with what
+/// comes before the first of them, and compares the rest itself.
+const PATTERN_CHARS: [char; 3] = ['*', '[', '\\'];
 
 /// Whether S3 requests are signed with AWS credentials or sent anonymously
 /// (public buckets like OpenNeuro's). A named type instead of a bare `bool` so
@@ -115,16 +126,15 @@ pub fn configure_httpfs(conn: &duckdb::Connection, cfg: &S3Httpfs) -> Result<()>
 
 /// The S3 backend: a dataset under `s3://bucket/prefix`, read through DuckDB's httpfs.
 ///
-/// Its connections are clones of the catalog's, so they share its DuckDB instance. That
-/// shares the instance's secrets, its HTTP metadata cache and its external file cache. The
-/// tabular `read_csv` reuses what the Rust-side reads already fetched for that reason. See
-/// the module docs.
+/// Files are read on clones of the catalog's connection, so their reads share its DuckDB
+/// instance: its secrets, its HTTP metadata cache and its external file cache. The tabular
+/// `read_csv` reuses what the Rust-side reads already fetched for that reason. See the module
+/// docs.
 pub struct S3FileSystem {
-    /// A connection to the catalog's instance, cloned for each pooled reader and for the
-    /// listing. Behind a mutex because a `duckdb::Connection` is `Send` but not `Sync`.
-    template: Arc<Mutex<duckdb::Connection>>,
-    /// Idle reader connections, reused so a read does not pay for a new one.
-    pool: Arc<Mutex<Vec<duckdb::Connection>>>,
+    /// To read single objects, in the catalog's instance.
+    objects: Connections,
+    /// To list them, in an instance apart from it (see [`open_for_listing`]).
+    listings: Connections,
     bucket: String,
     /// The key prefix, ending in `/` unless empty.
     prefix: String,
@@ -132,15 +142,56 @@ pub struct S3FileSystem {
     /// first guess.
     region: String,
     signing: SigningMode,
-    /// Size and mtime per relative key, filled by [`BidsFileSystem::walk`].
-    ///
-    /// The listing reports both for every object, so on S3 a stat costs nothing and there
-    /// is nothing to overlap. Caching them is what lets `stat_many` answer from memory
-    /// instead of sending one request per object for numbers the listing already had.
-    stats: Arc<Mutex<HashMap<PathBuf, FileStat>>>,
     /// A single permit, which header reads of objects over `LARGE_OBJECT_BYTES` take turns
     /// to hold.
-    large_reads: Arc<tokio::sync::Semaphore>,
+    large_reads: tokio::sync::Semaphore,
+}
+
+/// Connections to one DuckDB instance, for requests that are sent side by side.
+#[derive(Clone)]
+struct Connections {
+    /// Cloned for each further connection. Behind a mutex because a `duckdb::Connection` is
+    /// `Send` but not `Sync`.
+    template: Arc<Mutex<duckdb::Connection>>,
+    /// Those that are idle, reused so a request does not pay for a new one.
+    idle: Arc<Mutex<Vec<duckdb::Connection>>>,
+}
+
+impl Connections {
+    fn new(template: duckdb::Connection) -> Self {
+        Self {
+            template: Arc::new(Mutex::new(template)),
+            idle: Arc::default(),
+        }
+    }
+
+    /// Run `f` on a connection that nothing else is using, on tokio's blocking pool, because
+    /// DuckDB's calls block.
+    async fn run<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&duckdb::Connection) -> Result<T> + Send + 'static,
+    {
+        let Self { template, idle } = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let reused = idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
+            let conn = match reused {
+                Some(conn) => conn,
+                None => template
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .try_clone()
+                    .context("clone an S3 connection")?,
+            };
+            let result = f(&conn);
+            idle.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(conn);
+            result
+        })
+        .await
+        .context("join an S3 request task")?
+    }
 }
 
 impl S3FileSystem {
@@ -160,10 +211,10 @@ impl S3FileSystem {
     /// instance role) through DuckDB's `aws` extension. When the chain finds no credentials,
     /// the error comes from here rather than from the middle of an ingest.
     ///
-    /// **Shared instance state.** This also creates two secrets scoped to the root and turns
-    /// on the instance's HTTP metadata cache (see the module docs). Both are instance-wide.
-    /// The cache stays on for the rest of the instance's life, so it applies to anything else
-    /// that instance reads.
+    /// **Shared instance state.** This also creates a secret scoped to the root and turns on
+    /// the instance's HTTP metadata cache (see [`BidsFileSystem::read_head`]). Both are
+    /// instance-wide. The cache stays on for the rest of the instance's life, so it applies to
+    /// anything else that instance reads.
     ///
     /// A prefix containing `*`, `[` or `\` is refused: the listing is a glob over the prefix,
     /// and those characters would make it a pattern.
@@ -181,7 +232,7 @@ impl S3FileSystem {
         } else {
             prefix.to_string()
         };
-        if prefix.contains(['*', '[', '\\']) {
+        if prefix.contains(PATTERN_CHARS) {
             bail!(
                 "s3://{bucket}/{prefix}: an S3 prefix containing `*`, `[` or `\\` is not \
                  supported, because the listing would read it as a glob pattern"
@@ -190,7 +241,7 @@ impl S3FileSystem {
         let root = format!("s3://{bucket}/{prefix}");
         let template = conn.try_clone().context("clone the catalog connection")?;
         let (setup_bucket, setup_prefix) = (bucket.to_string(), prefix.clone());
-        let (template, region) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (template, listing, region) = tokio::task::spawn_blocking(move || -> Result<_> {
             load_extensions(&template, signing)?;
             let guess = region_guess();
             let region = probe_region(&setup_bucket, &setup_prefix, &guess).unwrap_or(guess);
@@ -202,38 +253,24 @@ impl S3FileSystem {
                 signing,
                 true,
             )?;
-            // The listing URL `<root>**` matches this scope and the reader's. This one is
-            // longer, so it wins, and it is the only one that lets a URL glob. A file under
-            // the root resolves to the reader's secret unless its key begins with `**`.
-            create_secret(
-                &template,
-                &secret_name("list", &root),
-                &format!("{root}**"),
-                &region,
-                signing,
-                false,
-            )?;
-            // Instance-wide. The listing then supplies every object's size and ETag, so a
-            // read of a listed object is one GET with no HEAD before it. The later
-            // `read_csv` of a TSV whose header read already fetched it is answered from the
-            // external file cache, with no request at all.
             template
                 .execute_batch("SET GLOBAL enable_http_metadata_cache = true;")
                 .context("enable httpfs's HTTP metadata cache")?;
-            Ok((template, region))
+            let listing = open_for_listing(&root, &region, signing)
+                .context("open a DuckDB instance to list S3 objects with")?;
+            Ok((template, listing, region))
         })
         .await
         .context("join the S3 setup task")??;
 
         Ok(Self {
-            template: Arc::new(Mutex::new(template)),
-            pool: Arc::default(),
+            objects: Connections::new(template),
+            listings: Connections::new(listing),
             bucket: bucket.to_string(),
             prefix,
             region,
             signing,
-            stats: Arc::default(),
-            large_reads: Arc::new(tokio::sync::Semaphore::new(1)),
+            large_reads: tokio::sync::Semaphore::new(1),
         })
     }
 
@@ -267,66 +304,15 @@ impl S3FileSystem {
         )
     }
 
-    /// Run `f` on a pooled reader connection, on tokio's blocking pool, because DuckDB's
-    /// calls block.
-    fn with_reader<T, F>(&self, f: F) -> BoxFuture<'static, Result<T>>
-    where
-        T: Send + 'static,
-        F: FnOnce(&duckdb::Connection) -> Result<T> + Send + 'static,
-    {
-        let template = Arc::clone(&self.template);
-        let pool = Arc::clone(&self.pool);
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                let idle = pool.lock().unwrap_or_else(PoisonError::into_inner).pop();
-                let conn = match idle {
-                    Some(conn) => conn,
-                    None => template
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .try_clone()
-                        .context("clone a reader connection")?,
-                };
-                let result = f(&conn);
-                pool.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(conn);
-                result
+    /// Size and mtime of the files under the root that `pattern` matches, by their paths.
+    async fn sizes(&self, pattern: String) -> Result<Vec<(String, FileStat)>> {
+        let root = self.root();
+        self.listings
+            .run(move |conn| {
+                list_sizes(conn, &root, &pattern)
+                    .with_context(|| format!("list the sizes of {root}{pattern}"))
             })
             .await
-            .context("join an S3 read task")?
-        })
-    }
-
-    /// The object at `path`: all of it, or with `limit`, its first `limit` bytes.
-    ///
-    /// DuckDB fetches the whole object either way. `limit` only bounds what is copied out of
-    /// its result, which is why the slice is taken from the borrowed blob.
-    fn read_object(
-        &self,
-        path: &Path,
-        limit: Option<usize>,
-    ) -> BoxFuture<'static, Result<Vec<u8>>> {
-        let url = self.url(path);
-        self.with_reader(move |conn| {
-            let sql = format!("SELECT content FROM read_blob({})", sql_string(&url));
-            let read = conn.query_row(&sql, [], |row| {
-                let bytes = row.get_ref(0)?.as_blob()?;
-                let end = limit.map_or(bytes.len(), |n| n.min(bytes.len()));
-                Ok(bytes[..end].to_vec())
-            });
-            match read {
-                Ok(bytes) => Ok(bytes),
-                Err(duckdb::Error::QueryReturnedNoRows) => Err(anyhow!("{url}: no such object")),
-                Err(e) => Err(e).with_context(|| format!("read {url}")),
-            }
-        })
-    }
-
-    /// The listed size of `path`, if the walk saw it.
-    fn listed_size(&self, path: &Path) -> Option<u64> {
-        let stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
-        stats.get(path).map(|s| s.size_bytes)
     }
 }
 
@@ -340,15 +326,13 @@ impl BidsFileSystem for S3FileSystem {
         _apply_bidsignore: bool,
     ) -> BoxFuture<'_, Result<Vec<PathBuf>>> {
         let root = self.root();
-        let template = Arc::clone(&self.template);
-        let stats_slot = Arc::clone(&self.stats);
-        let signing = self.signing;
         Box::pin(async move {
-            let listing_root = root.clone();
-            let rows = tokio::task::spawn_blocking(move || list_objects(&template, &listing_root))
+            let listed = root.clone();
+            let files = self
+                .listings
+                .run(move |conn| list_files(conn, &listed))
                 .await
-                .context("join the S3 listing task")?
-                .with_context(|| match signing {
+                .with_context(|| match self.signing {
                     // Credentials that work but lack S3 permissions get a 403 here, even on
                     // a public bucket that would answer an anonymous request.
                     SigningMode::Signed => format!(
@@ -357,36 +341,9 @@ impl BidsFileSystem for S3FileSystem {
                     ),
                     SigningMode::Anonymous => format!("list {root}"),
                 })?;
-            let mut files = Vec::with_capacity(rows.len());
-            let mut stats = HashMap::with_capacity(rows.len());
-            for Listed {
-                url,
-                size,
-                mtime_ns,
-            } in rows
-            {
-                let Some(rel) = url.strip_prefix(&root) else {
-                    bail!("the listing of {root} returned {url}, which is outside it");
-                };
-                // A key ending in `/` is a directory placeholder, not a file.
-                if rel.is_empty() || rel.ends_with('/') {
-                    continue;
-                }
-                let rel = PathBuf::from(rel);
-                if let (Some(size), Some(mtime_ns)) = (size, mtime_ns)
-                    && let Ok(size_bytes) = u64::try_from(size)
-                {
-                    stats.insert(
-                        rel.clone(),
-                        FileStat {
-                            size_bytes,
-                            mtime_ns,
-                        },
-                    );
-                }
-                files.push(rel);
+            if files.is_empty() {
+                bail!("there are no files under {root}");
             }
-            *stats_slot.lock().unwrap_or_else(PoisonError::into_inner) = stats;
             Ok(files)
         })
     }
@@ -396,18 +353,45 @@ impl BidsFileSystem for S3FileSystem {
         paths: &'a [PathBuf],
     ) -> BoxFuture<'a, Result<Vec<Option<FileStat>>>> {
         Box::pin(async move {
-            // From the listing, with no request. `None` for a key the walk did not see,
-            // which on S3 means the caller asked about something outside the prefix.
-            let stats = self.stats.lock().unwrap_or_else(PoisonError::into_inner);
-            Ok(paths.iter().map(|p| stats.get(p).copied()).collect())
+            let mut stats = vec![None; paths.len()];
+            // With their places in `paths`. A path that is not UTF-8 is none of S3's.
+            let mut files: Vec<(&str, usize)> = paths
+                .iter()
+                .enumerate()
+                .filter_map(|(i, path)| Some((path.to_str()?, i)))
+                .collect();
+            files.sort_unstable();
+
+            let patterns = size_listings(&files, LISTING_PAGE);
+            let listings: Vec<_> = patterns.into_iter().map(|p| self.sizes(p)).collect();
+            let mut answers =
+                futures::stream::iter(listings).buffer_unordered(crate::fs::stat_concurrency());
+            while let Some(answer) = answers.try_next().await? {
+                for (file, stat) in answer {
+                    if let Ok(at) = files.binary_search_by_key(&file.as_str(), |&(file, _)| file) {
+                        stats[files[at].1] = Some(stat);
+                    }
+                }
+            }
+            Ok(stats)
         })
     }
 
     fn read_to_string(&self, path: &Path) -> BoxFuture<'_, Result<String>> {
         let url = self.url(path);
-        let read = self.read_object(path, None);
         Box::pin(async move {
-            String::from_utf8(read.await?).with_context(|| format!("{url} is not valid UTF-8"))
+            // Forced to fetch the whole object, httpfs sends one GET. It would otherwise ask for
+            // the size first, with a HEAD.
+            let source = format!(
+                "[{{'filename': {}, 'force_full_download': true}}]",
+                sql_string(&url)
+            );
+            let bytes = self
+                .objects
+                .run(move |conn| read_object(conn, &source, usize::MAX))
+                .await
+                .with_context(|| format!("read {url}"))?;
+            String::from_utf8(bytes).with_context(|| format!("{url} is not valid UTF-8"))
         })
     }
 
@@ -415,30 +399,43 @@ impl BidsFileSystem for S3FileSystem {
     /// of `bytes=0-(max_bytes-1)` returned.
     ///
     /// The whole object is fetched, because httpfs has no ranged read of a chosen length. It
-    /// costs nothing extra: the tabular `read_csv` fetches that body anyway, and with the
-    /// external file cache holding it, that later read makes no request.
+    /// costs nothing extra: the tabular `read_csv` needs the object's size and that body
+    /// anyway. The HTTP metadata cache holds the one and the external file cache the other, so
+    /// that later read makes no request.
     ///
-    /// The fetched body is held in memory until it is sliced. Objects over 16 MiB therefore
-    /// take turns, so `--read-concurrency` large TSVs cannot all be in memory at once.
-    fn read_head(&self, path: &Path, max_bytes: usize) -> BoxFuture<'_, Result<String>> {
-        let large = self
-            .listed_size(path)
-            .is_some_and(|size| size > LARGE_OBJECT_BYTES);
-        let gate = large.then(|| Arc::clone(&self.large_reads));
-        let read = self.read_object(path, Some(max_bytes));
+    /// With `stat`, httpfs asks only for the contents, 2 MiB at a time. Without it, it first asks
+    /// for the size and the time. An object that was replaced after they were listed is read as if
+    /// it still had that size: the end of a longer one is missing, and the read of a shorter one
+    /// fails.
+    ///
+    /// The fetched body is held in memory until it is sliced. Objects over 16 MiB, and those of
+    /// unknown size, therefore take turns, so `--read-concurrency` large TSVs cannot all be in
+    /// memory at once.
+    fn read_head(
+        &self,
+        path: &Path,
+        max_bytes: usize,
+        stat: Option<FileStat>,
+    ) -> BoxFuture<'_, Result<String>> {
+        let url = self.url(path);
         Box::pin(async move {
-            // Taken before `read` is first polled, which is when its blocking task starts.
-            let _turn = match gate {
-                Some(gate) => Some(
-                    gate.acquire_owned()
-                        .await
-                        .context("wait for a large read")?,
-                ),
-                None => None,
+            let source = match stat {
+                Some(stat) => format!("[{}]", with_stat(&url, stat)),
+                None => sql_string(&url),
             };
+            let _turn = if stat.is_none_or(|stat| stat.size_bytes > LARGE_OBJECT_BYTES) {
+                Some(self.large_reads.acquire().await?)
+            } else {
+                None
+            };
+            let head = self
+                .objects
+                .run(move |conn| read_object(conn, &source, max_bytes))
+                .await
+                .with_context(|| format!("read {url}"))?;
             // The slice can split a multi-byte character at its end. Lossy decoding is fine,
             // because only complete leading lines (the header) are used.
-            Ok(String::from_utf8_lossy(&read.await?).into_owned())
+            Ok(String::from_utf8_lossy(&head).into_owned())
         })
     }
 
@@ -454,37 +451,195 @@ impl BidsFileSystem for S3FileSystem {
     }
 }
 
-/// One object as the listing reports it.
-struct Listed {
-    url: String,
-    size: Option<i64>,
-    mtime_ns: Option<i64>,
+/// The listings that say how large `files` are, each as a pattern relative to the root. `files` is
+/// sorted and has none twice. What else is said of a file does not matter here.
+fn size_listings<T: Copy>(files: &[(&str, T)], page: usize) -> Vec<String> {
+    // If all files of a listing are in a folder like `size=6`, DuckDB takes that for a column of
+    // theirs, which replaces the one of `read_blob` with this name. The query then fails. The
+    // listing of all files is safe, unless the dataset has no file outside such a folder.
+    if files.iter().any(|(file, _)| is_below_a_column(file)) {
+        return vec!["**".to_string()];
+    }
+    let mut patterns = Vec::new();
+    divide(files, page, &mut patterns);
+    patterns
 }
 
-/// Every object under `root`, from one flat listing.
-fn list_objects(template: &Mutex<duckdb::Connection>, root: &str) -> Result<Vec<Listed>> {
-    // A connection of its own, so this session setting stays off the pooled readers. The
-    // recursive strategy lists one directory level per request. The flat one pages through
-    // the whole prefix: 3 requests instead of 133 for ds000117.
-    let conn = template
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .try_clone()
-        .context("clone a listing connection")?;
-    conn.execute_batch("SET s3_allow_recursive_globbing = false;")?;
-    let sql = format!(
-        "SELECT filename, size, epoch_ns(last_modified) FROM read_blob({})",
-        sql_string(&format!("{root}**"))
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map([], |row| {
-        Ok(Listed {
-            url: row.get(0)?,
-            size: row.get(1)?,
-            mtime_ns: row.get(2)?,
+/// Whether the name of `file`, or of a folder above it, is that of a column that [`list_sizes`] asks
+/// for, followed by `=`.
+fn is_below_a_column(file: &str) -> bool {
+    file.split(['/', '\\'])
+        .filter_map(|folder| folder.split_once('='))
+        .any(|(name, _)| {
+            let is_name = |column: &&str| name.eq_ignore_ascii_case(column);
+            ["filename", "size", "last_modified"].iter().any(is_name)
         })
+}
+
+/// Divide the question for the sizes of `files` into listings that can be sent side by side, and
+/// add them to `patterns`.
+///
+/// A listing has every file whose path begins with some text, `page` of them at a time, and its
+/// pages come one after the other. So files that begin alike are divided by the letter that comes
+/// next, until they fit on a page. That works for a few folders with many files as for many with
+/// few. Only after a character that has a meaning in a pattern it does not: each listing would go
+/// through all files that begin with what is before it.
+fn divide<T: Copy>(files: &[(&str, T)], page: usize, patterns: &mut Vec<String>) {
+    let ([(first, _), ..], [.., (last, _)]) = (files, files) else {
+        return;
+    };
+    // What the first and the last begin with, all of them do, because they are sorted.
+    let start = common_start(first, last);
+    if files.len() > page && !start.contains(PATTERN_CHARS) {
+        let next_letter = |file: &str| file[start.len()..].chars().next();
+        for group in files.chunk_by(|a, b| next_letter(a.0) == next_letter(b.0)) {
+            divide(group, page, patterns);
+        }
+        return;
+    }
+    // With `*` in their place, other files can match as well.
+    let literal = start.replace(PATTERN_CHARS, "*");
+    let folder = start.rfind('/').map_or(0, |slash| slash + 1);
+    if folder == start.len() {
+        patterns.push(format!("{literal}**"));
+        return;
+    }
+    // A `*` does not go beyond the name of one file or folder.
+    let has_folder = |file: &(&str, T)| file.0[folder..].contains('/');
+    let (below, own): (Vec<_>, Vec<_>) = files.iter().copied().partition(has_folder);
+    if own.is_empty() {
+        patterns.push(format!("{literal}*/**"));
+    } else if below.is_empty() {
+        patterns.push(format!("{literal}*"));
+    } else {
+        divide(&own, page, patterns);
+        divide(&below, page, patterns);
+    }
+}
+
+/// The text that both `a` and `b` begin with.
+fn common_start<'a>(a: &'a str, b: &str) -> &'a str {
+    let mut letters = a.char_indices().zip(b.chars());
+    let end = match letters.find(|((_, a), b)| a != b) {
+        Some(((at, _), _)) => at,
+        None => a.len().min(b.len()),
+    };
+    &a[..end]
+}
+
+/// The path of every file under `root`, relative to it, from one flat listing.
+///
+/// The result is read while the listing goes on. All of it would be one more copy of the names.
+///
+/// The pattern is a parameter, here and in [`list_sizes`], so that the listing starts only once.
+/// DuckDB sends its first request when it plans the query. With the pattern in the text, that would
+/// happen when the statement is prepared, and again when it runs.
+fn list_files(conn: &duckdb::Connection, root: &str) -> Result<Vec<PathBuf>> {
+    let mut stmt = conn.prepare("SELECT file FROM glob(?)")?;
+    let mut files = Vec::new();
+    for batch in stmt.stream_arrow([format!("{root}**")])? {
+        let batch = batch?;
+        let urls = batch
+            .column(0)
+            .as_string_opt::<i32>()
+            .context("the names in a listing are not text")?;
+        for url in urls.iter().flatten() {
+            let Some(file) = url.strip_prefix(root) else {
+                bail!("the listing of {root} returned {url}, which is outside it");
+            };
+            // A key ending in `/` is a directory placeholder, not a file.
+            if !file.is_empty() && !file.ends_with('/') {
+                files.push(PathBuf::from(file));
+            }
+        }
+    }
+    Ok(files)
+}
+
+/// Size and mtime of each object under `root` that `pattern` matches, by its path relative to it.
+///
+/// Neither takes a request for each object: the listing has both. Only an empty object is asked for
+/// as well, because httpfs does not trust a size of 0.
+fn list_sizes(
+    conn: &duckdb::Connection,
+    root: &str,
+    pattern: &str,
+) -> Result<Vec<(String, FileStat)>> {
+    let mut stmt =
+        conn.prepare("SELECT filename, size, epoch_ns(last_modified) FROM read_blob(?)")?;
+    let rows = stmt.query_map([format!("{root}{pattern}")], |row| {
+        let url: String = row.get(0)?;
+        let (size, mtime_ns): (Option<i64>, Option<i64>) = (row.get(1)?, row.get(2)?);
+        Ok((url, size, mtime_ns))
     })?;
-    rows.collect::<duckdb::Result<_>>().map_err(Into::into)
+    let mut sizes = Vec::new();
+    for row in rows {
+        let (url, size, mtime_ns) = row?;
+        if let (Some(file), Some(size), Some(mtime_ns)) = (url.strip_prefix(root), size, mtime_ns)
+            && let Ok(size_bytes) = u64::try_from(size)
+        {
+            let stat = FileStat {
+                size_bytes,
+                mtime_ns,
+            };
+            sizes.push((file.to_string(), stat));
+        }
+    }
+    Ok(sizes)
+}
+
+/// The object at `url`, for the list of files that `read_blob` or `read_csv` is given, with what
+/// httpfs would otherwise send a HEAD for. It takes the three facts only together. The listings have
+/// no ETag, and an empty one is not checked.
+pub(crate) fn with_stat(url: &str, stat: FileStat) -> String {
+    format!(
+        "{{'filename': {url}, 'file_size': {size}, 'last_modified': make_timestamp({time}), \
+         'etag': ''}}",
+        url = sql_string(url),
+        size = stat.size_bytes,
+        time = stat.mtime_ns / 1000,
+    )
+}
+
+/// The first `limit` bytes of the object that `source` tells `read_blob` to read.
+///
+/// DuckDB fetches the whole object either way. `limit` only bounds what is copied out of its
+/// result, which is why the slice is taken from the borrowed blob.
+fn read_object(conn: &duckdb::Connection, source: &str, limit: usize) -> Result<Vec<u8>> {
+    let sql = format!("SELECT content FROM read_blob({source})");
+    let bytes = conn.query_row(&sql, [], |row| {
+        let bytes = row.get_ref(0)?.as_blob()?;
+        Ok(bytes[..limit.min(bytes.len())].to_vec())
+    })?;
+    Ok(bytes)
+}
+
+/// A connection to a new DuckDB instance that can list what is under `root`.
+///
+/// Listings have an instance of their own, because a secret decides whether a URL may be a
+/// pattern, and DuckDB takes the one whose scope matches most of the URL. The secret by which
+/// keys are read literally would also be the one for a listing of any folder under the root.
+/// Nor does the catalog's instance then keep what a listing says of every object, in case it is
+/// read.
+fn open_for_listing(root: &str, region: &str, signing: SigningMode) -> Result<duckdb::Connection> {
+    let conn = duckdb::Connection::open_in_memory()?;
+    load_extensions(&conn, signing)?;
+    create_secret(
+        &conn,
+        &secret_name("list", root),
+        root,
+        region,
+        signing,
+        false,
+    )?;
+    // The recursive strategy lists one directory level per request. The flat one pages through
+    // the whole prefix. And a listing has nothing to compute, so it needs no threads of its own.
+    conn.execute_batch(
+        "SET GLOBAL s3_allow_recursive_globbing = false; \
+         SET GLOBAL enable_external_file_cache = false; \
+         SET GLOBAL threads = 1;",
+    )?;
+    Ok(conn)
 }
 
 /// Install and load httpfs on `conn`, plus the `aws` extension for signed access.
@@ -608,10 +763,138 @@ fn sql_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn sql_string_escapes_quotes() {
         assert_eq!(sql_string("s3://b/it's.json"), "'s3://b/it''s.json'");
+    }
+
+    /// The patterns that [`divide`] makes of `files`.
+    fn patterns(files: &[impl AsRef<str>], page: usize) -> Vec<String> {
+        let mut files: Vec<(&str, ())> = files.iter().map(|file| (file.as_ref(), ())).collect();
+        files.sort_unstable();
+        size_listings(&files, page)
+    }
+
+    #[test]
+    fn a_small_dataset_takes_one_listing() {
+        let files = ["README", "sub-01/anat/T1w.nii", "sub-02/anat/T1w.nii"];
+        assert_eq!(patterns(&files, 3), ["**"]);
+        assert!(patterns(&[""; 0], 3).is_empty());
+    }
+
+    /// Paths that begin alike are divided by the letter that comes next, until no more than a page
+    /// of them is left. A file and a folder that begin alike take a listing each, because a `*` ends
+    /// at the next `/`.
+    #[test]
+    fn a_large_dataset_is_listed_by_how_its_paths_begin() {
+        let files = [
+            "README",
+            "sub-01/anat/T1w.json",
+            "sub-01/anat/T1w.nii",
+            "sub-01/func/bold.json",
+            "sub-01/func/bold.nii",
+            "sub-02.html",
+            "sub-02/anat/T1w.nii",
+            "sub-02/func/bold.nii",
+        ];
+        assert_eq!(
+            patterns(&files, 3),
+            [
+                "README*",
+                "sub-01/anat/T1w.*",
+                "sub-01/func/bold.*",
+                "sub-02.html*",
+                "sub-02/**",
+            ]
+        );
+    }
+
+    /// Neither a request for each file of a folder with many, nor one page after the other.
+    #[test]
+    fn a_folder_with_many_files_of_its_own_is_divided() {
+        let files: Vec<String> = (0..100).map(|i| format!("reports/{i:02}.html")).collect();
+        let patterns = patterns(&files, 10);
+        assert_eq!(patterns.len(), 10);
+        assert_eq!(patterns[3], "reports/3*");
+    }
+
+    /// S3 is asked for all keys that begin with `data/scan`, whatever the rest of a pattern is.
+    #[test]
+    fn files_are_not_divided_by_what_comes_after_a_bracket() {
+        let files: Vec<String> = (0..100).map(|i| format!("data/scan[{i:02}].dcm")).collect();
+        assert_eq!(patterns(&files, 10), ["data/scan**"]);
+    }
+
+    #[test]
+    fn a_folder_called_like_a_column_is_not_listed_by_itself() {
+        let files = |folder| {
+            [
+                "README".to_string(),
+                format!("{folder}/a.nii"),
+                format!("{folder}/b.nii"),
+            ]
+        };
+        for column in ["size=6", "x/Last_Modified=2020", "filename=a/sub-01"] {
+            assert_eq!(patterns(&files(column), 1), ["**"], "{column}");
+        }
+        for other in ["kernel=6", "size-6", "my_size=6"] {
+            assert_eq!(patterns(&files(other), 1).len(), 3, "{other}");
+        }
+    }
+
+    /// Whether httpfs finds `file` with `pattern`. It compares the two folder by folder. A `*`
+    /// stands for any part of a name, and `**` at the end for everything from there on.
+    fn finds(pattern: &str, file: &str) -> bool {
+        fn is_named(name: &str, pattern: &str) -> bool {
+            let Some((start, rest)) = pattern.split_once('*') else {
+                return name == pattern;
+            };
+            name.strip_prefix(start).is_some_and(|name| {
+                let ends = name.char_indices().map(|(at, _)| at).chain([name.len()]);
+                ends.into_iter().any(|at| is_named(&name[at..], rest))
+            })
+        }
+        let mut names = file.split('/').filter(|name| !name.is_empty());
+        for pattern in pattern.split('/').filter(|pattern| !pattern.is_empty()) {
+            match names.next() {
+                Some(_) if pattern == "**" => return true,
+                Some(name) if is_named(name, pattern) => {}
+                _ => return false,
+            }
+        }
+        names.next().is_none()
+    }
+
+    proptest! {
+        /// Every file is in one of the listings, whatever its name has in it. A file that is in
+        /// none would silently have no size.
+        #[test]
+        fn no_file_is_left_out_of_the_listings(
+            files in proptest::collection::btree_set(r"([ab*?\[\\é]{1,2}/{1,2}){0,3}[ab*?\[\\é]{1,3}", 0..40),
+            page in 1..6_usize,
+        ) {
+            let files: Vec<String> = files.into_iter().collect();
+            let patterns = patterns(&files, page);
+            for file in &files {
+                prop_assert!(patterns.iter().any(|p| finds(p, file)), "{file}: {patterns:?}");
+            }
+        }
+
+        /// No listing goes on to a second page, where the names are like those of a dataset.
+        #[test]
+        fn a_listing_has_one_page(
+            files in proptest::collection::btree_set("(sub-[0-9]{2}/){0,1}((anat|func)/){0,1}[a-c]{2}[.](nii|json)", 0..60),
+            page in 1..9_usize,
+        ) {
+            let files: Vec<String> = files.into_iter().collect();
+            for pattern in patterns(&files, page) {
+                let start = pattern.split('*').next().unwrap();
+                let listed = files.iter().filter(|file| file.starts_with(start)).count();
+                prop_assert!(listed <= page, "{pattern}: {listed} files");
+            }
+        }
     }
 
     #[test]

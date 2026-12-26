@@ -32,9 +32,8 @@ fn schema_diff_reports_overlay_additions() {
     );
 }
 
-/// An adapter is a *named bundle*, and its three artifacts are each optional: a name
-/// resolves if bidslake ships any of an overlay, a term map, or an ingestion fragment
-/// under it.
+/// An adapter is a *named bundle*, and its artifacts are each optional: a name resolves if
+/// bidslake ships any of an overlay, a term map, or an ingestion fragment under it.
 #[rstest]
 // An overlay and an ingestion fragment but no term map — its filenames already carry BIDS
 // entities. This is the case that used to be rejected outright.
@@ -43,6 +42,8 @@ fn schema_diff_reports_overlay_additions() {
 #[case("qsiprep")]
 // All three artifacts.
 #[case("freesurfer")]
+// All three, and the meanings of its `desc` labels.
+#[case("hcp")]
 fn adapter_resolves_with_a_partial_artifact_set(#[case] name: &str) {
     let output = Command::new(env!("CARGO_BIN_EXE_bidslake"))
         .args(["schema", "--adapter", name, "--diff"])
@@ -65,7 +66,7 @@ fn unknown_adapter_lists_every_bundled_name() {
         .expect("run bidslake");
     assert!(!output.status.success(), "unknown adapter should fail");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    for name in ["fmriprep", "freesurfer", "mriqc", "qsiprep"] {
+    for name in ["fmriprep", "freesurfer", "hcp", "mriqc", "qsiprep"] {
         assert!(stderr.contains(name), "should list {name}:\n{stderr}");
     }
 }
@@ -200,6 +201,44 @@ fn no_bidsignore_reveals_hidden_overlay_files() {
         revealed.contains("ingested: 1"),
         "--no-bidsignore should let the overlay ingest the hidden confounds:\n{revealed}"
     );
+}
+
+/// A run without an adapter that an earlier one had says what it removed, table by table. The
+/// meanings of labels belong to no file, so they are counted as labels.
+#[test]
+fn a_run_without_the_adapter_lists_what_it_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let dataset = dir.path().join("hcp");
+    let run = dataset.join("000001/MNINonLinear/Results/tfMRI_WM_LR");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(
+        run.join("Movement_Regressors.txt"),
+        "0 0 0 0 0 0 0 0 0 0 0 0\n",
+    )
+    .unwrap();
+    let index_with = |adapter: &str| -> String {
+        let output = Command::new(env!("CARGO_BIN_EXE_bidslake"))
+            .args(["index", "--dataset-id", "hcp", "--adapter", adapter, "-i"])
+            .arg(&dataset)
+            .arg("-o")
+            .arg(dir.path().join("catalog.duckdb"))
+            .output()
+            .expect("run bidslake");
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{stderr}");
+        stderr
+    };
+    index_with("hcp");
+
+    let report = index_with("freesurfer");
+
+    for line in [
+        "  hcp_confounds: 1 row(s) of 1 file(s)\n",
+        "  descriptions: 1 label(s) that no file has now\n",
+        "This run's schema has no table hcp_confounds.",
+    ] {
+        assert!(report.contains(line), "no {line:?} in:\n{report}");
+    }
 }
 
 /// `link init` reads a dataset's links from its stored `dataset_description` row, and which of

@@ -445,13 +445,14 @@ pub fn validate_layout(document: &Value) -> Vec<String> {
 }
 
 /// Layouts bidslake ships, addressable by name.
-pub const BUNDLED_LAYOUT_NAMES: &[&str] = &["feat", "freesurfer"];
+pub const BUNDLED_LAYOUT_NAMES: &[&str] = &["feat", "freesurfer", "hcp"];
 
 /// The raw JSON source of a bundled layout, or `None` if `name` is not bundled.
 pub fn bundled_layout_source(name: &str) -> Option<&'static str> {
     Some(match name {
         "feat" => include_str!("../data/layouts/feat.json"),
         "freesurfer" => include_str!("../data/layouts/freesurfer.json"),
+        "hcp" => include_str!("../data/layouts/hcp.json"),
         _ => return None,
     })
 }

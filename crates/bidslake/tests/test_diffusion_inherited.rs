@@ -311,11 +311,10 @@ async fn root_level_events_are_stored_once_and_shared() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Re-indexing must not duplicate gradient rows: `bvals`/`bvecs` upsert on
-/// `(file_id, row_idx)`, and `file_id` is content-derived, so a second run lands on the same
-/// rows (docs/adr/0006 §4).
+/// Re-indexing must not duplicate gradient rows: a second run clears the rows of the files that
+/// it finds before it writes them again (docs/adr/0006 §7).
 #[tokio::test]
-async fn re_indexing_upserts_gradients() -> anyhow::Result<()> {
+async fn re_indexing_replaces_gradients() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();
     fs::create_dir_all(root.join("sub-01/dwi"))?;
@@ -337,7 +336,7 @@ async fn re_indexing_upserts_gradients() -> anyhow::Result<()> {
     assert_eq!(
         shape(&db)?,
         before,
-        "a re-index upserts rather than doubling"
+        "a re-index replaces rather than doubles"
     );
     Ok(())
 }

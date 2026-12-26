@@ -1,0 +1,23 @@
+{
+  "IngestionSchemaVersion": "0.1.0",
+  "rules": [
+    { "selectors": ["match(path, \"^/[^/]+/(\\.xdlm|ProcessingInfo)/\")"], "disposition": "ignore" },
+    { "selectors": ["match(path, \"^/[^/]+/MEG/(.+/)?(figures|provenance)/\")"], "disposition": "ignore" },
+    { "selectors": ["match(path, \"^/[^/]+/MNINonLinear/.+/filtered_func_data\\.ica/report/\")"], "disposition": "ignore" },
+    { "selectors": ["match(path, \"^/[^/]+/MNINonLinear/.+_QC_Summary_Plot(_z)?\\.png$\")"], "disposition": "ignore" },
+    { "selectors": ["match(path, \"^/[^/]+/T1w/Diffusion\\.bedpostX/logs/\")"], "disposition": "ignore" },
+    { "selectors": ["match(path, \"^/[^/]+/T1w/[^/]+/touch/\")"], "disposition": "ignore" },
+    { "selectors": ["match(path, \"^/[^/]+/MNINonLinear/.+/Movement_Regressors\\.txt$\")"], "disposition": "read", "reader": "hcp_confounds" },
+    { "selectors": ["match(path, \"^/[^/]+/(MNINonLinear|unprocessed)/.+/EVs/\")", "suffix == \"events\""], "disposition": "read", "reader": "fsl_timing" },
+    { "selectors": ["match(path, \"^/[^/]+/MNINonLinear/.+\\.feat/Contrasts\\.txt$\")"], "disposition": "read", "reader": "hcp_contrasts" },
+    { "selectors": ["match(path, \"^/[^/]+/T1w/Diffusion(_7T)?/bv(als|ecs)$\")"], "disposition": "read", "reader": "diffusion" },
+    { "selectors": ["match(path, \"^/[^/]+/(MNINonLinear|unprocessed|MEG|release-notes)/\")", "suffix != \"metrics\""], "disposition": "catalog" },
+    { "selectors": ["match(path, \"^/[^/]+/T1w/([^/]+$|(Native|Results|fsaverage_LR[0-9]+k|Diffusion[^/]*)/)\")"], "disposition": "catalog" }
+  ],
+  "tables": {
+    "hcp_confounds": {
+      "undeclared": "catalog",
+      "describes": { "association": "hcp_confounds", "axis": "volume", "view": "timeseries" }
+    }
+  }
+}

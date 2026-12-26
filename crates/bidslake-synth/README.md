@@ -10,9 +10,9 @@ cargo run -p bidslake-synth -- /tmp/synth \
 ```
 
 Each producer writes its own subdirectory under the output path, and each prints the
-`bidslake index` command its tree needs — a FreeSurfer root needs `--adapter freesurfer`, an
-fMRIPrep root with a `.bidsignore` needs `--no-bidsignore`, and a tree with no instructions is a
-tree nobody indexes correctly.
+`bidslake index` command its tree needs — a FreeSurfer root needs `--adapter freesurfer`, an HCP
+root needs `--adapter hcp` as well, an fMRIPrep root with a `.bidsignore` needs `--no-bidsignore`,
+and a tree with no instructions is a tree nobody indexes correctly.
 
 ## What it is for
 
@@ -35,6 +35,30 @@ cargo run -p bidslake-synth -- /tmp/probe \
 That is the fastest way to find out that a hand-written PCRE claims one path and not its sibling.
 `--explain` writes nothing and exits nonzero when a role renders a path nothing claims.
 
+**Checking an adapter against a real dataset, by its file names alone.** A layout has one path of
+each kind, and a real tree has thousands. `--paths` takes a list of names instead, which can come
+from a machine that the data itself cannot leave:
+
+```bash
+cd /data/my-dataset && find . -type f > ~/names.txt
+```
+
+```bash
+cargo run -p bidslake-synth -- /tmp/probe --paths ~/names.txt --adapter freesurfer --explain
+```
+
+Each line of the report has the path, what claims it, its datatype, suffix and extension, what an
+ingest does with it, the table its rows go to, and its labels. A file that is not read has no table.
+Neither has one with gradients, whose rows go to `bvals` or `bvecs`. A FreeSurfer `.stats` file that
+is read also has a row in `freesurfer_measures`, which the report does not name. `UNKNOWN` marks a
+name that the adapter does not know, and `hidden` one that an index of a local folder never sees,
+because it starts with a dot or is in a folder that does. Several adapters apply in the order given,
+but with `feat` last, as an index has to name it.
+
+Without `--explain` the tree is written, with contents made up for every file that the adapter knows
+and a table is read from. The others, images included, are empty. So the dataset has as many files
+as the real one, with the same names, and none of its data.
+
 **Not** correctness testing. Those fixtures are hand-written, in `crates/bidslake/tests/`, where
 the expected values are written out by a human and each file carries the reason it exists.
 
@@ -46,6 +70,7 @@ the expected values are written out by a human and each file carries the reason 
 | Every tabular body — `rules.tabular_data` + `objects.columns` | yes |
 | Sidecar bodies — `rules.sidecars` + `objects.metadata` | yes |
 | Layout-backed tree paths — a layout's `Roles` and `Examples` | yes |
+| The paths of a `--paths` list | no: they come from a real tree |
 | Derivative paths for pipeline-invented vocabulary | **no** |
 
 The last row looks like a gap and is a fact about the documents. No bundled overlay touches
@@ -80,11 +105,11 @@ on exactly one and attribute the difference to it.
 
 ## Two things worth knowing
 
-**Imaging files are not empty.** They carry a 348-byte NIfTI-1 header and eight voxels, gzipped
-without compression, at about 380 bytes each — a hundred-thousand-file tree grows by roughly forty
-megabytes. An empty `.nii.gz` is four validator errors, and the bar this crate holds itself to is
-that a generated raw tree passes `bids-validator-rs` cleanly. The gzip is stored rather than
-deflated because `NIFTI_TOO_SMALL` compares the *on-disk* byte count against 348, so a
+**NIfTI files in a `raw` or `fmriprep` tree are not empty.** They carry a 348-byte header and eight
+voxels, gzipped without compression, at about 380 bytes each — a hundred-thousand-file tree grows
+by roughly forty megabytes. An empty `.nii.gz` is four validator errors, and the bar this crate
+holds itself to is that a generated raw tree passes `bids-validator-rs` cleanly. The gzip is stored
+rather than deflated because `NIFTI_TOO_SMALL` compares the *on-disk* byte count against 348, so a
 well-compressed valid volume is reported as too small to hold the header it demonstrably holds.
 
 **`--bidsignore` is off by default**, which is the opposite of faithful on purpose. The file

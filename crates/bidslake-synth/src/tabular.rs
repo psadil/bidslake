@@ -14,6 +14,11 @@
 //! Three shapes, because the three engines read three formats: `csv` wants a header row,
 //! `matrix` is positional and headerless, and `fs_stats` carries its column names inside the
 //! file on a `# ColHeaders` line.
+//!
+//! The last few functions are for the readers whose files do not have the columns of a table in
+//! them: [`gradients`], [`head_motion`] with [`column()`], [`timing`] and [`names`]. What such a
+//! file looks like is the producer's own convention, which no schema describes, so it is written
+//! out here.
 
 use std::collections::BTreeMap;
 
@@ -213,6 +218,69 @@ pub fn confounds(schema: &Schema, spec: &TableSpec, rows: usize, extra: usize) -
         out.push('\n');
     }
     out
+}
+
+/// The gradients of a diffusion run with `volumes` volumes: one line of b-values, or three lines of
+/// b-vector components, going by the name of the file. The first volume has none.
+pub fn gradients(path: &str, volumes: usize) -> String {
+    let line = |value: &dyn Fn(usize) -> &'static str| -> String {
+        let values: Vec<&str> = (0..volumes).map(value).collect();
+        format!("{}\n", values.join(" "))
+    };
+    if path.ends_with("bvec") || path.ends_with("bvecs") {
+        (0..3)
+            .map(|axis| {
+                line(&|volume| {
+                    if volume > 0 && volume % 3 == axis {
+                        "1"
+                    } else {
+                        "0"
+                    }
+                })
+            })
+            .collect()
+    } else {
+        line(&|volume| if volume == 0 { "0" } else { "1000" })
+    }
+}
+
+/// Head motion as the HCP pipelines write it (`Movement_Regressors.txt`): for each volume, three
+/// translations in mm and three rotations in degrees, and then how much each of the six differs
+/// from the volume before.
+pub fn head_motion(volumes: usize) -> String {
+    let position = |volume: usize, column: usize| 0.1 * column as f64 + 0.01 * (volume % 7) as f64;
+    let mut out = String::new();
+    for volume in 0..volumes {
+        let before = volume.saturating_sub(1);
+        let positions = (0..6).map(|column| position(volume, column));
+        let changes = (0..6).map(|column| position(volume, column) - position(before, column));
+        let line: Vec<String> = positions
+            .chain(changes)
+            .map(|v| format!("{v:.6}"))
+            .collect();
+        out.push_str(&line.join("  "));
+        out.push('\n');
+    }
+    out
+}
+
+/// One number on each line: a single column of a table whose others are in other files.
+pub fn column(rows: usize) -> String {
+    (0..rows)
+        .map(|row| format!("{:.6}\n", 0.01 * (row % 11) as f64))
+        .collect()
+}
+
+/// An FSL timing file: onset, duration and weight, one event on each line.
+pub fn timing(events: usize) -> String {
+    (0..events)
+        .map(|event| format!("{:.3}\t{:.3}\t1\n", 10.0 + 25.0 * event as f64, 12.0))
+        .collect()
+}
+
+/// A name on each line, for a file whose line numbers mean something.
+pub fn names(count: usize) -> String {
+    (1..=count).map(|n| format!("NAME-{n}\n")).collect()
 }
 
 #[cfg(test)]

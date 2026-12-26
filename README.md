@@ -89,6 +89,28 @@ BIDSLAKE_TIMING=1 ./target/release/bidslake index -i dataset -o out.duckdb \
 `BIDSLAKE_METADATA_CONCURRENCY` also tunes `bids-validator`, which walks the same trees through
 the same code and has no flags of its own.
 
+## Memory
+
+An index run works through the dataset in parts of 5,000 files. What a part needs depends on how
+much metadata its files have. Of the parts that are done, the list of their files stays in memory,
+and some of their rows: DuckDB writes the new rows of a table to the catalog once it has about
+600,000 of them. If it reaches its limit, which is 80% of the memory that the machine or the SLURM
+job has, it moves rows to `--temp-dir`.
+
+Measured with generated datasets, the HCP ones from the file names of one real subject:
+
+| Dataset | Files | Highest memory use |
+|---|---|---|
+| fMRIPrep, with 100 KB of confounds metadata per run | 69,000 | 1.2 GB |
+| Raw BIDS | 310,000 | 1.0 GB |
+| HCP | 1.7 million | 0.9 GB |
+| HCP | 16.2 million | 5.6 GB |
+
+Indexing a dataset a second time takes somewhat more: 6.5 GB for the last of these.
+
+A run from S3 first lists the names of all files, and that takes about 1.1 KB of memory per file:
+2.4 GB for 2.1 million files. A local run needs nothing like it.
+
 ## Documentation
 
 - **[The book](docs/introduction.md)** — orientation, vocabulary, the architecture decisions, and

@@ -8,7 +8,7 @@
 
 mod common;
 
-use bidslake::db::{BidsDb, Upsert};
+use bidslake::db::BidsDb;
 use bidslake::schema::Schema;
 use rstest::rstest;
 use uuid::Uuid;
@@ -60,9 +60,8 @@ fn all_files_is_a_view_over_the_registry() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The concept columns are on the view, not the registry. That placement is what makes the
-/// registry free of generated columns — a precondition for the bulk staged upsert — and what
-/// makes widening the concept set free.
+/// The concept columns are on the view, not the registry. That placement is what makes widening
+/// the concept set free.
 ///
 /// The registry itself holds three kinds of column and no others: **identity** (`file_id`
 /// and the three parts it hashes), **classification** (`status` — what became of a file
@@ -241,6 +240,35 @@ async fn every_walked_file_has_a_registry_row() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Some programs unpack a ZIP archive from Windows into files with backslashes in their names. The
+/// path of such a file is that of the one it should have been. If both are there, the catalog has
+/// one row for the two of them.
+#[cfg(unix)]
+#[tokio::test]
+async fn two_files_with_one_path_are_registered_once() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for name in ["sub-01/anat/sub-01_T1w", r"sub-01\anat\sub-01_T1w"] {
+        common::write(dir.path(), &format!("{name}.nii.gz"), b"");
+        common::write(
+            dir.path(),
+            &format!("{name}.json"),
+            br#"{"EchoTime": 0.03}"#,
+        );
+    }
+
+    let db = common::ingest(dir.path()).await?;
+    common::ingest_inferred_into(&db, dir.path()).await?;
+
+    let files = "SELECT file_path FROM file_registry ORDER BY ALL";
+    let expected = [
+        "sub-01/anat/sub-01_T1w.json",
+        "sub-01/anat/sub-01_T1w.nii.gz",
+    ];
+    assert_eq!(names(&db, files)?, expected);
+    assert_eq!(common::count(&db, "sidecars")?, 1);
+    Ok(())
+}
+
 /// The file classes that used to be unrecorded — sidecars, gradients, documentation,
 /// root-level tabular files — now addressable by their own path.
 #[rstest]
@@ -382,11 +410,11 @@ async fn a_malformed_id_is_refused_by_the_engine() -> anyhow::Result<()> {
     });
 
     // `{:#}` for the whole context chain: anyhow's plain `Display` prints only the outermost
-    // `.context()`, which here is "upserting 1 rows into file_registry" — true, and silent
+    // `.context()`, which here is "appending row 0 to file_registry" — true, and silent
     // about why.
     let err = format!(
         "{:#}",
-        db.upsert_rows(&schema, "file_registry", Upsert::InsertOrReplace, &[row])
+        db.append_rows(&schema, "file_registry", &[row])
             .unwrap_err()
     );
 

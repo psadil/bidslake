@@ -274,7 +274,7 @@ async fn a_cleared_file_no_longer_says_it_was_ingested() -> anyhow::Result<()> {
         |r| r.get(0),
     )?;
 
-    db.clear_files(&schema(None)?, &[events.parse()?])?;
+    db.clear_files(&schema(None)?, [events.parse()?])?;
 
     let status: Option<String> = db.conn.query_row(
         "SELECT status FROM file_registry WHERE file_path = ?",

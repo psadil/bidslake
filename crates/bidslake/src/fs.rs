@@ -102,11 +102,10 @@ pub trait BidsFileSystem: Send + Sync {
     /// moments, and a dataset can change between them. That is data about the tree, not an
     /// error to abort an ingest over.
     ///
-    /// Separate from [`Self::walk`] rather than folded into it, because the two backends
-    /// come by this differently: S3 already has size and mtime in the listing it just
-    /// paged through and answers from memory, while a POSIX filesystem has to ask. Keeping
-    /// them apart is also what lets an ingest skip the stat pass entirely (`--no-stat`)
-    /// without the walk knowing.
+    /// Separate from [`Self::walk`] rather than folded into it, because neither backend gets
+    /// this for nothing: a POSIX filesystem has to ask for each file, and in S3 the sizes come
+    /// from further listings (see [`crate::s3`]). Keeping them apart is also what lets an ingest
+    /// of local files skip the stat pass (`--no-stat`) without the walk knowing.
     fn stat_many<'a>(
         &'a self,
         paths: &'a [PathBuf],
@@ -121,9 +120,17 @@ pub trait BidsFileSystem: Send + Sync {
     /// first `max_bytes`: DuckDB's external file cache then answers that TSV's `read_csv`,
     /// so the full fetch saves a second request rather than costing one.
     ///
+    /// `stat` is what [`Self::stat_many`] said of the file, if it was asked. It saves the S3
+    /// backend a request.
+    ///
     /// The returned prefix may end mid-line and, when it is cut at `max_bytes`, mid-UTF-8.
     /// Callers must only rely on complete leading lines.
-    fn read_head(&self, path: &Path, _max_bytes: usize) -> BoxFuture<'_, Result<String>> {
+    fn read_head(
+        &self,
+        path: &Path,
+        _max_bytes: usize,
+        _stat: Option<FileStat>,
+    ) -> BoxFuture<'_, Result<String>> {
         self.read_to_string(path)
     }
 
@@ -309,7 +316,12 @@ impl BidsFileSystem for LocalFileSystem {
         })
     }
 
-    fn read_head(&self, path: &Path, max_bytes: usize) -> BoxFuture<'_, Result<String>> {
+    fn read_head(
+        &self,
+        path: &Path,
+        max_bytes: usize,
+        _stat: Option<FileStat>,
+    ) -> BoxFuture<'_, Result<String>> {
         use tokio::io::AsyncReadExt;
         let full_path = self.root.join(path);
         Box::pin(async move {

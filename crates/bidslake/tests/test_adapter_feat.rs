@@ -344,8 +344,10 @@ async fn motion_columns_follow_mcflirts_order(
     #[case] want: f64,
 ) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    write_feat_tree(dir.path());
-    let db = ingest_with_adapters(dir.path(), &["feat"]).await?;
+    // `line` is what the reader calls the text of a line. A folder's name must not replace it.
+    let root = dir.path().join("line=9");
+    write_feat_tree(&root);
+    let db = ingest_with_adapters(&root, &["feat"]).await?;
 
     let got: f64 = db.conn.query_row(
         &format!("SELECT {column} FROM feat_motion WHERE row_idx = 0"),

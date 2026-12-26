@@ -1,0 +1,323 @@
+{
+  "LayoutVersion": "0.1.0",
+  "TermMap": "hcp",
+  "Roles": {
+    "t1w": {
+      "Template": "T1w/T1w_acpc_dc_restore.nii.gz",
+      "Concepts": { "datatype": "anat", "suffix": "T1w" },
+      "Entities": { "desc": "preproc" },
+      "Description": "The T1w image, turned to the AC-PC line and corrected for distortion and bias field. Everything else in `T1w/` is aligned to it."
+    },
+    "t2w": {
+      "Template": "T1w/T2w_acpc_dc_restore.nii.gz",
+      "Concepts": { "datatype": "anat", "suffix": "T2w" },
+      "Entities": { "desc": "preproc" },
+      "Description": "The T2w image, registered to the T1w image and corrected in the same way."
+    },
+    "brain_mask": {
+      "Template": "T1w/brainmask_fs.nii.gz",
+      "Concepts": { "datatype": "anat", "suffix": "mask" },
+      "Entities": { "desc": "brain" },
+      "Description": "The brain mask, from FreeSurfer."
+    },
+    "aparc_aseg": {
+      "Template": "T1w/aparc+aseg.nii.gz",
+      "Concepts": { "datatype": "anat", "suffix": "dseg" },
+      "Entities": { "desc": "aparcaseg" },
+      "Description": "FreeSurfer's cortical parcellation and subcortical segmentation, resampled to the T1w image."
+    },
+    "midthickness": {
+      "Template": "T1w/fsaverage_LR32k/{id}.{hemi}.midthickness.32k_fs_LR.surf.gii",
+      "Concepts": { "datatype": "anat", "suffix": "midthickness" },
+      "Entities": { "space": "T1w", "den": "32k" },
+      "Description": "The surface halfway through the cortex, on the standard 32k mesh but in the subject's own space. This is the one to measure distances and areas on. `{hemi}` is HCP's `L` or `R`, which is also the BIDS label."
+    },
+    "t1w_mni": {
+      "Template": "MNINonLinear/T1w_restore.nii.gz",
+      "Concepts": { "datatype": "anat", "suffix": "T1w" },
+      "Entities": { "space": "MNI152NLin6Asym", "desc": "preproc" },
+      "Description": "`t1w`, warped to MNI space."
+    },
+    "acpc_dc2standard": {
+      "Template": "MNINonLinear/xfms/acpc_dc2standard.nii.gz",
+      "Concepts": { "datatype": "anat", "suffix": "xfm" },
+      "Entities": { "from": "T1w", "to": "MNI152NLin6Asym" },
+      "Description": "The warp from the space of `t1w` to MNI space."
+    },
+    "standard2acpc_dc": {
+      "Template": "MNINonLinear/xfms/standard2acpc_dc.nii.gz",
+      "Concepts": { "datatype": "anat", "suffix": "xfm" },
+      "Entities": { "from": "MNI152NLin6Asym", "to": "T1w" },
+      "Description": "The inverse of `acpc_dc2standard`."
+    },
+    "thickness": {
+      "Template": "MNINonLinear/fsaverage_LR32k/{id}.thickness.32k_fs_LR.dscalar.nii",
+      "Concepts": { "datatype": "anat", "suffix": "thickness" },
+      "Entities": { "space": "fsLR", "den": "32k" },
+      "Description": "Cortical thickness at each vertex of both hemispheres."
+    },
+    "myelin_map": {
+      "Template": "MNINonLinear/fsaverage_LR32k/{id}.MyelinMap_BC.32k_fs_LR.dscalar.nii",
+      "Concepts": { "datatype": "anat", "suffix": "T1wT2wratio" },
+      "Entities": { "space": "fsLR", "den": "32k", "desc": "BC" },
+      "Description": "The ratio of the T1w to the T2w image at each vertex, which HCP uses as a map of myelin, corrected for bias."
+    },
+    "aparc": {
+      "Template": "MNINonLinear/fsaverage_LR32k/{id}.aparc.32k_fs_LR.dlabel.nii",
+      "Concepts": { "datatype": "anat", "suffix": "dseg" },
+      "Entities": { "space": "fsLR", "den": "32k", "parc": "aparc" },
+      "Description": "FreeSurfer's Desikan-Killiany parcellation at each vertex."
+    },
+    "bold": {
+      "Template": "MNINonLinear/Results/{run}/{run}.nii.gz",
+      "Concepts": { "datatype": "func", "suffix": "bold" },
+      "Entities": { "space": "MNI152NLin6Asym", "desc": "preproc" },
+      "Description": "The minimally preprocessed run in MNI space. `{run}` is HCP's name for the run, such as `rfMRI_REST1_LR`, and it holds the task, the number and the phase-encoding direction."
+    },
+    "sbref": {
+      "Template": "MNINonLinear/Results/{run}/{run}_SBRef.nii.gz",
+      "Concepts": { "datatype": "func", "suffix": "sbref" },
+      "Entities": { "space": "MNI152NLin6Asym" },
+      "Description": "The run's reference image, processed like the run."
+    },
+    "bold_cifti": {
+      "Template": "MNINonLinear/Results/{run}/{run}_Atlas.dtseries.nii",
+      "Concepts": { "datatype": "func", "suffix": "bold" },
+      "Entities": { "space": "fsLR", "den": "91k" },
+      "Description": "The run on the cortical surface and in the subcortical voxels, aligned across subjects by folding."
+    },
+    "bold_cifti_msmall": {
+      "Template": "MNINonLinear/Results/{run}/{run}_Atlas_MSMAll.dtseries.nii",
+      "Concepts": { "datatype": "func", "suffix": "bold" },
+      "Entities": { "space": "fsLR", "den": "91k", "desc": "MSMAll" },
+      "Description": "The same, aligned across subjects by cortical areas (MSMAll)."
+    },
+    "bold_clean": {
+      "Template": "MNINonLinear/Results/{run}/{run}_{highpass}_clean.nii.gz",
+      "Concepts": { "datatype": "func", "suffix": "bold" },
+      "Entities": { "space": "MNI152NLin6Asym" },
+      "Description": "`bold` after ICA-FIX. `{highpass}` is `hp2000` in Young Adult, for a 2000 s filter, and `hp0` in Aging and Development, where only the linear trend is removed. It is part of the `desc` label, so this role declares none."
+    },
+    "bold_cifti_clean": {
+      "Template": "MNINonLinear/Results/{run}/{run}_Atlas_MSMAll_{highpass}_clean.dtseries.nii",
+      "Concepts": { "datatype": "func", "suffix": "bold" },
+      "Entities": { "space": "fsLR", "den": "91k" },
+      "Description": "`bold_cifti_msmall` after ICA-FIX."
+    },
+    "bold_mean": {
+      "Template": "MNINonLinear/Results/{run}/{run}_Atlas_mean.dscalar.nii",
+      "Concepts": { "datatype": "func", "suffix": "boldref" },
+      "Entities": { "space": "fsLR", "den": "91k", "desc": "mean" },
+      "Description": "The mean of `bold_cifti` over time."
+    },
+    "motion": {
+      "Template": "MNINonLinear/Results/{run}/Movement_Regressors.txt",
+      "Concepts": { "datatype": "func", "suffix": "timeseries" },
+      "Entities": { "desc": "motion" },
+      "Description": "The head motion estimates, one row for each volume: three translations in mm, three rotations in degrees, and how much each changed since the volume before. Read into `hcp_confounds`, together with `motion_relative_rms`, `motion_absolute_rms`, `csf_signal` and `white_matter_signal`."
+    },
+    "motion_relative_rms": {
+      "Template": "MNINonLinear/Results/{run}/Movement_RelativeRMS.txt",
+      "Concepts": { "datatype": "func", "suffix": "timeseries" },
+      "Entities": { "desc": "RelativeRMS" },
+      "Description": "How far the head moved since the volume before, in mm. The `rmsd` column of `hcp_confounds`."
+    },
+    "motion_absolute_rms": {
+      "Template": "MNINonLinear/Results/{run}/Movement_AbsoluteRMS.txt",
+      "Concepts": { "datatype": "func", "suffix": "timeseries" },
+      "Entities": { "desc": "AbsoluteRMS" },
+      "Description": "How far the head moved since the first volume, in mm. The `absolute_rms` column of `hcp_confounds`."
+    },
+    "csf_signal": {
+      "Template": "MNINonLinear/Results/{run}/{run}_CSF.txt",
+      "Concepts": { "datatype": "func", "suffix": "timeseries" },
+      "Entities": { "desc": "CSF" },
+      "Description": "The mean signal in cerebrospinal fluid at each volume. The `csf` column of `hcp_confounds`."
+    },
+    "white_matter_signal": {
+      "Template": "MNINonLinear/Results/{run}/{run}_WM.txt",
+      "Concepts": { "datatype": "func", "suffix": "timeseries" },
+      "Entities": { "desc": "WM" },
+      "Description": "The mean signal in white matter at each volume. The `white_matter` column of `hcp_confounds`."
+    },
+    "events": {
+      "Template": "MNINonLinear/Results/{run}/EVs/{condition}.txt",
+      "Concepts": { "datatype": "func", "suffix": "events" },
+      "Description": "When one condition of a task happened, in FSL's three-column format: onset, duration and weight. Read into `events`, where the name of the condition is the `trial_type`."
+    },
+    "melodic_mix": {
+      "Template": "MNINonLinear/Results/{run}/{run}_{highpass}.ica/filtered_func_data.ica/melodic_mix",
+      "Concepts": { "datatype": "func", "suffix": "mixing" },
+      "Entities": { "desc": "MELODIC" },
+      "Description": "MELODIC's mixing matrix: one column for each component and one row for each volume."
+    },
+    "melodic_ftmix": {
+      "Template": "MNINonLinear/Results/{run}/{run}_{highpass}.ica/filtered_func_data.ica/melodic_FTmix",
+      "Concepts": { "datatype": "func", "suffix": "spectrum" },
+      "Entities": { "desc": "MELODIC" },
+      "Description": "The power spectrum of each component's time course."
+    },
+    "melodic_ic": {
+      "Template": "MNINonLinear/Results/{run}/{run}_{highpass}.ica/filtered_func_data.ica/melodic_IC.nii.gz",
+      "Concepts": { "datatype": "func", "suffix": "components" },
+      "Entities": { "desc": "IC" },
+      "Description": "The components' spatial maps."
+    },
+    "melodic_icstats": {
+      "Template": "MNINonLinear/Results/{run}/{run}_{highpass}.ica/filtered_func_data.ica/melodic_ICstats",
+      "Concepts": { "datatype": "func", "suffix": "metrics" },
+      "Entities": { "desc": "MELODIC" },
+      "Description": "How much variance each component explains. The `feat` adapter reads it into `feat_icstats`; `hcp` only lists it."
+    },
+    "ica_noise": {
+      "Template": "MNINonLinear/Results/{run}/{run}_{highpass}.ica/Noise.txt",
+      "Concepts": { "datatype": "func", "suffix": "classification" },
+      "Entities": { "desc": "Noise" },
+      "Description": "The numbers of the components that count as noise."
+    },
+    "ica_signal": {
+      "Template": "MNINonLinear/Results/{run}/{run}_{highpass}.ica/Signal.txt",
+      "Concepts": { "datatype": "func", "suffix": "classification" },
+      "Entities": { "desc": "Signal" },
+      "Description": "The numbers of the components that count as signal."
+    },
+    "contrasts": {
+      "Template": "MNINonLinear/Results/tfMRI_{task}/tfMRI_{task}_hp200_{smoothing}_level2_MSMAll.feat/Contrasts.txt",
+      "Concepts": { "datatype": "func", "suffix": "design" },
+      "Description": "The names of a task's contrasts, one on each line. The number of the line is the number in the names of the maps. Read into `hcp_contrasts`."
+    },
+    "contrast_map": {
+      "Template": "MNINonLinear/Results/tfMRI_{task}/tfMRI_{task}_hp200_{smoothing}_level2_MSMAll.feat/GrayordinatesStats/cope{contrast}.feat/{stat}1.dtseries.nii",
+      "Concepts": { "datatype": "func", "suffix": "statmap" },
+      "Entities": { "space": "fsLR", "den": "91k" },
+      "Description": "One statistic of one contrast, over the runs of a task. `{stat}` is FSL's name for it, such as `cope` or `zstat`."
+    },
+    "dwi": {
+      "Template": "T1w/Diffusion/data.nii.gz",
+      "Concepts": { "datatype": "dwi", "suffix": "dwi" },
+      "Entities": { "space": "T1w", "desc": "preproc" },
+      "Description": "The diffusion runs, joined, corrected and aligned to `t1w`."
+    },
+    "dwi_bvals": {
+      "Template": "T1w/Diffusion/bvals",
+      "Concepts": { "datatype": "dwi", "suffix": "dwi" },
+      "Entities": { "space": "T1w", "desc": "preproc" },
+      "Description": "The b-value of each volume of `dwi`. Read into `bvals`."
+    },
+    "dwi_bvecs": {
+      "Template": "T1w/Diffusion/bvecs",
+      "Concepts": { "datatype": "dwi", "suffix": "dwi" },
+      "Entities": { "space": "T1w", "desc": "preproc" },
+      "Description": "The gradient direction of each volume of `dwi`, turned with the head. Read into `bvecs`."
+    },
+    "dwi_mask": {
+      "Template": "T1w/Diffusion/nodif_brain_mask.nii.gz",
+      "Concepts": { "datatype": "dwi", "suffix": "mask" },
+      "Entities": { "space": "T1w", "desc": "brain" },
+      "Description": "The brain mask of `dwi`."
+    },
+    "aseg_stats": {
+      "Template": "T1w/{id}/stats/aseg.stats",
+      "Concepts": { "datatype": "anat", "suffix": "segstats" },
+      "Entities": { "seg": "aseg" },
+      "Description": "FreeSurfer's volumes of the subcortical structures. The whole `recon-all` tree is inside `T1w/`, and the `freesurfer` adapter reads its tables."
+    },
+    "aparc_stats": {
+      "Template": "T1w/{id}/stats/{fs_hemi}.aparc.stats",
+      "Concepts": { "datatype": "anat", "suffix": "parcstats" },
+      "Entities": { "parc": "aparc" },
+      "Description": "FreeSurfer's measures of each cortical region. `{fs_hemi}` is FreeSurfer's `lh` or `rh`."
+    },
+    "aparc_ctab": {
+      "Template": "T1w/{id}/label/aparc.annot.ctab",
+      "Concepts": { "datatype": "anat", "suffix": "fslabels" },
+      "Description": "The names and colours of the regions."
+    },
+    "raw_t1w": {
+      "Template": "{raw}/{t1w_scan}/{raw_id}_{t1w_scan}.nii.gz",
+      "Concepts": { "datatype": "anat", "suffix": "T1w" },
+      "Description": "A raw T1w scan. `{raw}` is the folder of the raw scans: `unprocessed/3T` or `unprocessed/7T` in Young Adult, `unprocessed` in Aging and Development. `{raw_id}` is what their names start with, which is `{id}` followed in Young Adult by the scanner."
+    },
+    "raw_bold": {
+      "Template": "{raw}/{run}/{raw_id}_{run}.nii.gz",
+      "Concepts": { "datatype": "func", "suffix": "bold" },
+      "Description": "A raw run."
+    },
+    "raw_bold_json": {
+      "Template": "{raw}/{run}/{raw_id}_{run}.json",
+      "Concepts": { "datatype": "func", "suffix": "bold" },
+      "Description": "The run's acquisition parameters. Aging and Development have them, and Young Adult does not."
+    },
+    "raw_fieldmap": {
+      "Template": "{raw}/{run}/{raw_id}_{fieldmap}.nii.gz",
+      "Concepts": { "datatype": "fmap", "suffix": "epi" },
+      "Description": "One of the two spin-echo images that the run's distortion is estimated from."
+    },
+    "raw_events": {
+      "Template": "{raw}/{run}/LINKED_DATA/{presentation}/EVs/{condition}.txt",
+      "Concepts": { "datatype": "func", "suffix": "events" },
+      "Description": "`events`, as kept with the raw run. `{presentation}` is the software that ran the task: `EPRIME` or `PSYCHOPY`."
+    },
+    "raw_dwi": {
+      "Template": "{raw}/Diffusion/{raw_id}_{dwi_run}.nii.gz",
+      "Concepts": { "datatype": "dwi", "suffix": "dwi" },
+      "Description": "A raw diffusion run. `{dwi_run}` names its gradient table and its phase-encoding direction."
+    },
+    "raw_dwi_bval": {
+      "Template": "{raw}/Diffusion/{raw_id}_{dwi_run}.bval",
+      "Concepts": { "datatype": "dwi", "suffix": "dwi" },
+      "Description": "The b-value of each of its volumes."
+    },
+    "raw_dwi_bvec": {
+      "Template": "{raw}/Diffusion/{raw_id}_{dwi_run}.bvec",
+      "Concepts": { "datatype": "dwi", "suffix": "dwi" },
+      "Description": "The gradient direction of each of its volumes."
+    }
+  },
+  "Examples": [
+    {
+      "Root": "000001",
+      "Bindings": {
+        "id": "000001",
+        "hemi": "L",
+        "fs_hemi": "lh",
+        "run": "tfMRI_WM_LR",
+        "condition": "0bk_body",
+        "highpass": "hp2000",
+        "task": "WM",
+        "smoothing": "s2",
+        "contrast": "11",
+        "stat": "cope",
+        "raw": "unprocessed/3T",
+        "raw_id": "000001_3T",
+        "t1w_scan": "T1w_MPR1",
+        "fieldmap": "SpinEchoFieldMap_RL",
+        "presentation": "EPRIME",
+        "dwi_run": "DWI_dir95_LR"
+      },
+      "x_note": "Young Adult: a six-digit label, raw scans sorted by scanner, and runs in the left-right directions."
+    },
+    {
+      "Root": "HCA0000001_V1_MR",
+      "Bindings": {
+        "id": "HCA0000001_V1_MR",
+        "hemi": "R",
+        "fs_hemi": "rh",
+        "run": "tfMRI_CARIT_PA",
+        "condition": "go",
+        "highpass": "hp0",
+        "task": "CARIT",
+        "smoothing": "s4",
+        "contrast": "1",
+        "stat": "zstat",
+        "raw": "unprocessed",
+        "raw_id": "HCA0000001_V1_MR",
+        "t1w_scan": "T1w_MPR_vNav_4e_e1e2_mean",
+        "fieldmap": "SpinEchoFieldMap2_AP",
+        "presentation": "PSYCHOPY",
+        "dwi_run": "dMRI_dir98_AP"
+      },
+      "x_note": "Aging, whose names Development shares: the folder also has the visit, which is the session, and the runs are in the front-back directions. It has the other hemisphere, so that both halves of the term map's `lh` and `rh` mappings are read back."
+    }
+  ]
+}

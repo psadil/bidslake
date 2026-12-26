@@ -12,14 +12,17 @@
 //! `other_data`.
 //!
 //! Not every `reader` name reaches this module. `csv`, `diffusion` and `matrix` name **engines**
-//! (see [`ENGINE_READERS`]) dispatched in [`crate::bids`]: they hand the file to DuckDB rather
-//! than parsing it in Rust, which is what keeps the tabular hot path batched and what lets a
-//! headerless whitespace-delimited file be described in JSON alone (docs/adr/0002).
+//! (see [`ENGINE_READERS`]) dispatched in [`crate::bids`]. `csv` and `matrix` hand the file to
+//! DuckDB rather than parsing it in Rust, which is what keeps the tabular hot path batched and
+//! what lets a headerless whitespace-delimited file be described in JSON alone (docs/adr/0002).
 //!
 //! Contract: a reader MUST NOT panic or abort the ingest transaction. Fatal I/O is an `Err`
 //! (the caller logs and skips); malformed rows are dropped, not propagated.
 
 mod freesurfer_stats;
+mod fsl_timing;
+mod hcp_confounds;
+mod hcp_contrasts;
 
 use std::collections::HashMap;
 
@@ -62,8 +65,8 @@ pub struct DeclaredTable<'a> {
 /// Rows a content reader produced for one target table (JSON objects keyed by column name).
 pub struct ReaderRows {
     /// The data table these rows are appended to. It must be a table the *effective* schema
-    /// declares, which for every reader bidslake ships means one an adapter overlay added
-    /// (`freesurfer_aseg`, `freesurfer_aparc`, `freesurfer_measures`).
+    /// declares: one that an adapter's overlay added (`freesurfer_aseg`, `feat_icstats`), or
+    /// one of BIDS's own where BIDS defines the content (`events`).
     ///
     /// Usually it is [`DeclaredTable::table`] — the table the file routed to — copied through.
     /// A reader names one itself only for a payload the routing cannot reach, which is why one
@@ -81,38 +84,70 @@ pub struct ReaderRows {
     /// type), and a key `table` does not declare is routed into `other_data` rather than
     /// refused — so a reader may emit more than the overlay describes without failing.
     ///
-    /// Every row should carry the `file_id` that `seed_row` puts on it. These tables are
-    /// per-row and so have no primary key for an upsert to conflict on; a re-index instead
-    /// DELETEs the file's earlier rows by `file_id` before inserting. A row without one is
-    /// invisible to that DELETE and gains a duplicate copy on every run.
+    /// Every row should carry the file's `file_id`. These tables are per-row and so have no
+    /// primary key for an upsert to conflict on; a re-index instead clears the file's earlier
+    /// rows by `file_id` before it writes any. A row without one is invisible to that and gains
+    /// a duplicate copy on every run.
     pub rows: Vec<Value>,
+    /// Columns that the file has and this reader leaves out of `rows`, by name.
+    ///
+    /// For a table whose undeclared columns are cataloged rather than stored
+    /// ([`Undeclared::Catalog`](crate::schema::ingestion::Undeclared)), where they are recorded
+    /// in `tabular_undeclared_columns` as the ones of a TSV are. That record is what tells
+    /// someone the file holds more than the table does. It is also how a later run finds the
+    /// table, if that run is not given the overlay that declares it
+    /// ([`BidsDb::clear_files`](crate::db::BidsDb::clear_files)). Ignored for any other table.
+    pub undeclared: Vec<String>,
+}
+
+/// The file that a [`ContentReader`] is given, with what is known of it before its body is
+/// parsed.
+pub struct SourceFile<'a> {
+    /// The registry surrogate key of this file (ADR 0006). It is the only tie the emitted rows
+    /// have back to a path, so it belongs on every row (see `seed_row`).
+    pub file_id: Uuid,
+    /// Where the file is, relative to the dataset root. For a producer that puts in the name
+    /// what BIDS puts in a column.
+    pub path: &'a str,
+    /// The whole decoded body. A reader is handed text, never a handle, so a `read` disposition
+    /// is only appropriate for files that fit in memory.
+    pub content: &'a str,
+    /// What the term map projected onto the path (subject/session entities, datatype, suffix):
+    /// the same values the ingestion rule was selected on, and the ones that make a row
+    /// queryable by concept.
+    pub facts: &'a FileFacts,
+    /// The table those same values route to, so a reader takes its target from the schema
+    /// rather than restating a name the schema already holds.
+    pub declared: Option<DeclaredTable<'a>>,
+    /// The bodies of the files that [`ContentReader::siblings`] named, by the path it gave.
+    /// Those that the dataset does not have, or that could not be read, are not in here.
+    pub siblings: &'a HashMap<String, String>,
 }
 
 /// Parses a standardized non-BIDS file body into rows for one or more data tables.
 pub trait ContentReader: Send + Sync {
-    /// Parse one file body into the rows it describes.
+    /// Other files whose contents belong in the rows of the file at `path`, as paths relative
+    /// to the dataset root.
     ///
-    /// `file_id` is the registry surrogate key of *this* file (ADR 0006) and is the only tie
-    /// the emitted rows have back to a path, so it belongs on every row (see `seed_row`).
-    /// `content` is the whole decoded body — a reader is handed text, never a handle, so a
-    /// `read` disposition is only appropriate for files that fit in memory. `facts` is what
-    /// the term map projected onto the path (subject/session entities, datatype, suffix): the
-    /// same values the ingestion rule was selected on, and the ones that make a row queryable
-    /// by concept. `declared` is the table those same values route to, so a reader takes its
-    /// target from the schema rather than restating a name the schema already holds.
+    /// For a producer that spreads the columns of one table over several files. The rows are
+    /// keyed by the file that is read, and the siblings only fill columns of them.
+    ///
+    /// They have to be named before any body is parsed, because bidslake fetches them together
+    /// with every other file it reads instead of one at a time. A path that the dataset does not
+    /// have costs nothing, so a reader names each one that the producer *may* write and then
+    /// looks at which it got ([`SourceFile::siblings`]).
+    fn siblings(&self, _path: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Parse one file body into the rows it describes.
     ///
     /// One [`ReaderRows`] per table the content turned out to target. An empty vector is a
     /// legitimate answer — "nothing here I recognize" — and the file is still recorded
     /// `ingested`. `Err` is for fatal I/O and nothing else: the caller logs it and moves on,
     /// and unlike a failed tabular batch it records no `failed` status, so such a file reads
     /// back from the registry as though no rule ever routed it.
-    fn read(
-        &self,
-        file_id: Uuid,
-        content: &str,
-        facts: &FileFacts,
-        declared: Option<DeclaredTable<'_>>,
-    ) -> anyhow::Result<Vec<ReaderRows>>;
+    fn read(&self, file: &SourceFile<'_>) -> anyhow::Result<Vec<ReaderRows>>;
 }
 
 /// Seed a row with its source file's `file_id` and every projected entity. Any entity a
@@ -133,13 +168,59 @@ pub(crate) fn seed_row(file_id: Uuid, facts: &FileFacts) -> Map<String, Value> {
 /// The content readers bidslake ships, keyed by the `reader` name used in ingestion rules.
 ///
 /// Short, and meant to stay so: a file whose columns the schema can name positionally belongs
-/// to the `matrix` engine, not here. `fs_stats` earns its place because a `.stats` file carries
-/// its column names in a comment and holds a second payload besides.
+/// to the `matrix` engine, not here. Each of these has something that a list of columns cannot
+/// say:
+///
+/// - `fs_stats`: a `.stats` file carries its column names in a comment and holds a second
+///   payload besides.
+/// - `hcp_confounds`: the columns are spread over five files, and one of them is in degrees
+///   where the column is in radians.
+/// - `fsl_timing`: the event's `trial_type` is the name of the file.
+/// - `hcp_contrasts`: a contrast's number is the number of its line, and its name may contain
+///   any character.
 pub fn default_readers() -> HashMap<String, Box<dyn ContentReader>> {
-    let mut readers: HashMap<String, Box<dyn ContentReader>> = HashMap::new();
-    readers.insert(
-        "fs_stats".to_string(),
-        Box::new(freesurfer_stats::FreeSurferStats),
-    );
+    let readers: [(&str, Box<dyn ContentReader>); 4] = [
+        ("fs_stats", Box::new(freesurfer_stats::FreeSurferStats)),
+        ("hcp_confounds", Box::new(hcp_confounds::HcpConfounds)),
+        ("fsl_timing", Box::new(fsl_timing::FslTiming)),
+        ("hcp_contrasts", Box::new(hcp_contrasts::HcpContrasts)),
+    ];
     readers
+        .into_iter()
+        .map(|(name, reader)| (name.to_string(), reader))
+        .collect()
+}
+
+/// What the readers' own tests share.
+#[cfg(test)]
+mod testing {
+    use super::*;
+    use crate::schema::tabular::ColumnSpec;
+
+    /// What `reader` makes of a file at `path` that routes to `table`.
+    pub fn read(
+        reader: &dyn ContentReader,
+        table: &str,
+        path: &str,
+        content: &str,
+        siblings: &[(&str, &str)],
+    ) -> Vec<ReaderRows> {
+        let columns: Vec<ColumnSpec> = Vec::new();
+        reader
+            .read(&SourceFile {
+                file_id: Uuid::nil(),
+                path,
+                content,
+                facts: &FileFacts::of_name(path),
+                declared: Some(DeclaredTable {
+                    table,
+                    columns: &columns,
+                }),
+                siblings: &siblings
+                    .iter()
+                    .map(|(path, body)| (path.to_string(), body.to_string()))
+                    .collect(),
+            })
+            .expect("these readers have no fatal error to return")
+    }
 }

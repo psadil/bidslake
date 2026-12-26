@@ -430,6 +430,11 @@ impl Tabular {
         &self.tables
     }
 
+    /// The table called `name`, if a rule declares it (see [`Self::tables`]).
+    pub fn table(&self, name: &str) -> Option<&TableSpec> {
+        self.tables.iter().find(|spec| spec.table == name)
+    }
+
     /// The table whose rules declare columns for `suffix`, or `None` if the schema
     /// declares none.
     ///

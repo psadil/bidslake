@@ -26,7 +26,7 @@
 mod common;
 
 use bidslake::db::BidsDb;
-use common::{bids_example, count, ingest, walk_tabular};
+use common::{bids_example, count, ingest, walk_tabular, write};
 use std::path::Path;
 
 /// Parse a raw TSV: `(header, data_rows)`, each row split on tab.
@@ -414,5 +414,87 @@ async fn a_batch_reads_crlf_lf_and_bom_files_alike() -> anyhow::Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+/// DuckDB takes a folder called `name=value` for the value of a column, unless it is told not to
+/// (`hive_partitioning=false` in `non_poisoning_read_flags!`). Then the folder says what is in that
+/// column of all tables below it, and not the tables.
+#[tokio::test]
+async fn a_folder_does_not_fill_the_column_that_it_is_named_after() -> anyhow::Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let events = "derivatives/x/trial_type=both/sub-01/func/sub-01_task-a_events.tsv";
+    write(
+        dir.path(),
+        events,
+        b"onset\tduration\ttrial_type\n1\t1\tleft\n2\t1\tright\n",
+    );
+
+    let db = ingest(dir.path()).await?;
+
+    let types: Vec<String> = db
+        .conn
+        .prepare("SELECT trial_type FROM events ORDER BY onset")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(types, ["left", "right"]);
+    Ok(())
+}
+
+/// Python's `csv` module and spreadsheets put a value that has a line break in quotes. DuckDB
+/// cannot divide such a file among threads, and if it tries, it refuses the whole read
+/// (`parallel=false` in `build_tabular_batch_select`). So the files that share a read with this
+/// one are checked too.
+#[tokio::test]
+async fn a_line_break_inside_quotes_costs_no_file_its_rows() -> anyhow::Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let root = dir.path();
+    let text = |path: &str, content: &str| write(root, path, content.as_bytes());
+    text(
+        "dataset_description.json",
+        r#"{"Name": "line breaks", "BIDSVersion": "1.10.0"}"#,
+    );
+    text(
+        "participants.tsv",
+        "participant_id\tnote\nsub-01\t\"left\nearly\"\nsub-02\tstayed\n",
+    );
+    let events = |run: usize| format!("sub-01/func/sub-01_task-a_run-{run}_events.tsv");
+    for run in 1..=3 {
+        text(
+            &events(run),
+            "onset\tduration\ttrial_type\n1\t1\tleft\n2\t1\tright\n",
+        );
+    }
+    text(
+        &events(2),
+        "onset\tduration\ttrial_type\n1\t1\t\"left\nhand\"\n2\t1\tright\n",
+    );
+
+    let db = ingest(root).await?;
+
+    let rows = |sql: &str| -> anyhow::Result<Vec<(String, String)>> {
+        let mut stmt = db.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    };
+    let expected = |rows: &[(&str, &str)]| -> Vec<(String, String)> {
+        let row = |(a, b): &(&str, &str)| (a.to_string(), b.to_string());
+        rows.iter().map(row).collect()
+    };
+    assert_eq!(
+        rows(
+            "SELECT run, string_agg(trial_type, ', ' ORDER BY onset) \
+             FROM events JOIN all_files USING (file_id) GROUP BY run ORDER BY run"
+        )?,
+        expected(&[
+            ("1", "left, right"),
+            ("2", "left\nhand, right"),
+            ("3", "left, right"),
+        ])
+    );
+    assert_eq!(
+        rows("SELECT participant_id, other_data->>'note' FROM participants ORDER BY ALL")?,
+        expected(&[("sub-01", "left\nearly"), ("sub-02", "stayed")])
+    );
     Ok(())
 }

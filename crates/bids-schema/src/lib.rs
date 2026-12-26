@@ -3,14 +3,16 @@
 //!
 //! This crate is the one place that owns the vendored BIDS schema and how to *evaluate* it.
 //! It also owns the artifacts that extend BIDS without forking it: [`overlay`]
-//! (vocabulary), [`term_map`] (path → concepts, BEP-043) and [`layout`] (concepts →
-//! path, the write direction, for a tree that is not BIDS), plus [`naming`] — the write
-//! direction for a tree that *is* — and the schema-parameterized [`associations`] resolver
-//! and the shared [`context`] file-context builder.
+//! (vocabulary), [`term_map`] (path → concepts, BEP-043), [`descriptions`] (what the `desc`
+//! labels among those concepts mean) and [`layout`] (concepts → path, the write direction, for a
+//! tree that is not BIDS), plus [`naming`] — the write direction for a tree that *is* — and the
+//! schema-parameterized [`associations`] resolver and the shared [`context`] file-context
+//! builder.
 
 pub mod associations;
 pub mod context;
 pub mod datatypes;
+pub mod descriptions;
 pub mod expression;
 pub mod layout;
 pub mod metaschema;
@@ -65,8 +67,14 @@ pub const INGESTION_METASCHEMA_JSON: &str = include_str!("../data/ingestion-meta
 
 /// Ingestion fragments bidslake ships, addressable by name on `--adapter`. Excludes
 /// `base`, which is not an adapter — it is applied on every ingest.
-pub const BUNDLED_INGESTION_NAMES: &[&str] =
-    &["fmriprep", "qsiprep", "freesurfer", "feat", "dcmstack"];
+pub const BUNDLED_INGESTION_NAMES: &[&str] = &[
+    "fmriprep",
+    "qsiprep",
+    "freesurfer",
+    "feat",
+    "hcp",
+    "dcmstack",
+];
 
 /// The raw JSON of a bundled ingestion fragment, or `None` if `name` is not bundled.
 pub fn bundled_ingestion_source(name: &str) -> Option<&'static str> {
@@ -76,6 +84,7 @@ pub fn bundled_ingestion_source(name: &str) -> Option<&'static str> {
         "qsiprep" => include_str!("../data/ingestion/qsiprep.json"),
         "freesurfer" => include_str!("../data/ingestion/freesurfer.json"),
         "feat" => include_str!("../data/ingestion/feat.json"),
+        "hcp" => include_str!("../data/ingestion/hcp.json"),
         // Not a pipeline but a *converter convention*: dcmstack's DcmMeta extension
         // attaches per-slice DICOM dumps to an otherwise ordinary sidecar under
         // `global` and `time`. Named here rather than left to each site because the

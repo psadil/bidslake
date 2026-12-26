@@ -82,6 +82,26 @@ async fn a_failed_sidecars_write_fails_the_parse() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Only a write can fail. A dataset that has no metadata for its images fits into the same
+/// catalog, even if it has `.json` files.
+#[tokio::test]
+async fn a_dataset_without_metadata_needs_no_sidecars_table() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let ds = tmp.path().join("ds");
+    write_dataset(&ds);
+    fs::remove_file(ds.join("sub-01/func/sub-01_task-rest_bold.json"))?;
+    fs::write(ds.join("participants.json"), r#"{"age":{"Units":"year"}}"#)?;
+    let db = BidsDb::new(":memory:")?;
+    db.create_tables(&Schema::load(None)?)?;
+    narrow_the_sidecars_table(&db)?;
+
+    common::ingest_into(&db, &ds, "raw").await?;
+
+    assert_eq!(count(&db, "file_registry")?, 3);
+    assert_eq!(count(&db, "sidecars")?, 0);
+    Ok(())
+}
+
 /// The same through the binary, which is where the original report saw it: the run
 /// printed the appender's error, printed "Conversion complete!", and exited 0.
 #[test]

@@ -126,7 +126,7 @@ async fn read_head_returns_a_whole_header_line() -> anyhow::Result<()> {
 
     let fs = LocalFileSystem::new(dir.path().to_path_buf());
     let head = fs
-        .read_head(std::path::Path::new("wide.tsv"), 64 * 1024)
+        .read_head(std::path::Path::new("wide.tsv"), 64 * 1024, None)
         .await?;
 
     assert_eq!(

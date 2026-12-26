@@ -120,10 +120,8 @@ def ds001_bold(lake):
 
     Pinned to the extension because `get()` yields sidecars too, and ds001's inherited
     `task-balloonanalogrisktask_bold.json` is a bold that no events file describes and
-    nothing cross-references. Sorted because `get()` follows catalog order, which is not
-    the same from one build to the next: DuckDB's `INSERT OR REPLACE` writes the registry
-    in hash-partition order, and which partition lands first depends on thread timing. Taken
-    first-come, the sidecar came first often enough to fail CI.
+    nothing cross-references. Sorted because `get()` promises no order. Taken first-come, the
+    sidecar came first often enough to fail CI.
     """
     return min(
         lake.get(suffix="bold", extension=".nii.gz", dataset_id="ds001"),

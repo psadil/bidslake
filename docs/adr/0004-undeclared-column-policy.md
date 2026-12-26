@@ -78,6 +78,12 @@ so several adapters can each scope a policy onto it.
 whole catalog, written `INSERT OR IGNORE` as files are read, and nothing per file. Only a tabular
 table whose *static* policy is `catalog` records; a scoped policy drops keys without recording them.
 
+The names are those of the file's header. A file that an adapter's own reader parses need not have
+one, so there the reader says what it left out ([ADR 0002](0002-adapters-and-layouts.md) §4). The
+reader `hcp_confounds` leaves out six columns of HCP's motion files, each the change in one
+parameter since the volume before. It reports them under the names that fMRIPrep has for its own
+(`trans_x_derivative1`, …), HCP giving them none.
+
 ### 4. Losslessness is by reference
 
 The file is parsed, not consumed: it stays on disk and keeps its `file_registry` row, whose
@@ -125,6 +131,6 @@ keeping high-rate recordings out of the row store, and it is a proxy — BIDS ha
 
 **A scoped policy reaches `sidecars` only, and records nothing.** The tabular read paths consult the
 static `undeclared`, so an `undeclaredWhen` entry on a tabular table validates and does nothing; and
-`record_undeclared_columns` is called only from those paths, so the names a scoped policy drops go
-unrecorded. Either it should reach the tabular readers and the dictionary, or the metaschema should
-say the field is honoured on `sidecars` alone, as `ignoreKeys` already does.
+`record_undeclared_columns` is called only where a tabular table is filled, so the names a scoped
+policy drops go unrecorded. Either it should reach the tabular readers and the dictionary, or the
+metaschema should say the field is honoured on `sidecars` alone, as `ignoreKeys` already does.
