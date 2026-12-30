@@ -11,7 +11,9 @@ mod common;
 
 use bidslake::db::BidsDb;
 use bidslake::schema::{AppliedOverlay, Ingestion, Schema};
-use common::{Adapter, count, ingest_with_documents_into, ingest_with_schema, primary_key, write};
+use common::{
+    Adapter, count, ingest_with_documents_into, ingest_with_schema, primary_key, texts, write,
+};
 use rstest::rstest;
 use serde_json::json;
 use std::fs;
@@ -739,6 +741,43 @@ async fn a_shared_view_keeps_the_table_of_an_adapter_that_a_run_was_not_given() 
         rows_by_dataset(&db)?,
         [before[0].clone(), ("second".to_string(), 1)]
     );
+    Ok(())
+}
+
+/// A run may have an adapter and still leave its table out of the view, through a policy of its
+/// own. The table is then in the catalog like one that an earlier run left there, but this run has
+/// said what to do with it.
+#[tokio::test]
+async fn a_run_can_leave_its_own_table_out_of_a_shared_view() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_derivative_tree(dir.path());
+    let run = "sub-01/func/sub-01_task-rest";
+    write(
+        dir.path(),
+        &format!("{run}_regressors.tsv"),
+        b"pressure\n30\n",
+    );
+    let adapters = [
+        Adapter::bundled("fmriprep"),
+        pipeline("regressors", "pressure__regressors", BOLD_ONLY),
+    ];
+    let policy = json!({
+        "IngestionSchemaVersion": "0.1.0",
+        "tables": { "fmriprep_confounds": {
+            "describes": { "association": "fmriprep_confounds" }
+        } }
+    })
+    .to_string();
+    let db = BidsDb::new(":memory:")?;
+
+    ingest_with_documents_into(&db, dir.path(), &adapters, None, &[&policy]).await?;
+
+    let listed = texts(
+        &db,
+        "SELECT DISTINCT file_path FROM timeseries t \
+         JOIN file_registry f ON f.file_id = t.source_file_id",
+    )?;
+    assert_eq!(listed, [format!("{run}_regressors.tsv")]);
     Ok(())
 }
 

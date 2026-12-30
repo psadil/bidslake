@@ -27,13 +27,12 @@
     "filtered_func_clean_vn": {
       "Template": "filtered_func_data_clean_vn.nii.gz",
       "Concepts": {
-        "datatype": "func",
-        "suffix": "bold"
+        "datatype": "func"
       },
       "Entities": {
         "desc": "cleanvn"
       },
-      "Description": "Variance-normalized counterpart of the denoised output."
+      "Description": "Standard deviation over time of the run's unstructured noise: what remains once every component, signal or noise, is removed. Dividing the denoised output by it normalizes the variance. It is one volume rather than a series, so its suffix is not `bold`."
     },
     "mask": {
       "Template": "mask.nii.gz",

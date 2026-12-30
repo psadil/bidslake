@@ -1170,9 +1170,8 @@ impl Schema {
         for (view, sources) in &self.described_views {
             let mut sources = sources.clone();
             for source in described::BUNDLED.get(view).into_iter().flatten() {
-                if in_catalog.contains(&source.table)
-                    && !sources.iter().any(|s| s.table == source.table)
-                {
+                // Whether a table of this run is in the view is up to the run's own policy.
+                if in_catalog.contains(&source.table) && !self.has_table(&source.table) {
                     sources.push(source.clone());
                 }
             }

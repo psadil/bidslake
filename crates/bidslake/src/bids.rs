@@ -3453,9 +3453,9 @@ impl BidsParser {
     /// `row_idx` *is* the volume ordinal, and dropping a line would silently shift every later
     /// volume against the image it describes. A NULL row is visible; a shifted trace is not.
     ///
-    /// The rows may describe an image, as a motion table's do. The table's policy says so with a
-    /// `describes`, and the images are then found by [`Self::resolve_projected_associations`]. No
-    /// table that bidslake ships for this engine declares one yet.
+    /// The rows may describe an image, as those of `feat_motion` do. The table's policy says so
+    /// with a `describes`, and the images are then found by
+    /// [`Self::resolve_projected_associations`].
     async fn ingest_matrix(
         &mut self,
         dataset_id: &str,

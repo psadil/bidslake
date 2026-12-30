@@ -106,12 +106,12 @@ block models, and a composition of the mechanism rather than an exception to it.
 
 ### On sharing a view instead of a table
 
-fMRIPrep and the HCP pipelines both estimate six motion parameters for each volume of a BOLD run.
-fMRIPrep writes them to a TSV with a header, HCP to text files without one, the rotations in
-degrees. If one table held both, its shape would depend on which adapters the catalog's first run
-was given, and each adapter would have to know what the others put there. With a table each, an
-adapter owns the shape of its own. Comparing the two is what the view is for: `timeseries` lists the
-rows of both by the image they describe.
+fMRIPrep, FEAT and the HCP pipelines all estimate six motion parameters for each volume of a BOLD
+run. fMRIPrep writes them to a TSV with a header, and the other two to text files without one, HCP
+with the rotations in degrees. If one table held them all, its shape would depend on which adapters
+the catalog's first run was given, and each adapter would have to know what the others put there.
+With a table each, an adapter owns the shape of its own. Comparing them is what the view is for:
+`timeseries` lists the rows of all three by the image they describe.
 
 Stacking tables is sound only if a column means the same in all of them, and nobody would notice if
 it did not: a query over `rot_x` returns numbers whether or not half of them are degrees. So the
@@ -125,7 +125,8 @@ Every run replaces the views, and knows only the adapters it was given. So a run
 to a catalog built with `fmriprep` and `freesurfer`, and names `hcp` alone, would drop fMRIPrep's
 rows from `timeseries`. They would still be in `fmriprep_confounds`, and nothing would say that the
 view had lost them. That is why a run looks in the catalog for the tables that the other bundled
-adapters feed a view from, and keeps them in it.
+adapters feed a view from, and keeps them in it. For the tables of the adapters it was given, its
+own policy decides.
 
 ## Specification
 
@@ -221,15 +222,17 @@ qualified star means the generator never needs the table's column list, and a de
 table the running schema does not create is skipped rather than fatal. A view that several tables
 name is this `SELECT` over each of them, joined by `UNION ALL BY NAME` (§11).
 
-Seven declarations ship: `bvals`, `bvecs`, `asl_context` and `events` in the base ingestion schema,
-and `fmriprep_confounds`, `hcp_confounds` and `qsiprep_confounds` in the pipeline fragments. `events`
-names no view. The other six feed five: `bval_volumes`, `bvec_volumes`, `asl_volumes`,
-`dwi_timeseries`, and `timeseries`, which fMRIPrep's and HCP's tables share.
+Eight declarations ship: `bvals`, `bvecs`, `asl_context` and `events` in the base ingestion schema,
+and `feat_motion`, `fmriprep_confounds`, `hcp_confounds` and `qsiprep_confounds` in the pipeline
+fragments. `events` names no view. The other seven feed five: `bval_volumes`, `bvec_volumes`,
+`asl_volumes`, `dwi_timeseries`, and `timeseries`, which FEAT's, fMRIPrep's and HCP's tables share.
 
 The ordinal is declared, never checked against the data file: nothing verifies that a confounds
 table has as many rows as its image has volumes, since bidslake reads no NIfTI headers —
 `files/nifti.rs` lives in `bids-validator-rs`, which `bidslake` does not depend on. A BIDS dataset
-is validated before indexing, so this bites non-BIDS and derivative trees.
+is validated before indexing, so this bites non-BIDS and derivative trees. There it is up to the
+labels. FIX, for one, writes a noise map of one volume beside the run that it cleaned. The term maps
+give it no suffix, because a view would list a `bold` with the motion of every volume of the run.
 
 Three failures are refused at load: an `axis` on an `ordered: false` table (there is no `row_idx` to
 name), a view with the name of a table that has a policy here (any other name of a table is refused
@@ -240,11 +243,12 @@ saying which file each row came from.
 
 ### 5. An overlay's association key is namespaced to the table it feeds
 
-fMRIPrep's edge is `fmriprep_confounds`, QSIPrep's `qsiprep_confounds` and HCP's `hcp_confounds`;
-none is a generic `confounds`. The *view* is not namespaced (`timeseries`, `dwi_timeseries`): that is
-the name a user types. For a namespaced key the edge label names the payload table, so the Python
-accessor defaults `table = association_type`; base BIDS keys keep the schema's own names (`bval` →
-`bvals`, `aslcontext` → `asl_context`) and a caller passes `table=` for those.
+fMRIPrep's edge is `fmriprep_confounds`, QSIPrep's `qsiprep_confounds`, HCP's `hcp_confounds` and
+FEAT's `feat_motion`; none is a generic `confounds`. The *view* is not namespaced (`timeseries`,
+`dwi_timeseries`): that is the name a user types. For a namespaced key the edge label names the
+payload table, so the Python accessor defaults `table = association_type`; base BIDS keys keep the
+schema's own names (`bval` → `bvals`, `aslcontext` → `asl_context`) and a caller passes `table=` for
+those.
 
 ### 6. `bvals` and `bvecs` store; `diffusion` composes them
 
@@ -344,8 +348,8 @@ For each kind of content that an adapter reads, the first line that applies says
 | 3 | anything else | the adapter's own table, `<adapter>_<content>` | no |
 
 HCP has all three. Its timing files fill `events`, and its gradients `bvals` and `bvecs`. Its head
-motion fills `hcp_confounds`, which `timeseries` lists beside `fmriprep_confounds`. The names of its
-contrasts are in `hcp_contrasts`, which has no view.
+motion fills `hcp_confounds`, which `timeseries` lists beside `fmriprep_confounds` and
+`feat_motion`. The names of its contrasts are in `hcp_contrasts`, which has no view.
 
 No adapter writes to another's table. A caller's overlay can add a column to one
 ([ADR 0001](0001-schema-augmentation-overlays.md) §7), and a shared view shows that column too. A
@@ -376,6 +380,9 @@ Feeding a table to a view takes JSON alone: the table and its association in the
   creates the tables and views and backfills them, and the Python reader raises with that
   instruction rather than a binder error when `dataset_relations` is absent. Adding a source or
   link target later needs none either — the edge appears on the next query.
+- **FEAT data indexed before `feat_motion` fed `timeseries` has to be indexed again** to be in the
+  view. Its rows are in the table, but the edges that lead to them from the images are written at
+  index time.
 - **`diffusion` is a view, and a shipped table's name is frozen** — DuckDB refuses to replace a
   table with a same-named view ([ADR 0006](0006-file-registry.md)), so a catalog whose `diffusion`
   is a table must be rebuilt into a new file. Relatedly, `COPY FROM DATABASE (SCHEMA)` must emit
@@ -460,10 +467,8 @@ at its own sampling rate. What a pipeline estimates from an image is one row for
   re-keying. Held back so that rewiring `channel_columns`'s positional `SELECT name FROM
   motion_channels … ORDER BY row_idx` — the one place row order is load-bearing inside bidslake —
   is a deliberate change. `*_electrodes`/`coordsystem` are the multi-association case.
-- **Two bundled tables do not follow §11.** `feat_motion` has a row per volume of a BOLD image and
-  feeds no view, though its columns mean what fMRIPrep's do. `freesurfer_labels` has the names and
-  colours of regions, for which BIDS has `segmentation_lookup`. Moving either changes what existing
-  queries return.
+- **One bundled table does not follow §11.** `freesurfer_labels` has the names and colours of
+  regions, for which BIDS has `segmentation_lookup`. Moving it changes what existing queries return.
 - **A table from a dataset's own `.bidslake/ingestion.json` leaves a shared view** when a run
   without that file replaces it. The tables that a run keeps are the bundled ones, because those are
   the only declarations it knows without being given them.

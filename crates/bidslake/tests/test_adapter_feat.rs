@@ -13,7 +13,9 @@ mod common;
 
 use bidslake::db::BidsDb;
 use common::{
-    ingest_with_adapters, ingest_with_adapters_and_ingestion_into, ingest_with_adapters_into, write,
+    assert_same_contents, contents, ingest_in_parts_into, ingest_with_adapters,
+    ingest_with_adapters_and_ingestion_into, ingest_with_adapters_as, ingest_with_adapters_into,
+    texts, write,
 };
 use rstest::rstest;
 use std::path::Path;
@@ -29,11 +31,12 @@ const MCF_PAR_PATH: &str = "mc/prefiltered_func_data_mcf.par";
 const ICSTATS_PATH: &str = "filtered_func_data.ica/melodic_ICstats";
 
 /// An ingestion fragment that makes `feat_motion` unordered, which no bundled matrix table is.
-/// Merged after the adapter's own, it overrides that one field.
+/// Merged after the adapter's own, it also takes the table out of `timeseries`, because rows
+/// without an order have no volume to be listed by.
 const UNORDERED_MOTION: &str = r#"{
   "IngestionSchemaVersion": "0.1.0",
   "rules": [],
-  "tables": { "feat_motion": { "ordered": false } }
+  "tables": { "feat_motion": { "ordered": false, "describes": { "association": "feat_motion" } } }
 }"#;
 
 /// Two components of ICstats in `melodic`'s own output format (double-space separated,
@@ -123,7 +126,6 @@ fn write_feat_tree_with_icstats(root: &Path, icstats: &[u8]) {
 #[rstest]
 #[case("bold", "clean", 1)]
 #[case("bold", "filtered", 1)]
-#[case("bold", "cleanvn", 1)]
 // The mask is the one slot both units write, so it is the only count above one.
 #[case("mask", "brain", 2)]
 #[case("mixing", "MELODIC", 1)]
@@ -159,6 +161,25 @@ async fn feat_roles_are_projected_onto_bids_concepts(
     )?;
 
     assert_eq!(got, want, "suffix={suffix} desc={desc}");
+    Ok(())
+}
+
+/// FIX's noise map has the name of the cleaned run and one more part (`_vn`), but it is a single
+/// volume: the standard deviation of the noise over time. A query for the run in its `bold` forms
+/// would take it for a third one.
+#[tokio::test]
+async fn the_noise_map_is_not_a_bold_image() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_feat_tree(dir.path());
+    let db = ingest_with_adapters(dir.path(), &["feat"]).await?;
+
+    let suffix: Option<String> = db.conn.query_row(
+        "SELECT suffix FROM all_files WHERE \"desc\" = 'cleanvn'",
+        [],
+        |r| r.get(0),
+    )?;
+
+    assert_ne!(suffix.as_deref(), Some("bold"));
     Ok(())
 }
 
@@ -442,6 +463,148 @@ async fn motion_rows_reach_their_subject_through_the_registry() -> anyhow::Resul
         ),
         ("01", "V1", "rest", "01", "motion")
     );
+    Ok(())
+}
+
+/// `timeseries` lists the motion by the images it was estimated from: the run before FIX cleaned it
+/// and after. The other images of the unit are single volumes, so no row is about them.
+#[tokio::test]
+async fn motion_is_listed_for_each_series_of_the_run() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_feat_tree(dir.path());
+    let db = ingest_with_adapters(dir.path(), &["feat"]).await?;
+
+    let volumes = texts(
+        &db,
+        "SELECT concat_ws(': ', file_path, count(*)) \
+         FROM timeseries JOIN file_registry USING (file_id) GROUP BY file_path ORDER BY ALL",
+    )?;
+
+    assert_eq!(
+        volumes,
+        [
+            format!("{UNIT}/filtered_func_data.nii.gz: 3"),
+            format!("{UNIT}/filtered_func_data_clean.nii.gz: 3"),
+        ]
+    );
+    Ok(())
+}
+
+/// Two FEAT directories can be of one run, say with other smoothing. The term map gives their files
+/// the same labels, so it is the directory that says whose motion a file has.
+#[tokio::test]
+async fn an_image_has_the_motion_of_its_own_directory() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (unit, par) in [
+        ("sub-01_task-rest_desc-a_bold", "0 0 0 0 0 1\n"),
+        ("sub-01_task-rest_desc-b_bold", "0 0 0 0 0 2\n"),
+    ] {
+        write(
+            dir.path(),
+            &format!("{unit}/filtered_func_data.nii.gz"),
+            b"nii",
+        );
+        write(
+            dir.path(),
+            &format!("{unit}/{MCF_PAR_PATH}"),
+            par.as_bytes(),
+        );
+    }
+    let db = ingest_with_adapters(dir.path(), &["feat"]).await?;
+
+    let motion = texts(
+        &db,
+        "SELECT concat_ws(': ', file_path, trans_z) \
+         FROM timeseries JOIN file_registry USING (file_id) ORDER BY ALL",
+    )?;
+
+    assert_eq!(
+        motion,
+        [
+            "sub-01_task-rest_desc-a_bold/filtered_func_data.nii.gz: 1.0",
+            "sub-01_task-rest_desc-b_bold/filtered_func_data.nii.gz: 2.0",
+        ]
+    );
+    Ok(())
+}
+
+/// What the view is for: a question about head motion does not have to name the pipeline. Here
+/// fMRIPrep and FEAT made the same estimate, which fMRIPrep writes under a header and FEAT as bare
+/// numbers.
+///
+/// The second run is given only FEAT's adapter, and the view keeps the rows of fMRIPrep's table.
+#[tokio::test]
+async fn one_question_covers_feat_and_fmriprep() -> anyhow::Result<()> {
+    let (fmriprep, feat) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    write(
+        fmriprep.path(),
+        "dataset_description.json",
+        br#"{"Name": "fMRIPrep", "BIDSVersion": "1.11.1", "DatasetType": "derivative"}"#,
+    );
+    let run = "sub-01/ses-V1/func/sub-01_ses-V1_task-rest_run-01";
+    write(
+        fmriprep.path(),
+        &format!("{run}_desc-preproc_bold.nii.gz"),
+        b"nii",
+    );
+    write(
+        fmriprep.path(),
+        &format!("{run}_desc-confounds_timeseries.tsv"),
+        b"trans_z\trot_y\n1.23456\t0.00234567\n-2.34567\t-0.00345678\n0\t0\n",
+    );
+    write_feat_tree(feat.path());
+    let db =
+        ingest_with_adapters_as(fmriprep.path(), &["fmriprep", "feat"], "from-fmriprep").await?;
+
+    ingest_with_adapters_into(&db, feat.path(), &["feat"], Some("from-feat")).await?;
+
+    let motion = texts(
+        &db,
+        "SELECT concat_ws(' ', dataset_id, \"desc\", min(trans_z), max(rot_y)) \
+         FROM timeseries JOIN all_files USING (file_id) \
+         WHERE sub = '01' AND ses = 'V1' AND task = 'rest' AND run = '01' \
+         GROUP BY dataset_id, \"desc\" ORDER BY ALL",
+    )?;
+    assert_eq!(
+        motion,
+        [
+            "from-feat clean -2.34567 0.00234567",
+            "from-feat filtered -2.34567 0.00234567",
+            "from-fmriprep preproc -2.34567 0.00234567",
+        ]
+    );
+    Ok(())
+}
+
+/// The motion file lies below the images it is about (`mc/`), so with parts this small it is not in
+/// the part of its images.
+#[rstest]
+#[tokio::test]
+async fn indexing_in_parts_changes_nothing(
+    #[values(1, 4, 9)] part_files: usize,
+) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_feat_tree(dir.path());
+    let (whole, parts) = (BidsDb::new(":memory:")?, BidsDb::new(":memory:")?);
+    ingest_in_parts_into(&whole, dir.path(), &["feat"], 1_000_000).await?;
+
+    ingest_in_parts_into(&parts, dir.path(), &["feat"], part_files).await?;
+
+    assert_same_contents(&whole, &parts)
+}
+
+/// A second run over the same files leaves the catalog as it was, the links from the images to
+/// their motion included.
+#[tokio::test]
+async fn indexing_again_changes_nothing() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write_feat_tree(dir.path());
+    let db = ingest_with_adapters_as(dir.path(), &["feat"], "feat").await?;
+    let before = contents(&db)?;
+
+    ingest_with_adapters_into(&db, dir.path(), &["feat"], Some("feat")).await?;
+
+    assert_eq!(contents(&db)?, before);
     Ok(())
 }
 

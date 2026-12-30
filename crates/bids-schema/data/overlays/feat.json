@@ -199,5 +199,23 @@
         }
       }
     }
+  },
+  "meta": {
+    "associations": {
+      "feat_motion": {
+        "selectors": [
+          "suffix == 'bold'",
+          "extension != '.json'"
+        ],
+        "target": {
+          "suffix": "timeseries",
+          "extension": ".par",
+          "entities": [
+            "desc"
+          ]
+        },
+        "inherit": false
+      }
+    }
   }
 }

@@ -25,30 +25,6 @@ snapshot, so the counter assertions worth having (one tabular group per batched 
 undeclared statement per distinct name) still need criterion baselines rather than failing under
 `cargo test`. Adding one raises its own question about the thread-locals it would read.
 
-## One name for a motion trace, whatever produced it
-
-`fmriprep_confounds`, `qsiprep_confounds` and `feat_motion` now declare their six rigid-body columns
-from one vocabulary — the `rot_*__confounds`/`trans_*__confounds` keys in
-`crates/bids-schema/data/overlays/`, byte-identical in all three, so `trans_x` is one column
-definition catalog-wide — but they are still three tables. Asking for a run's motion therefore means
-knowing which tool wrote it, which is the thing the shared vocabulary was supposed to stop mattering.
-
-Merging the tables is not the answer, and it is worth writing down why so it is not re-attempted. A
-per-row table carries `file_id` and nothing else structural, so concepts come from joining
-`all_files`; `fmriprep_confounds` is filled by the batched `read_csv` path, which never reads
-`Ingestion::materialized_concepts` (that is consumed only in DDL generation,
-`crates/bidslake/src/schema/dynamic.rs`), so a merged table would leave fMRIPrep's rows with NULL
-concept columns. Beyond that: `TabularRule::identity_key` cannot express "extension in
-`[.tsv, .par]`" (the tabular selector parser has `intersects([suffix], …)` and no extension
-equivalent); the rules disagree on `undeclared` (fMRIPrep is `catalog` for ~1,800 columns) and only
-one can own the `describes` view; and grouping picks the base rule by fewest selectors, a tie that
-sorts `feat.*` before `fmriprep.*` and would rename the shipped `fmriprep_confounds` table.
-
-The cheaper shape is a view keyed on the `timeseries` suffix these tables share, unioning every
-table whose `rules.tabular_data` rule selects it. `describes`
-(`crates/bidslake/src/schema/ingestion.rs`) is the only view mechanism today and is per-table, so
-this needs a declaration it does not have — which is the design question to settle first.
-
 ## Author layouts for fMRIPrep, MRIQC and QSIPrep
 
 `crates/bids-schema/data/layouts/feat.json` is the only layout, so code producing files in the other
