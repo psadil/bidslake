@@ -250,9 +250,9 @@ file one directory level up, which has no `sub` to join on. The associations com
 the BIDS schema's own `meta.associations`
 ([ADR 0003](../../docs/adr/0003-associations.md)).
 
-The `timeseries` view has the same rows with that join already made, and HCP's beside them. What both
-pipelines measure of head motion is in the same column and unit. So this is the shorter form, and
-the one for a study that mixes fMRIPrep and HCP data:
+The `timeseries` view has the same rows with that join already made, and HCP's and FEAT's beside
+them. A measure of head motion is in the same column and unit, whichever pipeline it is from. So
+this is the shorter form, and the one for a study that mixes fMRIPrep and HCP data:
 
 ```python
 motion = lake.sql("""

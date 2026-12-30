@@ -29,7 +29,10 @@
     }
   ],
   "tables": {
-    "feat_motion": { "ordered": true },
+    "feat_motion": {
+      "ordered": true,
+      "describes": { "association": "feat_motion", "axis": "volume", "view": "timeseries" }
+    },
     "feat_icstats": { "ordered": true }
   }
 }

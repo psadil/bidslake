@@ -122,6 +122,9 @@ first volume of a run, `rmsd` is 0 in HCP's files and missing in fMRIPrep's. `cs
 `white_matter` are not on one scale, because HCP scales each run to a mean of 10,000 and fMRIPrep
 does not.
 
+FEAT's head motion is in `timeseries` as well, but only as the six parameters, `trans_x` to `rot_z`.
+Its runs have no `rmsd`, so the query above lists them without a mean.
+
 Three kinds of file have other labels than fMRIPrep's:
 
 - The reference image of a run is an `sbref`, as HCP calls it, and not a `boldref`.

@@ -179,7 +179,7 @@
 //!   Tables of several adapters may feed one view. It then lists the rows of all of them,
 //!   matched by column name, and holds NULL where a table lacks a column. `timeseries` is
 //!   what a pipeline measured per volume of a BOLD image, if the pipeline's table names this
-//!   view. FEAT's `feat_motion` does not.
+//!   view. Of the bundled ones, FEAT's, fMRIPrep's and HCP's do.
 //! - **`file_associations`** — which files belong together, one row per edge:
 //!   `source_file_id`, nullable `target_file_id`, `target_file_path`, `association_type`.
 //!   PK `(source_file_id, target_file_path, association_type)`. The source is the data
