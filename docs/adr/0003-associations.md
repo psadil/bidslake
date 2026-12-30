@@ -125,7 +125,8 @@ Every run replaces the views, and knows only the adapters it was given. So a run
 to a catalog built with `fmriprep` and `freesurfer`, and names `hcp` alone, would drop fMRIPrep's
 rows from `timeseries`. They would still be in `fmriprep_confounds`, and nothing would say that the
 view had lost them. That is why a run looks in the catalog for the tables that the other bundled
-adapters feed a view from, and keeps them in it.
+adapters feed a view from, and keeps them in it. For the tables of the adapters it was given, its
+own policy decides.
 
 ## Specification
 
