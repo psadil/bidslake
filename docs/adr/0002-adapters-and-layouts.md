@@ -121,10 +121,11 @@ mesh, which goes with no grid.
 
 BIDS 1.11.2 does not say which of the two `den` is for a file like this one, with values on the
 cortex only. It defines `den` as the [density of surfaces][bids-den], which would be the mesh. Its
-examples are runs, which have the subcortex too, and they differ: one has [`den-41k`][bids-41k], for
-the vertices of a hemisphere, and one has [`den-91k`][bids-91k], for the grid of the `32k` surfaces.
-When `den` was first proposed, somebody asked about cortical thickness, and [the
-answer][bids-thread] was that density is per hemisphere. The specification does not have that.
+CIFTI examples with a `den` are runs, which have the subcortex too, and they differ: one has
+[`den-41k`][bids-41k], for the vertices of a hemisphere, and one has [`den-91k`][bids-91k], for the
+grid of the `32k` surfaces. When `den` was first proposed, somebody asked about cortical thickness,
+and [the answer][bids-thread] was that density is per hemisphere. The specification does not have
+that.
 
 So the precedent is what other tools write. fMRIPrep [names its own maps][smriprep-maps]
 `space-fsLR_den-91k_thickness.dscalar.nii`, although its documentation has `den-32k`. XCP-D
