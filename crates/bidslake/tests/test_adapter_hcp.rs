@@ -139,6 +139,10 @@ fn write_young_adult(root: &Path) {
                 "",
             ),
             (
+                "MNINonLinear/fsaverage_LR32k/000001.thickness.32k_fs_LR.dscalar.nii",
+                "",
+            ),
+            (
                 "T1w/fsaverage_LR32k/000001.L.midthickness.32k_fs_LR.surf.gii",
                 "",
             ),
@@ -657,12 +661,10 @@ async fn a_run_without_the_adapter_removes_what_it_had_added() -> anyhow::Result
     Ok(())
 }
 
-/// The reason for giving HCP's runs the labels and units that fMRIPrep's have: a question about
-/// both needs to know of neither.
+/// A catalog of two datasets: a run and a map of fMRIPrep's, and the Young Adult subject.
 ///
-/// The second run is given only HCP's adapter, and the view keeps the rows of fMRIPrep's table.
-#[tokio::test]
-async fn one_question_covers_hcp_and_fmriprep() -> anyhow::Result<()> {
+/// The second run is given only HCP's adapter, and the views keep what fMRIPrep's added.
+async fn fmriprep_and_hcp() -> anyhow::Result<BidsDb> {
     let (fmriprep, hcp) = (tempfile::tempdir()?, tempfile::tempdir()?);
     common::write(
         fmriprep.path(),
@@ -671,23 +673,31 @@ async fn one_question_covers_hcp_and_fmriprep() -> anyhow::Result<()> {
     );
     write_files(
         fmriprep.path(),
-        "sub-01/func",
+        "sub-01",
         &[
             (
-                "sub-01_task-WM_space-MNI152NLin6Asym_res-2_desc-preproc_bold.nii.gz",
+                "func/sub-01_task-WM_space-MNI152NLin6Asym_res-2_desc-preproc_bold.nii.gz",
                 "",
             ),
             (
-                "sub-01_task-WM_desc-confounds_timeseries.tsv",
+                "func/sub-01_task-WM_desc-confounds_timeseries.tsv",
                 "rmsd\nn/a\n0.4\n0.6\n",
             ),
+            ("anat/sub-01_space-fsLR_den-91k_thickness.dscalar.nii", ""),
         ],
     );
     write_young_adult(hcp.path());
     let db =
         ingest_with_adapters_as(fmriprep.path(), &["hcp", "fmriprep"], "from-fmriprep").await?;
-
     ingest_with_adapters_into(&db, hcp.path(), &ADAPTERS, Some("from-hcp")).await?;
+    Ok(db)
+}
+
+/// The reason for giving HCP's runs the labels and units that fMRIPrep's have: a question about
+/// both needs to know of neither.
+#[tokio::test]
+async fn one_question_covers_the_runs_of_hcp_and_fmriprep() -> anyhow::Result<()> {
+    let db = fmriprep_and_hcp().await?;
 
     let motion = texts(
         &db,
@@ -696,6 +706,29 @@ async fn one_question_covers_hcp_and_fmriprep() -> anyhow::Result<()> {
          WHERE task = 'WM' AND space = 'MNI152NLin6Asym' AND res = '2' AND \"desc\" = 'preproc' \
          GROUP BY dataset_id, sub ORDER BY ALL",
     )?;
+
     assert_eq!(motion, ["from-fmriprep 01 0.5", "from-hcp 000001 0.025"]);
+    Ok(())
+}
+
+/// The same for a map of the cortex, though HCP names it by its mesh and fMRIPrep by its grid.
+#[tokio::test]
+async fn one_question_covers_the_maps_of_hcp_and_fmriprep() -> anyhow::Result<()> {
+    let db = fmriprep_and_hcp().await?;
+
+    let maps = texts(
+        &db,
+        "SELECT file_path FROM all_files \
+         WHERE suffix = 'thickness' AND space = 'fsLR' AND den = '91k' \
+         AND extension = '.dscalar.nii' ORDER BY ALL",
+    )?;
+
+    assert_eq!(
+        maps,
+        [
+            "000001/MNINonLinear/fsaverage_LR32k/000001.thickness.32k_fs_LR.dscalar.nii",
+            "sub-01/anat/sub-01_space-fsLR_den-91k_thickness.dscalar.nii",
+        ]
+    );
     Ok(())
 }

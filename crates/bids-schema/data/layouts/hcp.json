@@ -53,19 +53,19 @@
     "thickness": {
       "Template": "MNINonLinear/fsaverage_LR32k/{id}.thickness.32k_fs_LR.dscalar.nii",
       "Concepts": { "datatype": "anat", "suffix": "thickness" },
-      "Entities": { "space": "fsLR", "den": "32k" },
+      "Entities": { "space": "fsLR", "den": "91k" },
       "Description": "Cortical thickness at each vertex of both hemispheres."
     },
     "myelin_map": {
       "Template": "MNINonLinear/fsaverage_LR32k/{id}.MyelinMap_BC.32k_fs_LR.dscalar.nii",
       "Concepts": { "datatype": "anat", "suffix": "T1wT2wratio" },
-      "Entities": { "space": "fsLR", "den": "32k", "desc": "BC" },
+      "Entities": { "space": "fsLR", "den": "91k", "desc": "BC" },
       "Description": "The ratio of the T1w to the T2w image at each vertex, which HCP uses as a map of myelin, corrected for bias."
     },
     "aparc": {
       "Template": "MNINonLinear/fsaverage_LR32k/{id}.aparc.32k_fs_LR.dlabel.nii",
       "Concepts": { "datatype": "anat", "suffix": "dseg" },
-      "Entities": { "space": "fsLR", "den": "32k", "parc": "aparc" },
+      "Entities": { "space": "fsLR", "den": "91k", "parc": "aparc" },
       "Description": "FreeSurfer's Desikan-Killiany parcellation at each vertex."
     },
     "bold": {

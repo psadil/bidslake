@@ -1,4 +1,5 @@
-//! Proptest strategies for the JSON this crate merges and the selector source it evaluates.
+//! Proptest strategies for the JSON this crate merges, the selector source it evaluates and the
+//! paths its HCP term map labels.
 //!
 //! See `bids_core::strategy` for the two rules these follow (no `prop_filter`; the strategy
 //! renders rather than re-derives).
@@ -125,6 +126,60 @@ pub fn schema_entity_pairs(
             .filter(|(key, _)| seen.insert(key.clone()))
             .collect()
     })
+}
+
+/// Each of HCP's maps in both of its formats, on every mesh that a CIFTI grid goes with:
+/// `(GIFTI path, CIFTI path, density of the grid)`.
+///
+/// Rendered from the templates of the bundled term map rather than from a list of HCP's names, so
+/// a mapping that somebody adds is generated the day it lands. Only those that copy the mesh from
+/// a name and take both formats are of use here, which leaves out the surfaces.
+///
+/// One value holds them all. Drawn one at a time, a mapping would be missing from some runs.
+pub fn hcp_maps() -> impl Strategy<Value = Vec<(String, String, &'static str)>> {
+    const MESH: &str = "(?P<den>[0-9]+k)";
+    const FORMATS: [(&str, &str); 2] = [
+        (".shape.gii", ".dscalar.nii"),
+        (".label.gii", ".dlabel.nii"),
+    ];
+    const GRIDS: [(&str, &str); 2] = [("32k", "91k"), ("59k", "170k")];
+
+    let source = crate::term_map::bundled_term_map_source("hcp").expect("bundled");
+    let document: Value = serde_json::from_str(source).expect("bundled term map parses");
+    let mut maps = Vec::new();
+    for mapping in document["Mappings"]
+        .as_array()
+        .expect("a term map has mappings")
+    {
+        let template = mapping["Template"]
+            .as_str()
+            .expect("a mapping has a template");
+        let Some((name, extension)) = template.split_once("(?P<extension>") else {
+            continue;
+        };
+        if !name.contains(MESH) {
+            continue;
+        }
+        let extension = regex::Regex::new(&format!("^(?:{extension}$"))
+            .expect("the rest of a template is the group it was split at");
+        for (gifti, cifti) in FORMATS {
+            if !(extension.is_match(gifti) && extension.is_match(cifti)) {
+                continue;
+            }
+            for (mesh, grid) in GRIDS {
+                let path = prop::string::string_regex(&name.replace(MESH, mesh))
+                    .expect("the start of a template is a regex");
+                maps.push(
+                    path.prop_map(move |p| (format!("{p}{gifti}"), format!("{p}{cifti}"), grid)),
+                );
+            }
+        }
+    }
+    assert!(
+        !maps.is_empty(),
+        "no template copies the mesh of a map from its name"
+    );
+    maps
 }
 
 /// Every function name [`crate::expression::evaluate`] dispatches, plus one it does not.
