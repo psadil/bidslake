@@ -11,6 +11,8 @@
 //! FFI) and pyarrow-free. A later pass can switch to a zero-copy PyCapsule
 //! stream if profiling of large results calls for it.
 
+mod intervals;
+
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -254,6 +256,7 @@ impl PyLake {
             .context("executing query")?;
         let schema = arrow.get_schema();
         let batches: Vec<RecordBatch> = arrow.collect();
+        let (schema, batches) = intervals::as_durations(schema, batches)?;
 
         let mut buf: Vec<u8> = Vec::new();
         {

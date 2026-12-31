@@ -93,7 +93,7 @@ column and costs 8 bytes a row. Declared-ness is the dial.
 
 `get()` is one table, conjunction-only, no joins. Past that — a join, a disjunction, an
 aggregate, a correlated subquery — build the statement with [SQLAlchemy
-Core](https://docs.sqlalchemy.org/en/20/core/) over the generated models and hand it to
+Core](https://docs.sqlalchemy.org/en/21/core/) over the generated models and hand it to
 `sql()`:
 
 ```python
@@ -118,6 +118,10 @@ any of the three forms, so what one query returns can filter the next:
 `.where(Scans.acq_time > datetime.datetime(2020, 1, 1))`. A value with a time zone raises a
 `TypeError`. A column holds the clock time that each file wrote, so its rows can be in different
 zones, and there is no one zone to convert the value to.
+
+The difference of two timestamps is a `timedelta` in Python and a `Duration` in Polars, and so is
+any other `INTERVAL` in a result. One with months raises a `RuntimeError`, because a month has no
+fixed length: use `a - b`, which gives the exact time, and not `age(a, b)`, which gives months.
 
 One model per table and per view, `all_files` and `dataset_link_targets` included, named
 in CamelCase (`fmriprep_confounds` → `FmriprepConfounds`). A column whose name is a
