@@ -22,6 +22,9 @@ direction, where ``i64`` was exactly as narrow for a ``UBIGINT`` as ``Decimal128
 
 Dates and times had the same gap, only louder. A catalog hands out ``date``, ``datetime`` and
 ``time`` values, and binding one of them again raised a ``TypeError``.
+
+A small ``int`` had the opposite problem: its type was too wide. As a ``BIGINT`` it matched none
+of the functions that take an ``INTEGER``, such as ``round(x, n)``.
 """
 
 from __future__ import annotations
@@ -41,6 +44,15 @@ from sqlalchemy import literal, select
 #: representation and everything in it must survive the round trip.
 UINT64_MAX = 2**64 - 1
 
+#: Each integer type a value can be bound as, with the values that fit it and none before it.
+INTEGER_TYPES = {
+    "INTEGER": st.integers(-(2**31), 2**31 - 1),
+    "BIGINT": st.integers(-(2**63), -(2**31) - 1) | st.integers(2**31, 2**63 - 1),
+    "UBIGINT": st.integers(2**63, UINT64_MAX),
+    "HUGEINT": st.integers(-(2**127), -(2**63) - 1) | st.integers(2**64, 2**127 - 1),
+    "UHUGEINT": st.integers(2**127, 2**128 - 1),
+}
+
 
 @given(n=st.integers(min_value=0, max_value=UINT64_MAX))
 @example(n=2**63 + 1)
@@ -56,17 +68,38 @@ def test_an_integer_bind_parameter_comes_back_as_the_same_integer(lake, n):
     assert bound["bound"][0] == n
 
 
-@given(n=st.integers(min_value=0, max_value=UINT64_MAX))
-def test_an_integer_bind_parameter_keeps_its_type_across_the_boundary(lake, n):
-    """A bound integer arrives as an integer, not as a float that happens to compare equal.
+@given(typed=st.one_of(*(st.tuples(st.just(kind), ints) for kind, ints in INTEGER_TYPES.items())))
+@example(typed=("INTEGER", 2**31 - 1))
+@example(typed=("BIGINT", 2**31))
+def test_an_integer_binds_as_the_first_type_that_holds_it(lake, typed):
+    """The types and their limits are the ones DuckDB's own Python client uses.
 
     Separate from the round trip above because it is a different failure: a value below
     ``2**53`` survives the ``f64`` arm numerically while still crossing as a ``DOUBLE``, so
     equality alone cannot see that the typed bind was skipped.
     """
-    kind = lake.sql("SELECT typeof(?) AS kind", [n])
+    kind, n = typed
 
-    assert kind["kind"][0] in {"BIGINT", "UBIGINT", "HUGEINT", "UHUGEINT"}
+    bound = lake.sql("SELECT typeof(?) AS kind", [n])
+
+    assert bound["kind"][0] == kind
+
+
+@pytest.mark.parametrize(
+    "query",
+    [("SELECT round(2.26::DOUBLE, ?)", [1]), (t"SELECT round(2.26::DOUBLE, {1})",)],
+    ids=["plain SQL", "t-string"],
+)
+def test_a_small_integer_matches_a_function_that_takes_an_integer(lake, query):
+    """The regression: DuckDB has no ``round(DOUBLE, BIGINT)``, and said so.
+
+    It widens an ``INTEGER`` to fit a function, but never narrows a ``BIGINT``. A SQLAlchemy
+    statement is not among the forms because it can write a cast of its own, ``?::INTEGER``, which
+    would hide the type bound here.
+    """
+    rounded = lake.sql(*query)
+
+    assert rounded.item() == 2.3
 
 
 # -- dates and times ---------------------------------------------------------
