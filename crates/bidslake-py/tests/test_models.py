@@ -7,10 +7,15 @@ engine as every other query, so none of this opens a second connection.
 
 from __future__ import annotations
 
+import json
+from collections.abc import Callable
+from datetime import date, datetime
+
+import bidslake
 import pytest
 from bidslake._sql import compile_statement
 from bidslake.schema.models import AllFiles, Base, Participants, Scans, Sidecars
-from sqlalchemy import or_, select, text
+from sqlalchemy import func, literal, or_, select, text
 
 
 def test_every_catalog_table_has_a_model(lake) -> None:
@@ -102,6 +107,65 @@ def test_a_generated_model_reaches_the_catalog(lake) -> None:
     rows = lake.sql(select(Participants.participant_id))
 
     assert rows.height > 0
+
+
+# -- the type a bound value has in DuckDB -------------------------------------
+
+
+@pytest.fixture(scope="module")
+def dated_lake(tmp_path_factory: pytest.TempPathFactory, bidslake_cli: Callable[..., None]):
+    """Two PET scans a year apart: the shared catalog has no `acq_time` and no `ScanDate`."""
+    root = tmp_path_factory.mktemp("dated")
+    pet = root / "sub-01" / "pet"
+    pet.mkdir(parents=True)
+    (root / "dataset_description.json").write_text('{"Name":"dated","BIDSVersion":"1.11.1"}')
+    scans = "filename\tacq_time\n"
+    for run, day in ((1, "2019-06-01"), (2, "2020-06-01")):
+        name = f"sub-01_run-{run}_pet"
+        (pet / f"{name}.nii.gz").write_bytes(b"")
+        (pet / f"{name}.json").write_text(json.dumps({"ScanDate": day}))
+        scans += f"pet/{name}.nii.gz\t{day}T09:30:00\n"
+    (root / "sub-01" / "sub-01_scans.tsv").write_text(scans)
+
+    db = tmp_path_factory.mktemp("db") / "dated.duckdb"
+    bidslake_cli("index", "-i", root, "-o", db)
+    with bidslake.open(str(db)) as lake:
+        yield lake
+
+
+@pytest.mark.parametrize(
+    ("column", "condition", "expected"),
+    [
+        (Scans.acq_time, Scans.acq_time > "2020-01-01", datetime(2020, 6, 1, 9, 30)),
+        (
+            Scans.acq_time,
+            Scans.acq_time.between("2020-01-01", "2030-01-01"),
+            datetime(2020, 6, 1, 9, 30),
+        ),
+        (Sidecars.ScanDate, Sidecars.ScanDate > "2020-01-01", date(2020, 6, 1)),
+    ],
+    ids=["timestamp", "timestamp-between", "date"],
+)
+def test_a_time_column_is_ordered_against_text(dated_lake, column, condition, expected) -> None:
+    """The text is read as a date, as a quoted literal is in plain SQL.
+
+    That takes a bare `?`. After `?::VARCHAR` it is text and nothing else, which DuckDB
+    compares with a date for equality only.
+    """
+    later = dated_lake.sql(select(column).where(condition))
+
+    assert later.rows() == [(expected,)]
+
+
+def test_an_integer_argument_matches_a_function(lake) -> None:
+    """Why the dialect drops the cast after text and no other.
+
+    An `int` is bound as a `BIGINT`, and DuckDB has no `round` that takes one. `?::INTEGER`
+    is what finds the one that exists.
+    """
+    rounded = lake.sql(select(func.round(literal(2.26), 1)))
+
+    assert rounded.item() == 2.3
 
 
 # -- compilation, which happens without a database ---------------------------

@@ -16,13 +16,31 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy.dialects import postgresql
+from sqlalchemy import String
+from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
 from sqlalchemy.sql import ClauseElement
 from sqlalchemy.sql.compiler import SQLCompiler
 
+
+class _Dialect(PGDialect_psycopg):
+    """SQLAlchemy's default PostgreSQL dialect, without the cast it writes after text.
+
+    DuckDB gives a bare string the type of whatever it is compared with, as it does a quoted
+    literal, so `acq_time > ?` takes `"2020-01-01"`. After `?::VARCHAR` the string is text
+    and nothing else, and DuckDB refuses to order a `TIMESTAMP` against that.
+
+    The casts after other types stay. An `int` is bound as a `BIGINT`, and functions such as
+    `round(x, n)` and `regexp_extract(s, pattern, group)` take only an `INTEGER`, so they
+    need the `?::INTEGER`. The base `PGDialect` would be plainer, but it drops that one too.
+    """
+
+    # The dialect's own version of each type. Psycopg's `String` is what asks for the cast.
+    colspecs = dict(PGDialect_psycopg.colspecs) | {String: String}
+
+
 # The dialect statements compile against. Built once: constructing one per call is pure
 # overhead, and it holds no connection state.
-_DIALECT = postgresql.dialect(paramstyle="qmark")
+_DIALECT = _Dialect(paramstyle="qmark")
 
 ALL_FILES = "all_files"
 
@@ -43,8 +61,9 @@ def compile_statement(stmt: ClauseElement) -> tuple[str, list[Any]]:
     The dialect is PostgreSQL's with `paramstyle="qmark"`. DuckDB's SQL is close enough to
     PostgreSQL's for everything a query builds — quoting, `IS NULL`, `IS NOT DISTINCT
     FROM`, `LATERAL` — and `qmark` is what makes it emit the `?` placeholders DuckDB binds.
-    Using the stock dialect is what keeps `duckdb-engine`, and with it a second embedded
-    DuckDB, out of the dependency list.
+    `_Dialect` drops the one cast that gets in DuckDB's way. Using SQLAlchemy's own dialect
+    for the rest is what keeps `duckdb-engine`, and with it a second embedded DuckDB, out of
+    the dependency list.
 
     `render_postcompile` is what "compiled, never executed" costs. SQLAlchemy leaves the
     *expanding* parameters `in_()` builds as a single `__[POSTCOMPILE_x]` token and only

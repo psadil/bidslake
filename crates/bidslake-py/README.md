@@ -93,7 +93,7 @@ column and costs 8 bytes a row. Declared-ness is the dial.
 
 `get()` is one table, conjunction-only, no joins. Past that — a join, a disjunction, an
 aggregate, a correlated subquery — build the statement with [SQLAlchemy
-Core](https://docs.sqlalchemy.org/en/20/core/) over the generated models and hand it to
+Core](https://docs.sqlalchemy.org/en/21/core/) over the generated models and hand it to
 `sql()`:
 
 ```python
