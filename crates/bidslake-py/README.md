@@ -119,6 +119,10 @@ any of the three forms, so what one query returns can filter the next:
 `TypeError`. A column holds the clock time that each file wrote, so its rows can be in different
 zones, and there is no one zone to convert the value to.
 
+The difference of two timestamps is a `timedelta` in Python and a `Duration` in Polars, and so is
+any other `INTERVAL` in a result. One with months raises a `RuntimeError`, because a month has no
+fixed length: use `a - b`, which gives the exact time, and not `age(a, b)`, which gives months.
+
 One model per table and per view, `all_files` and `dataset_link_targets` included, named
 in CamelCase (`fmriprep_confounds` → `FmriprepConfounds`). A column whose name is a
 Python keyword — fMRIPrep's `from` — is reachable as `from_` and still emits `"from"`.

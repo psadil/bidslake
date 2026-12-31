@@ -484,13 +484,17 @@ class BidsLake:
             params: Positional bind parameters, for the plain-string form.
 
         Returns:
-            The whole result set as a Polars DataFrame.
+            The whole result set as a Polars DataFrame. An `INTERVAL`, such as the difference of
+            two timestamps, is a `Duration` there and a `timedelta` in Python.
 
         Raises:
             TypeError: If a value has a type that cannot be bound, or is a `datetime` or `time`
                 with a time zone. A column holds the clock time that each file wrote, so its
                 rows can be in different zones, and there is no one zone to convert the value
                 to.
+            RuntimeError: If DuckDB refuses the query, or if an `INTERVAL` in the result has
+                months, because a month has no fixed length. `age(a, b)` gives months, and
+                `a - b` gives the exact time instead.
         """
         if isinstance(query, ClauseElement):
             return self._query(*compile_statement(query))

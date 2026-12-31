@@ -30,6 +30,14 @@ BAD_SQL = {
     # DuckDB offers near-misses, which is most of the value of forwarding its text.
     "unknown column": ("SELECT nosuchcolumn FROM all_files", ["nosuchcolumn", "Binder Error"]),
     "syntax": ("SELECT * FROM all_files WHERE", ["Parser Error"]),
+    # DuckDB answers these three, and the error is bidslake's: no duration can hold the answer.
+    "months": (
+        "SELECT INTERVAL 1 MONTH AS gap",
+        ['column "gap"', "no fixed length", "a - b", "epoch("],
+    ),
+    "too many days": ("SELECT to_days(2147483647) AS days", ['column "days"', "too long"]),
+    # DuckDB overflows here, on the way to Arrow: 293 years would arrive as minus 292.
+    "too many hours": ("SELECT to_hours(293 * 365 * 24) AS hours", ['column "hours"', "too long"]),
 }
 
 MESSAGE_FRAGMENTS = [(case, frag) for case, (_, frags) in BAD_SQL.items() for frag in frags]
@@ -62,7 +70,7 @@ def test_no_message_ends_in_a_bare_error_code(sql_error_messages, case):
     assert not FFI_LEAF.search(sql_error_messages[case])
 
 
-def test_three_different_mistakes_give_three_different_messages(sql_error_messages):
+def test_different_mistakes_give_different_messages(sql_error_messages):
     """The regression itself: these were once byte-identical."""
     assert len(set(sql_error_messages.values())) == len(BAD_SQL)
 
