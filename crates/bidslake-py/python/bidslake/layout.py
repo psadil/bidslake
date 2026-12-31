@@ -474,6 +474,9 @@ class BidsLake:
         SQLAlchemy is a dependency: it is the query builder `get` deliberately is not —
         joins, `OR`, comparisons, subqueries — with none of its session or engine machinery.
 
+        A date or time is Python's own `date`, `datetime` or `time`, in a result and as a value
+        to bind, so what one query returns can filter the next.
+
         Args:
             query: A plain SQL string; a PEP 750 t-string, whose interpolations are lowered
                 to DuckDB bind parameters — never string-concatenated — so values can't
@@ -482,6 +485,12 @@ class BidsLake:
 
         Returns:
             The whole result set as a Polars DataFrame.
+
+        Raises:
+            TypeError: If a value has a type that cannot be bound, or is a `datetime` or `time`
+                with a time zone. A column holds the clock time that each file wrote, so its
+                rows can be in different zones, and there is no one zone to convert the value
+                to.
         """
         if isinstance(query, ClauseElement):
             return self._query(*compile_statement(query))

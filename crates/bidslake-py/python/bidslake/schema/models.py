@@ -38,6 +38,9 @@ Note:
 
 from __future__ import annotations
 
+import datetime
+
+import sqlalchemy
 from sqlalchemy import BigInteger, Boolean, Float, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -631,7 +634,7 @@ class Scans(Base):
 
     file_id: Mapped[str] = mapped_column(String, primary_key=True)
     HED: Mapped[str | None] = mapped_column(String)
-    acq_time: Mapped[str | None] = mapped_column(String)
+    acq_time: Mapped[datetime.datetime | None] = mapped_column(sqlalchemy.DateTime)
     other_data: Mapped[str | None] = mapped_column(String)
     acq_time__timezone: Mapped[str | None] = mapped_column(String)
 
@@ -657,7 +660,7 @@ class Sessions(Base):
     participant_id: Mapped[str] = mapped_column(String, primary_key=True)
     session_id: Mapped[str] = mapped_column(String, primary_key=True)
     HED: Mapped[str | None] = mapped_column(String)
-    acq_time: Mapped[str | None] = mapped_column(String)
+    acq_time: Mapped[datetime.datetime | None] = mapped_column(sqlalchemy.DateTime)
     pathology: Mapped[str | None] = mapped_column(String)
     other_data: Mapped[str | None] = mapped_column(String)
     acq_time__timezone: Mapped[str | None] = mapped_column(String)
@@ -923,7 +926,7 @@ class Sidecars(Base):
     MixingTime: Mapped[float | None] = mapped_column(Float)
     ModeOfAdministration: Mapped[str | None] = mapped_column(String)
     MolarActivity: Mapped[float | None] = mapped_column(Float)
-    MolarActivityMeasTime: Mapped[str | None] = mapped_column(String)
+    MolarActivityMeasTime: Mapped[datetime.time | None] = mapped_column(sqlalchemy.Time)
     MolarActivityUnits: Mapped[str | None] = mapped_column(String)
     MotionChannelCount: Mapped[int | None] = mapped_column(BigInteger)
     MultibandAccelerationFactor: Mapped[float | None] = mapped_column(Float)
@@ -1027,7 +1030,7 @@ class Sidecars(Base):
     SamplingFrequencyEffective: Mapped[float | None] = mapped_column(Float)
     SamplingFrequency__nirs: Mapped[float | None] = mapped_column(Float)
     ScaleFactor: Mapped[str | None] = mapped_column(String)
-    ScanDate: Mapped[str | None] = mapped_column(String)
+    ScanDate: Mapped[datetime.date | None] = mapped_column(sqlalchemy.Date)
     ScanOptions: Mapped[str | None] = mapped_column(String)
     ScanStart: Mapped[float | None] = mapped_column(Float)
     ScanningSequence: Mapped[str | None] = mapped_column(String)
@@ -1060,7 +1063,7 @@ class Sidecars(Base):
     SpatialReference: Mapped[str | None] = mapped_column(String)
     Species: Mapped[str | None] = mapped_column(String)
     SpecificRadioactivity: Mapped[float | None] = mapped_column(Float)
-    SpecificRadioactivityMeasTime: Mapped[str | None] = mapped_column(String)
+    SpecificRadioactivityMeasTime: Mapped[datetime.time | None] = mapped_column(sqlalchemy.Time)
     SpecificRadioactivityUnits: Mapped[str | None] = mapped_column(String)
     SpectralWidth: Mapped[float | None] = mapped_column(Float)
     SpectrometerFrequency: Mapped[float | None] = mapped_column(Float)
@@ -1077,7 +1080,7 @@ class Sidecars(Base):
     TaskDescription: Mapped[str | None] = mapped_column(String)
     TaskName: Mapped[str | None] = mapped_column(String)
     TermURL: Mapped[str | None] = mapped_column(String)
-    TimeZero: Mapped[str | None] = mapped_column(String)
+    TimeZero: Mapped[datetime.time | None] = mapped_column(sqlalchemy.Time)
     TissueDeformationScaling: Mapped[float | None] = mapped_column(Float)
     TissueOrigin: Mapped[str | None] = mapped_column(String)
     TotalAcquiredPairs: Mapped[float | None] = mapped_column(Float)
