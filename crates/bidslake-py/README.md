@@ -113,8 +113,8 @@ bridge as Polars. `sqlalchemy` is a hard dependency; `duckdb-engine` deliberatel
 not, since it would pull in a second embedded DuckDB beside the one the extension
 bundles.
 
-A date or time is Python's own `date`, `datetime` or `time`, both in a result and as a value in
-any of the three forms, so what one query returns can filter the next:
+Dates, times and durations are Python's own `date`, `datetime`, `time` and `timedelta`, both in a
+result and as a value in any of the three forms, so what one query returns can filter the next:
 `.where(Scans.acq_time > datetime.datetime(2020, 1, 1))`. A value with a time zone raises a
 `TypeError`. A column holds the clock time that each file wrote, so its rows can be in different
 zones, and there is no one zone to convert the value to.

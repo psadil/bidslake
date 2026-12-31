@@ -474,8 +474,8 @@ class BidsLake:
         SQLAlchemy is a dependency: it is the query builder `get` deliberately is not —
         joins, `OR`, comparisons, subqueries — with none of its session or engine machinery.
 
-        A date or time is Python's own `date`, `datetime` or `time`, in a result and as a value
-        to bind, so what one query returns can filter the next.
+        Dates, times and durations are Python's own `date`, `datetime`, `time` and `timedelta`,
+        in a result and as a value to bind, so what one query returns can filter the next.
 
         Args:
             query: A plain SQL string; a PEP 750 t-string, whose interpolations are lowered

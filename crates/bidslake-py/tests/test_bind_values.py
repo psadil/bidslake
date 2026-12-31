@@ -69,7 +69,7 @@ def test_an_integer_bind_parameter_keeps_its_type_across_the_boundary(lake, n):
     assert kind["kind"][0] in {"BIGINT", "UBIGINT", "HUGEINT", "UHUGEINT"}
 
 
-# -- dates and times ---------------------------------------------------------
+# -- dates, times and durations ----------------------------------------------
 
 #: The three ways to write a query, here one that selects the value it binds. Each has a step of
 #: its own before the bind: a t-string's values are taken out of its text, and a statement's out
@@ -95,6 +95,45 @@ def test_a_date_or_time_comes_back_as_the_same_value(lake, form, value):
     bound = lake.sql(*SELECT_THE_VALUE[form](value))
 
     assert bound["bound"][0] == value
+
+
+#: What a Polars ``Duration`` holds: an ``i64`` of microseconds, 292,271 years either way.
+DURATIONS = st.timedeltas(
+    min_value=datetime.timedelta(microseconds=-(2**63)),
+    max_value=datetime.timedelta(microseconds=2**63 - 1),
+)
+
+
+@pytest.mark.parametrize("form", SELECT_THE_VALUE)
+@given(length=DURATIONS)
+@example(length=datetime.timedelta(microseconds=-(2**63)))
+@example(length=datetime.timedelta(microseconds=2**63 - 1))
+def test_a_timedelta_comes_back_as_the_same_value(lake, form, length):
+    """The examples are the two ends.
+
+    duckdb-rs takes nanoseconds, and an ``i64`` of those ends at 292 years, so the days are bound
+    apart from the rest.
+    """
+    bound = lake.sql(*SELECT_THE_VALUE[form](length))
+
+    assert bound["bound"][0] == length
+
+
+@given(length=DURATIONS, a=st.datetimes(), b=st.datetimes())
+@example(
+    length=datetime.timedelta(seconds=-1),
+    a=datetime.datetime(2020, 1, 1, 12, 0, 0),
+    b=datetime.datetime(2020, 1, 1, 12, 0, 2),
+)
+def test_a_timedelta_ranks_against_a_difference_as_in_python(lake, length, a, b):
+    """Why the days and the rest are bound with one sign, as DuckDB has them in ``a - b``.
+
+    Python has minus one second as minus one day and 86,399 seconds. ``greatest`` compares the
+    days first, so it would put that below the difference in the example, minus two seconds.
+    """
+    df = lake.sql("SELECT greatest(?, ? - ?) AS longer", [length, a, b])
+
+    assert df["longer"][0] == max(length, a - b)
 
 
 @pytest.fixture(scope="module")
@@ -142,6 +181,36 @@ def test_a_time_read_from_the_catalog_filters_the_next_query(scans_lake, acq_tim
     later = scans_lake.sql(*SCANS_AFTER[form](first))
 
     assert later["acq_time"].to_list() == [second]
+
+
+@pytest.fixture(scope="module")
+def gap(scans_lake) -> datetime.timedelta:
+    """The time between the two runs, as a query returns it."""
+    return scans_lake.sql("SELECT max(acq_time) - min(acq_time) FROM scans").item()
+
+
+#: And as a filter on the difference between two of its rows.
+A, B = Scans.__table__.alias("a"), Scans.__table__.alias("b")
+SCANS_APART = {
+    "plain SQL": lambda gap: (
+        "SELECT a.acq_time FROM scans a, scans b WHERE a.acq_time - b.acq_time >= ?",
+        [gap],
+    ),
+    "t-string": lambda gap: (
+        t"SELECT a.acq_time FROM scans a, scans b WHERE a.acq_time - b.acq_time >= {gap}",
+    ),
+    "SQLAlchemy": lambda gap: (select(A.c.acq_time).where(A.c.acq_time - B.c.acq_time >= gap),),
+}
+
+
+@pytest.mark.parametrize("form", SCANS_APART)
+def test_a_duration_read_from_the_catalog_filters_the_next_query(scans_lake, acq_times, gap, form):
+    """The regression: this raised ``unsupported SQL parameter type: timedelta`` in every form."""
+    _, second = acq_times
+
+    apart = scans_lake.sql(*SCANS_APART[form](gap))
+
+    assert apart["acq_time"].to_list() == [second]
 
 
 @given(

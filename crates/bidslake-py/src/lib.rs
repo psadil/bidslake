@@ -23,7 +23,10 @@ use duckdb::types::{TimeUnit, Value as DuckValue};
 use duckdb::{AccessMode, Config, Connection, params_from_iter};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDate, PyDateTime, PyTime, PyTimeAccess, PyTzInfoAccess};
+use pyo3::types::{
+    PyBool, PyBytes, PyDate, PyDateTime, PyDelta, PyDeltaAccess, PyTime, PyTimeAccess,
+    PyTzInfoAccess,
+};
 use uuid::Uuid;
 
 /// A read (or read-write) handle to a bidslake DuckDB database.
@@ -327,6 +330,8 @@ fn file_id(dataset_id: &str, root_uri: &str, file_path: &str) -> String {
 /// the way a `uuid.UUID` does. A bound string takes the type of whatever it is compared with, so
 /// `ScanDate = ?` would cut a `datetime` down to its date and match the whole day. And `year(?)`,
 /// which takes a `DATE` or a `TIMESTAMP`, would refuse a string because it could be either.
+/// A `timedelta` binds as an `INTERVAL` for that reason too: `acq_time - ?` takes a `TIMESTAMP` or
+/// an `INTERVAL`.
 fn py_to_duck_value(ob: &Bound<'_, PyAny>) -> PyResult<DuckValue> {
     if ob.is_none() {
         return Ok(DuckValue::Null);
@@ -349,6 +354,14 @@ fn py_to_duck_value(ob: &Bound<'_, PyAny>) -> PyResult<DuckValue> {
     }
     if let Ok(day) = ob.downcast::<PyDate>() {
         return Ok(DuckValue::Date32(days_since_epoch(day)?));
+    }
+    if let Ok(length) = ob.downcast::<PyDelta>() {
+        let (days, micros) = days_and_micros(length);
+        return Ok(DuckValue::Interval {
+            months: 0,
+            days,
+            nanos: micros * 1_000,
+        });
     }
     if let Ok(time) = ob.downcast::<PyTime>() {
         let micros = micros_since_midnight(time)?;
@@ -388,6 +401,23 @@ fn days_since_epoch(day: &Bound<'_, PyAny>) -> PyResult<i32> {
     const EPOCH: i32 = 719_163;
     let ordinal: i32 = day.call_method0("toordinal")?.extract()?;
     Ok(ordinal - EPOCH)
+}
+
+/// A Python `timedelta` as whole days and the microseconds left over. Both have the sign of the
+/// whole, as in what DuckDB gives for `a - b`.
+///
+/// In Python only the days can be negative, so minus one second is minus one day plus 86,399
+/// seconds. DuckDB takes the two for equal, but `greatest` and `least` compare the days first, so
+/// they could return the wrong one.
+fn days_and_micros(length: &Bound<'_, PyDelta>) -> (i32, i64) {
+    let days = length.get_days();
+    let seconds = i64::from(length.get_seconds());
+    let micros = seconds * 1_000_000 + i64::from(length.get_microseconds());
+    if days < 0 && micros > 0 {
+        (days + 1, micros - MICROS_PER_DAY)
+    } else {
+        (days, micros)
+    }
 }
 
 /// The microseconds from midnight to a Python `time`, or to the time of day of a `datetime`.
