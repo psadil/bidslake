@@ -1,6 +1,7 @@
 use crate::context::BidsContext;
 use crate::issues::{BidsIssue, DatasetIssues, Severity};
 use crate::schema::BidsSchema;
+use bids_schema::term_map::{TermMap, any_recognizes_under};
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -100,6 +101,73 @@ pub fn check_entity_rules(context: &BidsContext, schema: &BidsSchema, issues: &m
             }
         }
     }
+}
+
+/// Report a file whose name has a part that is not an entity with a label, like `task-` or `foo`.
+///
+/// BIDS makes a filename of entities, which are key-value pairs, and a suffix, all separated by
+/// underscores. [`check_entity_rules`] does not see such a part: the parser drops it, or stores a
+/// placeholder for the label.
+///
+/// Only for the files that BIDS names by their suffix, so [`check_file_rules`] has to run first.
+///
+/// [`check_file_rules`]: crate::rules::files::check_file_rules
+pub fn check_entity_labels(
+    context: &BidsContext,
+    schema: &BidsSchema,
+    term_maps: &[TermMap],
+    issues: &mut DatasetIssues,
+) {
+    // The part after the last underscore is the suffix.
+    let Some((entities, _)) = context.stem.rsplit_once('_') else {
+        return;
+    };
+    let problems: Vec<String> = entities
+        .split('_')
+        .filter_map(|part| label_problem(part, schema))
+        .collect();
+    if problems.is_empty() {
+        return;
+    }
+    // Other rules go by the whole name, and one of them is enough to allow it. In a derivative
+    // dataset, `dataset_description.json` also has the suffix of `atlas-<label>_description.json`.
+    let rules = &context.filename_rules;
+    let named_by_suffix = !rules.is_empty()
+        && rules
+            .iter()
+            .all(|rule| !schema.resolve_path(&format!("{rule}.suffixes")).is_null());
+    // Such a rule matches by the suffix alone, so one also matches HCP's `nodif_brain_mask.nii.gz`.
+    if !named_by_suffix || any_recognizes_under(term_maps, &context.path) {
+        return;
+    }
+    issues.add_issue(
+        "ENTITY_WITH_NO_LABEL",
+        "Each part of a filename before the suffix must be an entity with a label or index, \
+         such as 'task-rest'.",
+        Severity::Error,
+        &context.path,
+        None,
+        Some(&problems.join(", ")),
+    );
+}
+
+/// What keeps a part of a filename from being an entity with a label, if anything.
+fn label_problem(part: &str, schema: &BidsSchema) -> Option<String> {
+    let (name, label) = part.split_once('-').unwrap_or((part, ""));
+    if !name.is_empty() && !label.is_empty() {
+        return None;
+    }
+    // What the schema wants after the name of the entity, `label` or `index`.
+    let format = schema
+        .index
+        .entity_name_to_key()
+        .get(name)
+        .and_then(|key| schema.entities.get(key)?.format.as_deref());
+    Some(match format {
+        Some(format) => format!("'{part}' has no {format}"),
+        None if part.is_empty() => "there is an extra underscore".to_string(),
+        None => format!("'{part}' is not an entity"),
+    })
 }
 
 #[cfg(test)]

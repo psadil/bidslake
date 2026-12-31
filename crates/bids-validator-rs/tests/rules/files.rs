@@ -127,6 +127,28 @@ async fn a_metadata_file_may_leave_out_what_its_data_files_differ_in(#[case] pat
     );
 }
 
+/// BIDS requires `task-<label>`, and `task-` is not that. It used to count as one.
+#[rstest]
+#[case::task("sub-01/func/sub-01_task-_bold.nii.gz", &["task"])]
+#[case::subject("sub-01/func/sub-_task-rest_bold.nii.gz", &["subject"])]
+// What the parser stores for a label that is missing, but a valid label too.
+#[case::label_like_the_placeholder("sub-01/func/sub-01_task-NOENTITY_bold.nii.gz", &[])]
+// This can be about all tasks of the subject, as it is without `task-`.
+#[case::metadata("sub-01/func/sub-01_task-_bold.json", &[])]
+// And this about all subjects. The name of the file is not the directory of one.
+#[case::metadata_at_the_root("sub-_task-rest_bold.json", &[])]
+#[tokio::test]
+async fn a_required_entity_without_a_label_is_missing(
+    #[case] path: &str,
+    #[case] expected: &[&str],
+) {
+    let tmp = dataset_with("raw", &[path]);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert_eq!(missing_entities(&issues, path), expected);
+}
+
 /// The root makes no difference to a data file, which is about one subject wherever it is.
 #[tokio::test]
 async fn a_data_file_at_the_root_must_name_its_subject() {

@@ -211,9 +211,42 @@ schema's — is open upstream:
 
 ---
 
-## Not in the diff: entities that a metadata file leaves out
+## Not in the diff: parts of a name that are not entities with a label
 
 No dataset in `bids-examples` shows this difference, so the tables above do not count it.
+
+BIDS makes a filename of entities, each a key and a value with a hyphen between them, a suffix and
+an extension. Both validators report `ENTITY_WITH_NO_LABEL` for a name with any other part, such as
+`sub-01_task-_bold.nii.gz` or `sub-01_task-rest_foo_bold.nii.gz`. It is one error per file, which
+lists those parts (`missingLabel` in the reference's `src/validators/filenameValidate.ts`,
+`check_entity_labels` in our `src/rules/entities.rs`). They differ on these files of
+`sub-01/func/`:
+
+| File | Reference | This validator |
+| --- | --- | --- |
+| `sub-01_task-NOENTITY_bold.nii.gz` | reports it | accepts it |
+| `sub-01_-1_task-rest_bold.nii.gz` | reports `ENTITY_NOT_IN_RULE` instead | reports it |
+| `sub-01_task_bold.nii.gz` | reports it | reports it, and `task` as missing |
+| `sub-01_task-_bold.json` | reports it, and `task` as missing | reports it |
+
+`NOENTITY` is what both parsers store for a label that is not there. BIDS allows it as a label, so
+we look at the name itself.
+
+A BOLD image needs a `task-<label>`. Neither `task` nor `task-` is one, so for us the entity is
+missing in both. For the reference validator it is only missing in `task-`. The metadata in the last
+row may leave `task` out, as the next section explains.
+
+The reference validator adds `FILENAME_MISMATCH` to most of these, and often `ENTITY_NOT_IN_RULE`.
+We have neither code.
+
+We do not report a file that an adapter recognizes. A file rule can match by the suffix alone, so
+one for BIDS masks matches HCP's `nodif_brain_mask.nii.gz`, and HCP puts no entities in its names.
+
+---
+
+## Not in the diff: entities that a metadata file leaves out
+
+No dataset in `bids-examples` shows this difference either.
 
 A file rule can require an entity that a metadata file leaves out on purpose. `task-rest_bold.json`
 has no `sub` because it is about every subject. The reference validator allows for this by skipping

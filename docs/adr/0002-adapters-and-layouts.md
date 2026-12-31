@@ -480,6 +480,8 @@ Nor is a descriptions file, whose rows are in the catalog themselves (§12).
 
 `ValidatorConfig.adapters` names bundled term maps; an otherwise-unmatched file that one of them
 claims suppresses the `NotIncluded` issue rather than being reported as not part of BIDS.
+The same goes for `ENTITY_WITH_NO_LABEL`, as a file rule can match by the suffix alone: HCP's
+`nodif_brain_mask.nii.gz` ends like a BIDS mask, and its other parts are not entities.
 Recognition walks each `/`-suffix of the path, so a nested derivative
 (`derivatives/fmriprep/sourcedata/freesurfer/…`) still matches a subject-anchored template. This is
 the one place the anchoring of §2 is deliberately relaxed.
