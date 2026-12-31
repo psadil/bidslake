@@ -101,7 +101,7 @@ pub fn check_file_rules(
     );
     check_rule_group(
         &schema.file_rules.common.table,
-        "rules.files.common.table",
+        "rules.files.common.tables",
         context,
         ctx_value,
         &mut matches,

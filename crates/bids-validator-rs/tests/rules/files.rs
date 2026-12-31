@@ -102,6 +102,7 @@ fn missing_entities<'i>(issues: &'i DatasetIssues, path: &str) -> Vec<&'i str> {
 #[case::without_any_entity("sub-01/func/bold.json")]
 #[case::table("sub-01/func/task-rest_events.tsv")]
 #[case::gradients("sub-01/dwi/dwi.bval")]
+#[case::common_table("sub-01/scans.tsv")]
 #[tokio::test]
 async fn a_metadata_file_in_the_directory_of_a_subject_must_name_it(#[case] path: &str) {
     let tmp = dataset_with("raw", path);
@@ -154,6 +155,24 @@ async fn a_data_file_at_the_root_must_name_its_subject() {
     let issues = validate_dataset(&tmp).await;
 
     assert_eq!(missing_entities(&issues, path), ["subject"]);
+}
+
+/// The rules for `participants`, `samples`, `scans`, `sessions` and `phenotype` files are in
+/// `rules.files.common.tables`. The check looked in `common.table`, found nothing there, and took
+/// any name for such a file.
+#[tokio::test]
+async fn a_participants_file_of_another_type_is_reported() {
+    let tmp = dataset_with("raw", "participants.csv");
+
+    let issues = validate_dataset(&tmp).await;
+
+    let reported: Vec<&str> = issues
+        .issues
+        .iter()
+        .filter(|i| i.code == "EXTENSION_MISMATCH")
+        .map(|i| i.location.as_str())
+        .collect();
+    assert_eq!(reported, ["/participants.csv"]);
 }
 
 /// The schema says which types of file can be inherited, so a later one can take a type away or
