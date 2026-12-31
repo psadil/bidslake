@@ -16,6 +16,7 @@ use crate::rules::errors::hed::check_hed_file;
 use crate::rules::errors::{check_rules_errors_dataset, check_rules_errors_files};
 use crate::rules::files::check_file_rules;
 use crate::rules::json::check_json_rules;
+use crate::rules::location::check_location;
 use crate::rules::sidecars::check_sidecar_overrides;
 use crate::rules::sidecars::check_sidecar_rules;
 use crate::rules::tabular_data::check_tabular_rules;
@@ -133,6 +134,13 @@ pub async fn validate(
             check_file_rules(
                 &mut context,
                 &ctx,
+                &dataset_ctx,
+                schema,
+                &term_maps,
+                &mut local_issues,
+            );
+            check_location(
+                &context,
                 &dataset_ctx,
                 schema,
                 &term_maps,

@@ -362,9 +362,9 @@ async fn a_pseudo_file_directory_is_not_an_extension_mismatch() {
     assert!(reported.is_empty(), "reported: {reported:?}");
 }
 
-/// The third of the reference validator's four `ruleChecks`, and the last one this crate was
-/// missing. A rule's `datatypes` array was consulted only when identifying a *stem* rule; a suffix
-/// rule applied wherever its suffix appeared, so a BOLD run filed under `anat/` was accepted.
+/// The reference validator's `datatypeMismatch`. A rule's `datatypes` array was consulted only when
+/// identifying a *stem* rule; a suffix rule applied wherever its suffix appeared, so a BOLD run
+/// filed under `anat/` was accepted.
 #[tokio::test]
 async fn a_file_in_the_wrong_datatype_directory_is_reported() {
     let tmp = tempdir();

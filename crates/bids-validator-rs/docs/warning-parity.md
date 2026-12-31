@@ -235,6 +235,38 @@ for three samples of a subject.
 
 ---
 
+## Not in the diff: the directory that a file is in
+
+No dataset in `bids-examples` shows this difference either.
+
+Both validators report `INVALID_LOCATION` for a file that is not in the directory of the subject and
+session in its name, such as `sub-01/func/sub-02_task-rest_bold.nii.gz`. The reference validator
+hardcodes `sub`, `ses`, `tpl` and `cohort` (`invalidLocation` in its
+`src/validators/filenameValidate.ts`). We take the entities that have directories, and how these
+nest, from `rules.directories`, which has them for each type of dataset (`src/rules/location.rs`).
+
+They differ on metadata that leaves out the `ses` of its directory. Take
+`sub-01/ses-1/func/sub-01_task-rest_bold.json`, in a dataset where the subject also has:
+
+| Other data of `sub-01` | Reference | This validator |
+| --- | --- | --- |
+| none outside of `ses-1/` | reports | accepts |
+| `ses-2/func/sub-01_ses-2_task-nback_bold.nii.gz` | reports | accepts |
+| `ses-2/func/sub-01_ses-2_task-rest_bold.nii.gz` | reports | reports |
+
+Only the last one breaks rule 3 of the Inheritance Principle: a metadata file must not have a name
+that fits a data file which its directory keeps it from applying to. As above, what counts as
+metadata goes by the type of file. So a table of data, such as `sub-01/ses-1/sub-01_scans.tsv`, is
+accepted without its `ses` too, unless another session has a `scans.tsv`. BIDS requires the `ses`
+there.
+
+A smaller difference is a name with both `sub` and `tpl`. The reference validator never reports its
+location. We do if the file is in the directory of neither.
+
+For derivatives, BIDS only recommends these directories. Both validators still report an error.
+
+---
+
 ## The expression language
 
 The evaluator is tested against the schema's **77 normative `meta.expression_tests` cases**. These

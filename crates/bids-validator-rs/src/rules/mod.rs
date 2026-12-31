@@ -5,6 +5,7 @@ pub mod entities;
 pub mod errors;
 pub mod files;
 pub mod json;
+pub mod location;
 pub mod sidecars;
 pub mod tabular_data;
 

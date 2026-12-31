@@ -320,14 +320,25 @@ extension (`.ds/`, `.ome.zarr/`), which names a directory while the parsed exten
 has none. Missing the second reported every CTF and OME-Zarr recording in `bids-examples` as a
 mismatch.
 
-**One deliberate divergence remains, at the end.** Upstream checks every rule that survives
-narrowing and reports all of them, on the stated principle that a wrongly-named file deserves as
-much feedback as possible. This crate reports the quietest survivor instead. That principle is
-right for a wrong name and wrong for a right one: `sub-01_acq-crosstalk_meg.fif` is claimed by both
-`raw.meg.meg` and `raw.meg.crosstalk`, entities-and-extensions cannot separate them, and the first
-requires a `task` a crosstalk file has no business carrying — so reporting both fails `ds000248`, a
-canonical dataset. The integration tests here hold every vendored example to zero errors, a
-stronger claim than upstream makes and worth more than matching its noise.
+**One deliberate divergence remains in how rules are chosen.** Upstream checks every rule that
+survives narrowing and reports all of them, on the stated principle that a wrongly-named file
+deserves as much feedback as possible. This crate reports the quietest survivor instead. That
+principle is right for a wrong name and wrong for a right one: `sub-01_acq-crosstalk_meg.fif` is
+claimed by both `raw.meg.meg` and `raw.meg.crosstalk`, entities-and-extensions cannot separate them,
+and the first requires a `task` a crosstalk file has no business carrying — so reporting both fails
+`ds000248`, a canonical dataset. The integration tests here hold every vendored example to zero
+errors, a stronger claim than upstream makes and worth more than matching its noise.
+
+**A file also has to be where its name says.** `check_location` is what `invalidLocation` is
+upstream. It runs once per file and not once per rule, as a file has one place however many rules
+match it. The schema's `rules.directories` says which entities have directories and how these nest;
+upstream hardcodes that. The two agree on a file in the directory of another subject or session, and
+on one without a `sub` in the directory of a subject. They differ on a metadata file that leaves out
+the `ses` of its directory. Upstream reports every one. This crate reports only those whose name
+also fits data outside that directory, because BIDS forbids no others (rule 3 of the Inheritance
+Principle). The corpus does not favour either: in the 108 datasets of `bids-examples`, neither finds
+a file that is out of place (upstream 2.4.1, both with schema 2.0.0).
+`crates/bids-validator-rs/docs/warning-parity.md` lists the cases.
 
 `bep011.json` is the first overlay to declare `rules.files`, which has a consequence worth stating:
 `bids-validator-rs` reads `bids_schema::SCHEMA_JSON` directly and shares no schema loading with the
@@ -472,6 +483,10 @@ claims suppresses the `NotIncluded` issue rather than being reported as not part
 Recognition walks each `/`-suffix of the path, so a nested derivative
 (`derivatives/fmriprep/sourcedata/freesurfer/…`) still matches a subject-anchored template. This is
 the one place the anchoring of §2 is deliberately relaxed.
+
+`INVALID_LOCATION` is not reported for a file that an adapter recognizes either. A file rule can
+match one by its suffix alone, as happens to FEAT's `mask.nii.gz`, and FEAT puts no `sub` in that
+name.
 
 ### 8. A layout declares where a producer's tree puts each role
 
@@ -641,9 +656,6 @@ need it is rejected above.
   `freesurfer` (§3), `freesurfer_aseg` is empty and the run reports no problem. `feat`'s last rule
   could be limited to the paths of a FEAT tree, or a run could warn about a rule that an earlier one
   leaves nothing to match.
-- **`invalidLocation` is the fourth `ruleCheck` and has no counterpart here**, so nothing asserts
-  that a file's `sub-`/`ses-` entities agree with the directories it sits in. Same shape as the two
-  that were added, and wants its own corpus measurement.
 - **Reporting only the quietest surviving rule hides detail in the wrong-name case.** It is the
   right trade for the corpus, but a file that misses several rules by a little reports as missing
   one by a little. If `MISSING_REQUIRED_ENTITY` and `ENTITY_NOT_IN_RULE` are ever split out as

@@ -32,6 +32,29 @@ pub struct DirectoryRule {
     pub subdirs: Option<Vec<SubDirRule>>,
 }
 
+impl SubDirRule {
+    /// The keys of the directory rules that this names.
+    fn keys(&self) -> &[String] {
+        match self {
+            Self::Name(name) => std::slice::from_ref(name),
+            Self::OneOf { one_of: keys } | Self::AnyOf { any_of: keys } => keys,
+        }
+    }
+}
+
+impl DirectoryRule {
+    /// The rules, out of `rules`, for the directories that can be in this one.
+    pub(super) fn children<'r>(
+        &'r self,
+        rules: &'r HashMap<String, DirectoryRule>,
+    ) -> impl Iterator<Item = &'r DirectoryRule> {
+        let subdirs = self.subdirs.iter().flatten();
+        subdirs
+            .flat_map(SubDirRule::keys)
+            .filter_map(|key| rules.get(key))
+    }
+}
+
 pub fn check_directory_rules(
     dataset_ctx: &DatasetContext,
     schema: &BidsSchema,
@@ -65,13 +88,7 @@ fn validate_directory_tree(
         if let Some(rule) = rules.get(key)
             && let Some(subdirs) = &rule.subdirs
         {
-            for sub in subdirs {
-                match sub {
-                    SubDirRule::Name(name) => allowed_subdirs.push(name.clone()),
-                    SubDirRule::OneOf { one_of } => allowed_subdirs.extend(one_of.clone()),
-                    SubDirRule::AnyOf { any_of } => allowed_subdirs.extend(any_of.clone()),
-                }
-            }
+            allowed_subdirs.extend(subdirs.iter().flat_map(SubDirRule::keys).cloned());
         }
     }
 
@@ -165,7 +182,8 @@ fn validate_directory_tree(
     }
 }
 
-fn matches_rule(dir_name: &str, rule: &DirectoryRule, schema: &BidsSchema) -> bool {
+/// Whether `rule` is for a directory called `dir_name`.
+pub(super) fn matches_rule(dir_name: &str, rule: &DirectoryRule, schema: &BidsSchema) -> bool {
     if let Some(name) = &rule.name {
         return dir_name == name;
     }
