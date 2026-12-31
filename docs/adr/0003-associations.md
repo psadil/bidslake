@@ -453,27 +453,15 @@ at its own sampling rate. What a pipeline estimates from an image is one row for
 
 ## Open Issues
 
-- **File-level provenance (`Sources`).** The precise generalization is the BIDS `Sources` field —
-  BIDS URIs (`bids:<name>:<path>`) naming exact input files, resolved through `DatasetLinks` —
-  letting `file_associations` cross the dataset boundary: a `target_dataset_id`, a widened primary
-  key, and corrected `dataset_id`/`root_uri` stamping in `_associated_for`. Deferred because no
-  producer available to us emits it (MRIQC emits neither `Sources` nor the deprecated `RawSources`;
-  fMRIPrep only `RawSources`), so it cannot be exercised. An upstream request is filed with MRIQC.
-- **A `Name` collision merges two datasets.** `dataset_id` defaults to `dataset_description.json`'s
-  `Name`, so two datasets sharing one and indexed without `--dataset-id` become a single dataset,
-  their links and identities merged with them. Pre-existing, and not fixed here.
-- **`*_channels.tsv` should declare `describes`.** The `channels` association exists and the table
-  is ordered, so `{"association": "channels", "axis": "channel", "view": …}` would give it the same
-  re-keying. Held back so that rewiring `channel_columns`'s positional `SELECT name FROM
-  motion_channels … ORDER BY row_idx` — the one place row order is load-bearing inside bidslake —
-  is a deliberate change. `*_electrodes`/`coordsystem` are the multi-association case.
-- **One bundled table does not follow §11.** `freesurfer_labels` has the names and colours of
-  regions, for which BIDS has `segmentation_lookup`. Moving it changes what existing queries return.
-- **A table from a dataset's own `.bidslake/ingestion.json` leaves a shared view** when a run
-  without that file replaces it. The tables that a run keeps are the bundled ones, because those are
-  the only declarations it knows without being given them.
-- **Pseudo-files cannot be association sources on S3.** `S3FileSystem::walk` ignores `pseudo_exts`, so
-  a `.ds`/`.ome.zarr` pseudo-file arrives as many object keys rather than one file.
-- **Per-row tables reference `file_registry` by convention.** `bvals`/`bvecs` declare a real
-  foreign key; the other per-row tables and `file_associations` do not (see
-  [ADR 0006](0006-file-registry.md)).
+- [#127](https://github.com/psadil/bidslake/issues/127): file-level provenance (`Sources`).
+- [#128](https://github.com/psadil/bidslake/issues/128): a `Name` collision merges two datasets.
+- [#129](https://github.com/psadil/bidslake/issues/129): `*_channels.tsv` should declare
+  `describes`.
+- [#130](https://github.com/psadil/bidslake/issues/130): one bundled table, `freesurfer_labels`,
+  does not follow §11.
+- [#131](https://github.com/psadil/bidslake/issues/131): a table from a dataset's own
+  `.bidslake/ingestion.json` leaves a shared view.
+- [#132](https://github.com/psadil/bidslake/issues/132): pseudo-files cannot be association sources
+  on S3.
+- [#138](https://github.com/psadil/bidslake/issues/138): per-row tables reference `file_registry` by
+  convention.

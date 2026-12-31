@@ -3,7 +3,8 @@
 This document records how `bids-validator-rs` compares against the reference TypeScript validator,
 [bids-standard/bids-validator](https://github.com/bids-standard/bids-validator) (tag
 `3.0.0-alpha.4`). `bids-validator-rs` now bundles the BIDS schema **2.0.0** (BIDS 1.11.2),
-vendored via the shared `bids-schema` crate. Nothing below has been re-measured at 2.0.0.
+vendored via the shared `bids-schema` crate. Nothing below has been re-measured at 2.0.0
+([bidslake#146](https://github.com/psadil/bidslake/issues/146)).
 
 > **Re-measured 2026-07 at the then-bundled schema 1.2.1.** A fresh automated multiset diff
 > (`bids-validator-rs` @ 1.2.1 vs `deno run -A jsr:@bids/validator` @ *latest*, filtering the four
@@ -187,14 +188,16 @@ carve-out. Compare `rules.checks.events.EventsMissing`, which *did* gain one
 Affected: `ds000117`, `ds000247`, `ds000248`, `eeg_ds003645s_hed_demo`, `eeg_rishikesh`,
 `xeeg_hed_score`.
 
-This is the one remaining difference where our behavior is arguably worse than the reference's.
+This is the one remaining difference where our behavior is arguably worse than the reference's
+([bidslake#144](https://github.com/psadil/bidslake/issues/144)).
 
 ### 4. Not implemented: TSV value-signature checks
 
 `TSV_COLUMN_TYPE_REDEFINED` and `TSV_PSEUDO_AGE_DEPRECATED` both come from the reference validator's
 TSV value-signature layer (`lib/bids-validator/src/schema/tables.ts`), which reconciles a sidecar's
 column definition against the schema's and then type-checks every cell. We implement column presence
-and additional-column rules only (`src/rules/tabular_data.rs`); there is no value-signature layer.
+and additional-column rules only (`src/rules/tabular_data.rs`); there is no value-signature layer
+([bidslake#145](https://github.com/psadil/bidslake/issues/145)).
 
 `TSV_COLUMN_TYPE_REDEFINED` is narrower than its name suggests: it fires only when a sidecar
 redefinition *conflicts* with the schema's definition (incompatible base type, `Levels` not a subset,

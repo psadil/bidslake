@@ -125,12 +125,7 @@ DuckLake's argument here is operational, not about size.
 
 ## Open Issues
 
-**The whole-file boundary is still crude.** `extension == ".tsv.gz"` → `catalog` is the only rule
-keeping high-rate recordings out of the row store, and it is a proxy — BIDS happens to compress them
-— not a principle: stored one row per sample, a `*_physio` recording runs to millions of rows.
-
-**A scoped policy reaches `sidecars` only, and records nothing.** The tabular read paths consult the
-static `undeclared`, so an `undeclaredWhen` entry on a tabular table validates and does nothing; and
-`record_undeclared_columns` is called only where a tabular table is filled, so the names a scoped
-policy drops go unrecorded. Either it should reach the tabular readers and the dictionary, or the
-metaschema should say the field is honoured on `sidecars` alone, as `ignoreKeys` already does.
+- [#133](https://github.com/psadil/bidslake/issues/133): the whole-file boundary, `.tsv.gz` →
+  `catalog`, is still crude.
+- [#134](https://github.com/psadil/bidslake/issues/134): a scoped policy reaches `sidecars` only,
+  and records nothing.

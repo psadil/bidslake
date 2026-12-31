@@ -208,18 +208,8 @@ authoritative — the failure in Motivation, by another route.
 
 ## Open Issues
 
-- **A catalog snapshot id, so a claim about it can be dated.** Tenure establishes that a claim was
-  made in good faith over a durable root but does not date it, so a consumer wanting to skip work
-  has to re-check the filesystem itself. DuckLake's answer is a `snapshot_id`/`snapshot_time`
-  catalog table plus `begin_snapshot`/`end_snapshot` on the file table, turning "as of" into one
-  predicate and letting `verify` record its result for a caller on a node that never mounted the
-  tree. Re-indexing is `DELETE` + re-insert today, so this is real work, not a column.
-- **Which managed verb is built first.** Relocation is the direct answer to "the output has moved
-  from scratch to shared storage", which today has no supported fix but a re-index.
-- **A rewrite that preserved size and mtime is invisible to `verify`.** It compares the registry's
-  `size_bytes`/`mtime_ns` against the tree, which catches the deletion, truncation, replacement and
-  rewrite a derivative tree actually suffers, and misses a forgery, or a second write inside one
-  tick on a filesystem with coarse mtime. Closing it means a checksum, and hashing reads every byte
-  where a stat reads none — an index that read a whole study to build itself would not be an index —
-  so it belongs behind a flag on `verify`, hashing on demand the files whose stat already matched,
-  rather than in the ingest.
+- [#15](https://github.com/psadil/bidslake/issues/15): a catalog snapshot id, so a claim about it
+  can be dated.
+- [#141](https://github.com/psadil/bidslake/issues/141): which managed verb is built first.
+- [#142](https://github.com/psadil/bidslake/issues/142): a rewrite that preserved size and mtime is
+  invisible to `verify`.

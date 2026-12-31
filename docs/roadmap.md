@@ -8,7 +8,8 @@ of that, and dates are not promised.
 
 bidslake works today as a query engine over a dataset somebody else owns. Managed mode is the other
 half: bidslake owns the storage, every piece of metadata lives in SQL, and nothing is left on disk
-but the data files. Its CLI subcommands are stubs that return "not yet implemented".
+but the data files. The commands that move or rewrite files are not implemented yet, and
+which one comes first is open ([#141](https://github.com/psadil/bidslake/issues/141)).
 
 - **Storage is decoupled from metadata.** A nifti's on-disk path is an opaque storage location
   bidslake assigns — it does *not* encode `sub-01`, `task-x`, or `run-02`. So metadata edits are
@@ -45,7 +46,8 @@ What remains crude is the **criterion**. Two levers exist, at different granular
 
 - *Whole file* — the single `extension == ".tsv.gz"` → `catalog` rule. Candidate replacements — row
   count, byte size, sampling rate from the sidecar, the BIDS suffix — all have failure modes, and
-  the choice interacts with the (stubbed) `transcode` and `verify` commands.
+  the choice interacts with `transcode` and `verify`
+  ([#133](https://github.com/psadil/bidslake/issues/133)).
 - *Per column* — `undeclared: "catalog"` in a table's policy, which stores the columns a table
   declares and leaves the rest in the file. This is what keeps fMRIPrep confounds tractable.
 
@@ -78,6 +80,6 @@ extension and in the default build: one flat listing for the names, and further 
 sizes and modification times; Rust-side reads (JSON sidecars, `.bval`/`.bvec`, TSV headers) issued
 concurrently on pooled connections to overlap network latency; and `read_csv` opening `s3://`
 directly, served from the bytes the header read already fetched. Remaining gaps are minor:
-dataset-embedded overlay auto-discovery (`.bidslake/overlay.json`) is skipped for remote inputs, and
-the S3 integration tests are network-gated (`#[ignore]`, run with
-`cargo test --test s3_ingest -- --ignored`).
+dataset-embedded overlay auto-discovery (`.bidslake/overlay.json`) is skipped for remote inputs
+([#143](https://github.com/psadil/bidslake/issues/143)), and the S3 integration tests are
+network-gated (`#[ignore]`, run with `cargo test --test s3_ingest -- --ignored`).
