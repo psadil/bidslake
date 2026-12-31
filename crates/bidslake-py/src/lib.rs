@@ -17,11 +17,11 @@ use std::sync::Mutex;
 use anyhow::Context;
 use arrow::ipc::writer::StreamWriter;
 use duckdb::arrow::record_batch::RecordBatch;
-use duckdb::types::Value as DuckValue;
+use duckdb::types::{TimeUnit, Value as DuckValue};
 use duckdb::{AccessMode, Config, Connection, params_from_iter};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes};
+use pyo3::types::{PyBool, PyBytes, PyDate, PyDateTime, PyTime, PyTimeAccess, PyTzInfoAccess};
 use uuid::Uuid;
 
 /// A read (or read-write) handle to a bidslake DuckDB database.
@@ -300,14 +300,15 @@ fn file_id(dataset_id: &str, root_uri: &str, file_path: &str) -> String {
 }
 
 /// Convert a Python scalar into a DuckDB bind value. `bool` is checked before
-/// `int` because Python `bool` is an `int` subclass.
+/// `int` because Python `bool` is an `int` subclass, and `datetime` before `date` because it is
+/// a `date` subclass, which the `date` arm would take and bind without its time of day.
 ///
 /// This is the parameter half of a trip [`bidslake::bids::file_id`] documents the result half
 /// of. A `file_id` is a `UUID`, which DuckDB exports over Arrow as `Utf8` — so it arrives in
 /// Python as a `str` and goes back as one. The `uuid::Uuid` arm accepts the other spelling
 /// too; without it a `uuid.UUID` fell past every arm to the `TypeError` at the end.
 ///
-/// The `uuid::Uuid` arm goes **before** the string arm and both go before the numeric ones,
+/// The `uuid::Uuid` arm goes **before** the numeric ones and the string arm **after** them,
 /// because the ordering here has been load-bearing before: when the key was a `UBIGINT`, an
 /// `i64`-only ladder sent every id above `i64::MAX` — half of them — into `Double`, where an
 /// `f64` has 53 bits of mantissa and does not reject what it cannot hold. It rounds.
@@ -318,6 +319,11 @@ fn file_id(dataset_id: &str, root_uri: &str, file_path: &str) -> String {
 /// `i128`/`u128` follow so the ladder covers every DuckDB integer width; past that an `int`
 /// still reaches `f64`, which is the right answer for a Python value that is genuinely not an
 /// integer the engine can store, and the wrong one only for the range now claimed above.
+///
+/// A `date`, `datetime` or `time` binds as DuckDB's `DATE`, `TIMESTAMP` or `TIME`, not as text
+/// the way a `uuid.UUID` does. A bound string takes the type of whatever it is compared with, so
+/// `ScanDate = ?` would cut a `datetime` down to its date and match the whole day. And `year(?)`,
+/// which takes a `DATE` or a `TIMESTAMP`, would refuse a string because it could be either.
 fn py_to_duck_value(ob: &Bound<'_, PyAny>) -> PyResult<DuckValue> {
     if ob.is_none() {
         return Ok(DuckValue::Null);
@@ -332,6 +338,18 @@ fn py_to_duck_value(ob: &Bound<'_, PyAny>) -> PyResult<DuckValue> {
     // side has (`STRING_LITERAL`), so a `UUID` column takes it without an explicit cast.
     if let Ok(id) = ob.extract::<Uuid>() {
         return Ok(DuckValue::Text(id.to_string()));
+    }
+    if let Ok(moment) = ob.downcast::<PyDateTime>() {
+        let midnight = i64::from(days_since_epoch(moment)?) * MICROS_PER_DAY;
+        let micros = midnight + micros_since_midnight(moment)?;
+        return Ok(DuckValue::Timestamp(TimeUnit::Microsecond, micros));
+    }
+    if let Ok(day) = ob.downcast::<PyDate>() {
+        return Ok(DuckValue::Date32(days_since_epoch(day)?));
+    }
+    if let Ok(time) = ob.downcast::<PyTime>() {
+        let micros = micros_since_midnight(time)?;
+        return Ok(DuckValue::Time64(TimeUnit::Microsecond, micros));
     }
     if let Ok(i) = ob.extract::<i64>() {
         return Ok(DuckValue::BigInt(i));
@@ -355,6 +373,46 @@ fn py_to_duck_value(ob: &Bound<'_, PyAny>) -> PyResult<DuckValue> {
         "unsupported SQL parameter type: {}",
         ob.get_type().name()?
     )))
+}
+
+/// A day in microseconds, the unit of DuckDB's `TIMESTAMP` and `TIME`.
+const MICROS_PER_DAY: i64 = 24 * 60 * 60 * 1_000_000;
+
+/// The days from 1970-01-01 to a Python `date`, or to the date of a `datetime`. This is what a
+/// DuckDB `DATE` holds.
+fn days_since_epoch(day: &Bound<'_, PyAny>) -> PyResult<i32> {
+    // `date(1970, 1, 1).toordinal()`, which counts from the first day of year 1.
+    const EPOCH: i32 = 719_163;
+    let ordinal: i32 = day.call_method0("toordinal")?.extract()?;
+    Ok(ordinal - EPOCH)
+}
+
+/// The microseconds from midnight to a Python `time`, or to the time of day of a `datetime`.
+///
+/// A value with a time zone is refused here, where every time of day is read, so that none is
+/// bound without the check. BIDS lets a file write a time with a UTC offset or without one, and a
+/// column holds the clock time that the file wrote, so its rows can be in different zones. No
+/// conversion of the value would be right for all of them, and dropping its zone would be a guess
+/// that nobody sees.
+///
+/// The check is for a `tzinfo`, not for a UTC offset, although Python calls a value without an
+/// offset naive. `time(12, tzinfo=ZoneInfo("Europe/Berlin"))` is one, because Berlin's offset
+/// depends on the day.
+fn micros_since_midnight<'py, T>(time: &Bound<'py, T>) -> PyResult<i64>
+where
+    Bound<'py, T>: PyTimeAccess + PyTzInfoAccess<'py>,
+{
+    if time.get_tzinfo().is_some() {
+        return Err(PyTypeError::new_err(format!(
+            "unsupported SQL parameter: {} has a time zone, and a TIMESTAMP or TIME column has \
+             none. Convert it to the zone the files were written in, then drop the zone with \
+             .replace(tzinfo=None)",
+            time.as_any().repr()?
+        )));
+    }
+    let minutes = i64::from(time.get_hour()) * 60 + i64::from(time.get_minute());
+    let seconds = minutes * 60 + i64::from(time.get_second());
+    Ok(seconds * 1_000_000 + i64::from(time.get_microsecond()))
 }
 
 /// An [`anyhow::Error`] as a Python exception, **with its whole context chain**.

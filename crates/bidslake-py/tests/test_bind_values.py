@@ -19,12 +19,23 @@ Arrow bridge handed it over as ``Decimal128(38, 0)`` and 41% of the id space fel
 its own declared type. That fixed the *result* direction. This is the *parameter*
 direction, where ``i64`` was exactly as narrow for a ``UBIGINT`` as ``Decimal128`` was for a
 ``HUGEINT``.
+
+Dates and times had the same gap, only louder. A catalog hands out ``date``, ``datetime`` and
+``time`` values, and binding one of them again raised a ``TypeError``.
 """
 
 from __future__ import annotations
 
+import datetime
+from collections.abc import Callable
+from zoneinfo import ZoneInfo
+
+import bidslake
+import pytest
+from bidslake.schema.models import Scans
 from hypothesis import example, given
 from hypothesis import strategies as st
+from sqlalchemy import literal, select
 
 #: DuckDB's ``UBIGINT`` is the unsigned 64-bit range, so everything in it has an exact
 #: representation and everything in it must survive the round trip.
@@ -56,3 +67,108 @@ def test_an_integer_bind_parameter_keeps_its_type_across_the_boundary(lake, n):
     kind = lake.sql("SELECT typeof(?) AS kind", [n])
 
     assert kind["kind"][0] in {"BIGINT", "UBIGINT", "HUGEINT", "UHUGEINT"}
+
+
+# -- dates and times ---------------------------------------------------------
+
+#: The three ways to write a query, here one that selects the value it binds. Each has a step of
+#: its own before the bind: a t-string's values are taken out of its text, and a statement's out
+#: of what SQLAlchemy compiles.
+SELECT_THE_VALUE = {
+    "plain SQL": lambda value: ("SELECT ? AS bound", [value]),
+    "t-string": lambda value: (t"SELECT {value} AS bound",),
+    "SQLAlchemy": lambda value: (select(literal(value).label("bound")),),
+}
+
+
+@pytest.mark.parametrize("form", SELECT_THE_VALUE)
+@given(value=st.one_of(st.dates(), st.datetimes(), st.times()))
+@example(value=datetime.date(1969, 12, 31))
+@example(value=datetime.datetime(1969, 12, 31, 23, 59, 59, 999999))
+@example(value=datetime.time(23, 59, 59, 999999))
+def test_a_date_or_time_comes_back_as_the_same_value(lake, form, value):
+    """One example per type, the first two from before 1970, where DuckDB counts backwards.
+
+    Equality is enough to see the type as well: in Python a ``datetime`` never equals the
+    ``date`` it falls on, nor a ``str``.
+    """
+    bound = lake.sql(*SELECT_THE_VALUE[form](value))
+
+    assert bound["bound"][0] == value
+
+
+@pytest.fixture(scope="module")
+def scans_lake(tmp_path_factory: pytest.TempPathFactory, bidslake_cli: Callable[..., None]):
+    """Two runs, acquired an hour apart. No dataset in the shared catalog has an ``acq_time``."""
+    root = tmp_path_factory.mktemp("scans")
+    func = root / "sub-01" / "func"
+    func.mkdir(parents=True)
+    (root / "dataset_description.json").write_text('{"Name":"scans","BIDSVersion":"1.11.1"}')
+    for run in (1, 2):
+        (func / f"sub-01_task-rest_run-{run}_bold.nii.gz").write_bytes(b"")
+    (root / "sub-01" / "sub-01_scans.tsv").write_text(
+        "filename\tacq_time\n"
+        "func/sub-01_task-rest_run-1_bold.nii.gz\t2020-01-01T09:30:00\n"
+        "func/sub-01_task-rest_run-2_bold.nii.gz\t2020-01-01T10:30:00\n"
+    )
+
+    db = tmp_path_factory.mktemp("db") / "scans.duckdb"
+    bidslake_cli("index", "-i", root, "-o", db)
+    with bidslake.open(str(db)) as lake:
+        yield lake
+
+
+@pytest.fixture(scope="module")
+def acq_times(scans_lake) -> list[datetime.datetime]:
+    """When each of the two runs was acquired, as the catalog hands it out."""
+    times = scans_lake.sql("SELECT acq_time FROM scans ORDER BY acq_time")["acq_time"].to_list()
+    assert len(times) == 2, "fixture assumption: both runs have a row in `scans`"
+    return times
+
+
+#: The three forms again, as a filter on a column of the catalog.
+SCANS_AFTER = {
+    "plain SQL": lambda when: ("SELECT acq_time FROM scans WHERE acq_time > ?", [when]),
+    "t-string": lambda when: (t"SELECT acq_time FROM scans WHERE acq_time > {when}",),
+    "SQLAlchemy": lambda when: (select(Scans.acq_time).where(Scans.acq_time > when),),
+}
+
+
+@pytest.mark.parametrize("form", SCANS_AFTER)
+def test_a_time_read_from_the_catalog_filters_the_next_query(scans_lake, acq_times, form):
+    """The regression: this raised ``unsupported SQL parameter type: datetime`` in every form."""
+    first, second = acq_times
+
+    later = scans_lake.sql(*SCANS_AFTER[form](first))
+
+    assert later["acq_time"].to_list() == [second]
+
+
+@given(
+    when=st.builds(
+        datetime.datetime.combine, st.dates(), st.times(min_value=datetime.time(microsecond=1))
+    )
+)
+@example(when=datetime.datetime(2020, 1, 1, 12, 30))
+def test_a_datetime_does_not_equal_the_date_it_falls_on(lake, when):
+    """Why the value is bound with its type, and not as ISO text.
+
+    A bound string takes the type of the other side. Against a ``DATE`` it would lose its time of
+    day, so ``ScanDate = ?`` would match the whole day and say nothing.
+    """
+    same = lake.sql("SELECT ?::DATE = ? AS same", [when.date(), when])
+
+    assert same["same"][0] is False
+
+
+@given(value=st.one_of(st.datetimes(timezones=st.timezones()), st.times(timezones=st.timezones())))
+@example(value=datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC))
+@example(value=datetime.time(12, 30, tzinfo=ZoneInfo("Europe/Berlin")))
+def test_a_value_with_a_time_zone_is_refused(lake, value):
+    """Binding it without the zone would compare two different clocks.
+
+    Berlin's offset depends on the day, so a ``time`` there has a zone but no ``utcoffset()``.
+    Python calls such a value naive, and it is refused all the same.
+    """
+    with pytest.raises(TypeError, match="time zone"):
+        lake.sql("SELECT ?", [value])
