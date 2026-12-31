@@ -240,12 +240,14 @@ pub fn check_file_rules(
                     "optional".to_string()
                 };
 
-                if req_str == "required" && !context.entities.contains_key(entity_key) {
+                if req_str == "required" {
                     let entity_name = key_to_name
                         .get(entity_key)
                         .map(|s| s.as_str())
                         .unwrap_or(entity_key);
-                    if may_leave_out(entity_name, context, schema) {
+                    if has_label(entity_name, context)
+                        || may_leave_out(entity_name, context, schema)
+                    {
                         continue;
                     }
 
@@ -341,6 +343,19 @@ pub fn check_file_rules(
     }
 }
 
+/// Whether the name of a file has an entity with a label. `entity` is the name that the entity has
+/// in a path, such as `sub`.
+///
+/// `context.entities` does not tell. It has a placeholder for a label that is missing, which could
+/// be a real label too.
+fn has_label(entity: &str, context: &BidsContext) -> bool {
+    context
+        .stem
+        .split('_')
+        .filter_map(|part| part.split_once('-'))
+        .any(|(name, label)| name == entity && !label.is_empty())
+}
+
 /// Whether a file may leave out an entity that its rule requires. `entity` is the name that the
 /// entity has in a path, such as `sub`.
 ///
@@ -354,9 +369,9 @@ pub fn check_file_rules(
 /// The reference validator goes by the root of the dataset instead, see `docs/warning-parity.md`.
 fn may_leave_out(entity: &str, context: &BidsContext, schema: &BidsSchema) -> bool {
     let directory_for_entity = format!("{entity}-");
+    let (directories, _) = context.path.rsplit_once('/').unwrap_or_default();
     can_be_inherited(schema.associations(), &context.extension)
-        && !context
-            .path
+        && !directories
             .split('/')
             .any(|part| part.starts_with(&directory_for_entity))
 }
