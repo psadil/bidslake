@@ -129,9 +129,14 @@ fn class_name(table: &str) -> String {
 
 /// The SQLAlchemy type and Python annotation for a DuckDB type.
 ///
-/// Approximate on purpose: these models are compiled to SQL strings and executed by the
-/// Rust engine, never used to emit DDL, so the type only has to be close enough to render
-/// a literal correctly. `HUGEINT` has no SQLAlchemy spelling and maps to `BigInteger`.
+/// Both are for the value a query returns. SQLAlchemy goes by the type to write an operator,
+/// and `+` on a `String` is `||`, so a `TIMESTAMP` typed as one would make
+/// `acq_time + INTERVAL 1 HOUR` joined text, with no error. Only the *width* is approximate:
+/// these models are compiled to SQL strings and executed by the Rust engine, never used to
+/// emit DDL. `HUGEINT` has no SQLAlchemy spelling and maps to `BigInteger`.
+///
+/// Dates and times name their module because `Date` and `Time` are likely names for a column
+/// too. In the body of its class, such a column would hide the type from the columns after it.
 ///
 /// `UUID` falls to the `String` default deliberately rather than mapping to SQLAlchemy's
 /// `Uuid`. It is `file_id`, and what a caller *holds* is a `str`: a `UUID` column crosses
@@ -147,6 +152,9 @@ fn sa_type(duckdb_type: &str) -> (&'static str, &'static str) {
         }
         "DOUBLE" | "FLOAT" | "REAL" | "DECIMAL" => ("Float", "float"),
         "BOOLEAN" => ("Boolean", "bool"),
+        "DATE" => ("sqlalchemy.Date", "datetime.date"),
+        "TIMESTAMP" => ("sqlalchemy.DateTime", "datetime.datetime"),
+        "TIME" => ("sqlalchemy.Time", "datetime.time"),
         _ => ("String", "str"),
     }
 }
@@ -284,6 +292,9 @@ Note:
 
 from __future__ import annotations
 
+import datetime
+
+import sqlalchemy
 from sqlalchemy import BigInteger, Boolean, Float, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 

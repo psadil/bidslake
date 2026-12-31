@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import pytest
 from bidslake._sql import compile_statement
-from bidslake.schema.models import AllFiles, Base, Participants, Sidecars
-from sqlalchemy import or_, select
+from bidslake.schema.models import AllFiles, Base, Participants, Scans, Sidecars
+from sqlalchemy import or_, select, text
 
 
 def test_every_catalog_table_has_a_model(lake) -> None:
@@ -24,6 +24,10 @@ def test_every_catalog_table_has_a_model(lake) -> None:
     missing = sorted(set(lake.tables()) - mapped)
 
     assert missing == []
+
+
+def test_a_column_has_the_type_of_the_values_a_query_returns(lake, mistyped_columns) -> None:
+    assert mistyped_columns(Base, lake) == {}
 
 
 @pytest.fixture(scope="module")
@@ -133,6 +137,16 @@ def test_values_are_never_interpolated_into_the_sql(three_equalities) -> None:
     sql, _ = three_equalities
 
     assert "SUBJ" not in sql
+
+
+def test_plus_on_a_timestamp_does_not_join_text() -> None:
+    """SQLAlchemy writes an operator by the type of the column, and `+` on a `String` is `||`.
+
+    DuckDB runs that on a `TIMESTAMP` too, so a wrong type gives a wrong answer, not an error.
+    """
+    sql, _ = compile_statement(select(Scans.acq_time + text("INTERVAL 1 HOUR")))
+
+    assert "acq_time + INTERVAL 1 HOUR" in sql
 
 
 @pytest.fixture(scope="module")
