@@ -13,6 +13,7 @@ overlay adds one — see `GOOD_QUERY` below.
 
 from __future__ import annotations
 
+import importlib
 import subprocess
 import sys
 from collections.abc import Callable
@@ -21,6 +22,7 @@ from pathlib import Path
 import bidslake
 import pytest
 from bidslake import stubgen
+from sqlalchemy import Date, DateTime, Time
 
 
 @pytest.fixture(scope="module")
@@ -179,6 +181,39 @@ def typed_workspace(stub_module: str, tmp_path_factory: pytest.TempPathFactory) 
     (workspace / "good_query.py").write_text(GOOD_QUERY)
     (workspace / "bad_query.py").write_text(BAD_QUERY)
     return workspace
+
+
+@pytest.fixture(scope="module")
+def stub_models(typed_workspace: Path):
+    """The generated module, imported by the name the query fixtures use."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(typed_workspace)
+        yield importlib.import_module("_bids_types")
+
+
+def test_stubgen_gives_a_column_the_type_of_the_values_a_query_returns(
+    aug_lake, stub_models, mistyped_columns
+) -> None:
+    assert mistyped_columns(stub_models.Base, aug_lake) == {}
+
+
+def test_a_column_named_like_a_type_does_not_hide_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the body of a class, a name is looked up among its columns before the imports.
+
+    So if the module had `from sqlalchemy import Date`, `born` would get the column `Date` for
+    its type, and the module could not be imported.
+    """
+    named_like_a_type = {"Date": "DATE", "DateTime": "TIMESTAMP", "Time": "TIME"}
+    others = {"born": "DATE", "arrived": "TIMESTAMP", "woke": "TIME"}
+    columns = {"visits": {"file_id": "UUID"} | named_like_a_type | others}
+    (tmp_path / "_visit_types.py").write_text(stubgen.render({}, columns))
+    monkeypatch.syspath_prepend(tmp_path)
+
+    visits = importlib.import_module("_visit_types").Visits
+
+    assert [type(getattr(visits, name).type) for name in others] == [Date, DateTime, Time]
 
 
 @pytest.fixture(scope="module")

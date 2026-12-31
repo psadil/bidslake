@@ -20,9 +20,11 @@ import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import get_type_hints
 
 import pytest
 from hypothesis import settings
+from sqlalchemy.orm import Mapped
 
 DATASETS = ["ds210", "eyetracking_fmri", "ds001"]
 
@@ -109,6 +111,31 @@ def lake(lake_db: Path):
     import bidslake
 
     return bidslake.open(str(lake_db))
+
+
+@pytest.fixture(scope="session")
+def mistyped_columns() -> Callable[..., dict[str, tuple]]:
+    """Find the columns that a model types differently from the values a query returns.
+
+    A model gives a type twice: one to SQLAlchemy, and the annotation to a type checker. This
+    is a function because two generators write models, `emit-types` and `bidslake.stubgen`.
+    """
+
+    def compare(base, lake) -> dict[str, tuple]:
+        mappers = {mapper.local_table.name: mapper for mapper in base.registry.mappers}
+        mistyped = {}
+        for table in lake.tables():
+            returned = lake.sql(f'SELECT * FROM "{table}" LIMIT 0').schema
+            annotations = get_type_hints(mappers[table].class_)
+            for attribute, column in mappers[table].columns.items():
+                value = returned[column.name].to_python()
+                expected = value, Mapped[value if column.primary_key else value | None]
+                modelled = column.type.python_type, annotations[attribute]
+                if modelled != expected:
+                    mistyped[f"{table}.{column.name}"] = modelled, expected
+        return mistyped
+
+    return compare
 
 
 # -- hypothesis ------------------------------------------------------------------------

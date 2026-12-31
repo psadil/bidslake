@@ -56,10 +56,12 @@ Regenerate after re-indexing, or this vocabulary and the catalog's drift apart:
 
 from __future__ import annotations
 
+import datetime
 from collections.abc import Sequence
 from typing import Literal, TypedDict
 
 import polars as pl
+import sqlalchemy
 from sqlalchemy import BigInteger, Boolean, Float, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -85,10 +87,11 @@ def _is_identifier(name: str) -> bool:
     return name.isidentifier() and not keyword.iskeyword(name)
 
 
-# DuckDB type -> (SQLAlchemy type, Python annotation). Approximate on purpose: these
-# models are compiled to SQL strings and executed by the Rust engine, never used to emit
-# DDL, so the type only has to be close enough to render a literal. Mirrors `sa_type` in
-# `src/bin/emit_types.rs`, which does the same job for the shipped models.
+# DuckDB type -> (SQLAlchemy type, Python annotation), both for the value a query returns.
+# The types that are not here, `VARCHAR`, `UUID` and `JSON`, come back as text. Only the
+# width is approximate: SQLAlchemy goes by the type to write an operator, and `+` on a
+# `String` is `||`. Mirrors `sa_type` in `src/bin/emit_types.rs`, which does the same job for
+# the shipped models and says why dates and times name their module.
 _SA_TYPES = {
     "BIGINT": ("BigInteger", "int"),
     "INTEGER": ("BigInteger", "int"),
@@ -101,6 +104,9 @@ _SA_TYPES = {
     "REAL": ("Float", "float"),
     "DECIMAL": ("Float", "float"),
     "BOOLEAN": ("Boolean", "bool"),
+    "DATE": ("sqlalchemy.Date", "datetime.date"),
+    "TIMESTAMP": ("sqlalchemy.DateTime", "datetime.datetime"),
+    "TIME": ("sqlalchemy.Time", "datetime.time"),
 }
 
 
