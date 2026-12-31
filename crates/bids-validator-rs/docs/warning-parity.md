@@ -237,7 +237,7 @@ missing in both. For the reference validator it is only missing in `task-`. The 
 row may leave `task` out, as the next section explains.
 
 The reference validator adds `FILENAME_MISMATCH` to most of these, and often `ENTITY_NOT_IN_RULE`.
-We have neither code.
+We use those codes only for the problems in the sections on them, below.
 
 We do not report a file that an adapter recognizes. A file rule can match by the suffix alone, so
 one for BIDS masks matches HCP's `nodif_brain_mask.nii.gz`, and HCP puts no entities in its names.
@@ -265,6 +265,63 @@ This is what the Inheritance Principle says. A metadata file may be at any level
 to several data files (corollary 2), but one about several subjects must not be in the directory of
 one of them (corollary 1). The specification's page on microscopy has the third file as an example,
 for three samples of a subject.
+
+---
+
+## Not in the diff: entities that a file rule does not list
+
+No dataset in `bids-examples` shows this difference either.
+
+A file rule lists the entities that a type of file can have. Both validators report
+`ENTITY_NOT_IN_RULE` for a raw file with any other, such as a T1w image with a `hemi`
+(`entityRuleIssue` in the reference's `src/validators/filenameValidate.ts`, `unlisted_entities` in
+our `src/rules/files.rs`). The reference validator does the same for a derivative, and we do not:
+
+| File | Dataset | Reference | This validator |
+| --- | --- | --- | --- |
+| `sub-01/anat/sub-01_hemi-L_T1w.nii.gz` | raw | reports | reports |
+| `sub-01/anat/sub-01_hemi-L_T1w.nii.gz` | derivative | reports | accepts |
+| `sub-01/anat/sub-01_inv-1_desc-brain_mask.nii.gz` | derivative | reports | accepts |
+| `sub-01/func/sub-01_task-rest_space-fsLR_den-91k_bold.json` | derivative | reports | accepts |
+
+BIDS has a table of the entities that each type of file can have, in which "empty cells imply that
+entities MUST NOT be specified". It does not say how that applies to derivatives, but their names
+must have the form `<source-entities>[_keyword-<value>]_<suffix>.<extension>`, where the source
+entities are those of the file that a derivative was made from. So the mask of an MP2RAGE image
+keeps the `inv`, which the rule for masks does not list. The last file is one that fMRIPrep writes.
+The price is that we accept the second one too.
+
+BEP-011 shows how incomplete these lists are. Its rules, which we add to the schema, lack the
+`space`, `den` and `desc` that real files have. The reference validator does not know these files.
+
+A table that any dataset can have, such as `scans.tsv`, is checked in a derivative dataset as well.
+
+The errors differ too. We report each such entity, for the rule that is closest to the name. The
+reference validator has one error for all of them, or only `ALL_FILENAME_RULES_HAVE_ISSUES` if
+several rules match the file. Its `ENTITY_NOT_IN_RULE` includes what is not an entity of BIDS at
+all, such as `foo-1`, which is `UNKNOWN_ENTITY` for us.
+
+As with labels, we do not report a file that an adapter recognizes.
+
+---
+
+## Not in the diff: an entity that appears twice
+
+No dataset in `bids-examples` shows this difference either.
+
+BIDS does not allow an entity to appear more than once in a filename. Both validators report
+`FILENAME_MISMATCH` for `sub-01_task-rest_task-nback_bold.nii.gz`. The reference validator puts a
+name together from the entities that it has read, and compares it with that of the file
+(`reconstructionFailure` in its `src/validators/filenameValidate.ts`). We look for the entity itself
+(`check_repeated_entities` in our `src/rules/entities.rs`). This makes two differences:
+
+- The reference validator also uses the code for entities in the wrong order, for unknown ones and
+  for parts that are not entities with a label. We have `ENTITY_ORDER_INCORRECT`, `UNKNOWN_ENTITY`
+  and `ENTITY_WITH_NO_LABEL` for those.
+- It suggests the name that it put together, here `sub-01_task-nback_bold.nii.gz`. That has the last
+  label, which need not be the right one. We say which entity is repeated.
+
+As with labels, we do not report a file that an adapter recognizes.
 
 ---
 

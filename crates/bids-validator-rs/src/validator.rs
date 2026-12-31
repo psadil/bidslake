@@ -11,7 +11,7 @@ use crate::issues::DatasetIssues;
 use crate::rules::checks::check_expression_rules;
 use crate::rules::dataset_metadata::check_dataset_metadata_rules;
 use crate::rules::directories::check_directory_rules;
-use crate::rules::entities::{check_entity_labels, check_entity_rules};
+use crate::rules::entities::{check_entity_labels, check_entity_rules, check_repeated_entities};
 use crate::rules::errors::hed::check_hed_file;
 use crate::rules::errors::{check_rules_errors_dataset, check_rules_errors_files};
 use crate::rules::files::check_file_rules;
@@ -151,6 +151,7 @@ pub async fn validate(
             check_sidecar_overrides(&context, &mut local_issues);
             check_entity_rules(&context, schema, &mut local_issues);
             check_entity_labels(&context, schema, &term_maps, &mut local_issues);
+            check_repeated_entities(&context, schema, &term_maps, &mut local_issues);
             check_json_rules(&context, &ctx, schema, &mut local_issues);
             check_tabular_rules(&context, &ctx, schema, &mut local_issues);
             check_rules_errors_files(&context, &ctx, &dataset_ctx, schema, &mut local_issues).await;

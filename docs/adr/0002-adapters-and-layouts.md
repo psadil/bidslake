@@ -314,6 +314,12 @@ BEP-011's rules inherit an entity list without `space`, `density` or `descriptio
 `_space-fsLR_den-91k_thickness.dscalar.nii` fits no rule on entities, that pass empties, and the
 file is judged on the rest rather than rejected over a gap in a draft.
 
+The check for entities that a rule does not list, `ENTITY_NOT_IN_RULE`, would reject that file after
+all. It therefore skips the rules under `rules.files.deriv`, and not only those of BEP-011. BIDS
+names a derivative after its source file and lets it add entities, so no derivative rule has a
+complete list: the one for masks has no `inv`, which the mask of an MP2RAGE image needs. Upstream
+makes no such exception, and so reports the `_space-fsLR_den-91k_bold.json` that fMRIPrep writes.
+
 Two schema spellings need honouring that a literal membership test misses: `.*`
 (`objects.extensions.Any`, "any extension is allowed"), and the trailing slash on a pseudo-file
 extension (`.ds/`, `.ome.zarr/`), which names a directory while the parsed extension of the path
@@ -327,7 +333,8 @@ principle is right for a wrong name and wrong for a right one: `sub-01_acq-cross
 claimed by both `raw.meg.meg` and `raw.meg.crosstalk`, entities-and-extensions cannot separate them,
 and the first requires a `task` a crosstalk file has no business carrying — so reporting both fails
 `ds000248`, a canonical dataset. The integration tests here hold every vendored example to zero
-errors, a stronger claim than upstream makes and worth more than matching its noise.
+errors, a stronger claim than upstream makes and worth more than matching its noise. Of several
+equally quiet rules the first by name is reported, so that every run cites the same one.
 
 **A file also has to be where its name says.** `check_location` is what `invalidLocation` is
 upstream. It runs once per file and not once per rule, as a file has one place however many rules
@@ -481,7 +488,9 @@ Nor is a descriptions file, whose rows are in the catalog themselves (§12).
 `ValidatorConfig.adapters` names bundled term maps; an otherwise-unmatched file that one of them
 claims suppresses the `NotIncluded` issue rather than being reported as not part of BIDS.
 The same goes for `ENTITY_WITH_NO_LABEL`, as a file rule can match by the suffix alone: HCP's
-`nodif_brain_mask.nii.gz` ends like a BIDS mask, and its other parts are not entities.
+`nodif_brain_mask.nii.gz` ends like a BIDS mask, and its other parts are not entities. For the same
+reason, such a file may have an entity twice (`FILENAME_MISMATCH`) or one that the file rule does
+not list (`ENTITY_NOT_IN_RULE`).
 Recognition walks each `/`-suffix of the path, so a nested derivative
 (`derivatives/fmriprep/sourcedata/freesurfer/…`) still matches a subject-anchored template. This is
 the one place the anchoring of §2 is deliberately relaxed.
@@ -660,7 +669,8 @@ need it is rejected above.
   leaves nothing to match.
 - **Reporting only the quietest surviving rule hides detail in the wrong-name case.** It is the
   right trade for the corpus, but a file that misses several rules by a little reports as missing
-  one by a little. If `MISSING_REQUIRED_ENTITY` and `ENTITY_NOT_IN_RULE` are ever split out as
-  distinct codes the way upstream has them, this is worth revisiting — reporting every survivor
-  *except* where one fits cleanly would get both.
+  one by a little. `ENTITY_NOT_IN_RULE` is now a code of its own, as it is upstream, but a missing
+  entity is still reported under the name of its rule. If `MISSING_REQUIRED_ENTITY` is ever split
+  out too, this is worth revisiting — reporting every survivor *except* where one fits cleanly would
+  get both.
 - A layout used to *produce* a dataset is not recorded as provenance anywhere.
