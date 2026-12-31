@@ -125,14 +125,17 @@ does not.
 FEAT's head motion is in `timeseries` as well, but only as the six parameters, `trans_x` to `rot_z`.
 Its runs have no `rmsd`, so the query above lists them without a mean.
 
-Three kinds of file have other labels than fMRIPrep's:
+Two kinds of file have other labels than fMRIPrep's:
 
 - The reference image of a run is an `sbref`, as HCP calls it, and not a `boldref`.
 - On the `32k` and `59k` meshes, the surfaces with `space = 'fsLR'` are those in `MNINonLinear/`,
   which have MNI coordinates. The ones with the subject's own coordinates have `space = 'T1w'`.
   fMRIPrep writes only these, and labels them `space-fsLR`.
-- The `.dscalar.nii` maps of thickness, curvature and sulcal depth have `den = '32k'` or `'59k'`, as
-  in their names. fMRIPrep writes `91k` or `170k`.
+
+HCP names a file by its mesh. In the catalog, a CIFTI file has the density of its grid instead, as
+in fMRIPrep's names: `.thickness.32k_fs_LR.dscalar.nii` has `den = '91k'`, and a CIFTI file on the
+`59k` mesh has `'170k'`. Surfaces, the GIFTI maps of one hemisphere and everything on the `164k`
+mesh have the density of the mesh.
 
 The `desc` labels that only HCP has, such as `MSMAllhp2000clean`, are explained in the
 `descriptions` table. Aging and Development downloads keep the raw and the processed data in

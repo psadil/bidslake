@@ -1390,7 +1390,8 @@ mod tests {
     }
 
     /// `space` is where the coordinates are and `den` is the mesh: the same 32k mesh comes in the
-    /// subject's own space and in HCP's standard one. Every one of these names has dots in it.
+    /// subject's own space and in HCP's standard one. For a CIFTI file, `den` is the grid that goes
+    /// with the mesh instead, as in fMRIPrep's files. Every one of these names has dots in it.
     #[rstest]
     #[case::own_mesh_and_space(
         "000001/T1w/Native/000001.L.white.native.surf.gii",
@@ -1418,11 +1419,20 @@ mod tests {
     )]
     #[case::thickness(
         "000001/MNINonLinear/fsaverage_LR32k/000001.thickness_MSMAll.32k_fs_LR.dscalar.nii",
-        "anat thickness .dscalar.nii den=32k desc=MSMAll space=fsLR sub=000001"
+        "anat thickness .dscalar.nii den=91k desc=MSMAll space=fsLR sub=000001"
     )]
     #[case::thickness_of_one_hemisphere(
         "000001/MNINonLinear/fsaverage_LR32k/000001.R.thickness.32k_fs_LR.shape.gii",
         "anat thickness .shape.gii den=32k hemi=R space=fsLR sub=000001"
+    )]
+    // No grid goes with this mesh.
+    #[case::thickness_on_the_fine_mesh(
+        "000001/MNINonLinear/000001.thickness.164k_fs_LR.dscalar.nii",
+        "anat thickness .dscalar.nii den=164k space=fsLR sub=000001"
+    )]
+    #[case::area_in_own_space(
+        "000001/T1w/fsaverage_LR32k/000001.midthickness_MSMAll_va.32k_fs_LR.dscalar.nii",
+        "anat area .dscalar.nii den=91k desc=MSMAll space=T1w sub=000001"
     )]
     #[case::curvature_on_the_own_mesh(
         "000001/MNINonLinear/Native/000001.curvature.native.dscalar.nii",
@@ -1430,16 +1440,16 @@ mod tests {
     )]
     #[case::myelin(
         "000001/MNINonLinear/fsaverage_LR32k/000001.MyelinMap_BC.32k_fs_LR.dscalar.nii",
-        "anat T1wT2wratio .dscalar.nii den=32k desc=BC space=fsLR sub=000001"
+        "anat T1wT2wratio .dscalar.nii den=91k desc=BC space=fsLR sub=000001"
     )]
     #[case::distortion(
         "000001/MNINonLinear/fsaverage_LR32k/000001.ArealDistortion_MSMSulc.32k_fs_LR.dscalar.nii",
-        "anat distortion .dscalar.nii den=32k desc=ArealMSMSulc space=fsLR sub=000001"
+        "anat distortion .dscalar.nii den=91k desc=ArealMSMSulc space=fsLR sub=000001"
     )]
     // Several measures of what one registration does. The suffix is the same for all of them.
     #[case::distortion_of_edges(
         "000001/MNINonLinear/fsaverage_LR59k/000001.EdgeDistortion_1.6mm_MSMAll.59k_fs_LR.dscalar.nii",
-        "anat distortion .dscalar.nii den=59k desc=EdgeMSMAll space=fsLR sub=000001"
+        "anat distortion .dscalar.nii den=170k desc=EdgeMSMAll space=fsLR sub=000001"
     )]
     #[case::strain(
         "HCA0000001_V1_MR/MNINonLinear/Native/HCA0000001_V1_MR.L.StrainR_MSMAll.native.shape.gii",
@@ -1451,20 +1461,20 @@ mod tests {
     )]
     #[case::distortion_by_no_registration_resampled(
         "000001/MNINonLinear/fsaverage_LR32k/000001.SphericalDistortion_MSMSulc.32k_fs_LR.dscalar.nii",
-        "anat distortion .dscalar.nii den=32k desc=Spherical space=fsLR sub=000001"
+        "anat distortion .dscalar.nii den=91k desc=Spherical space=fsLR sub=000001"
     )]
     // Aging and Development have this map for both registrations.
     #[case::myelin_bias(
         "HCA0000001_V1_MR/MNINonLinear/fsaverage_LR32k/HCA0000001_V1_MR.BiasField_MSMSulc.32k_fs_LR.dscalar.nii",
-        "anat - .dscalar.nii den=32k desc=BiasField ses=V1 space=fsLR sub=HCA0000001"
+        "anat - .dscalar.nii den=91k desc=BiasField ses=V1 space=fsLR sub=HCA0000001"
     )]
     #[case::myelin_bias_msmall(
         "HCA0000001_V1_MR/MNINonLinear/fsaverage_LR32k/HCA0000001_V1_MR.BiasField_MSMAll.32k_fs_LR.dscalar.nii",
-        "anat - .dscalar.nii den=32k desc=BiasFieldMSMAll ses=V1 space=fsLR sub=HCA0000001"
+        "anat - .dscalar.nii den=91k desc=BiasFieldMSMAll ses=V1 space=fsLR sub=HCA0000001"
     )]
     #[case::parcellation(
         "000001/MNINonLinear/fsaverage_LR32k/000001.aparc.a2009s.32k_fs_LR.dlabel.nii",
-        "anat dseg .dlabel.nii den=32k parc=aparc.a2009s space=fsLR sub=000001"
+        "anat dseg .dlabel.nii den=91k parc=aparc.a2009s space=fsLR sub=000001"
     )]
     #[case::cortex_mask(
         "000001/MNINonLinear/fsaverage_LR32k/000001.L.atlasroi.32k_fs_LR.shape.gii",
@@ -1472,6 +1482,41 @@ mod tests {
     )]
     fn hcp_labels_a_surface_by_its_mesh_and_space(#[case] path: &str, #[case] expected: &str) {
         assert_eq!(labels(&hcp(), path), expected);
+    }
+
+    proptest! {
+        // Each case has a name for every mapping. More of them only vary the optional parts.
+        #![proptest_config(ProptestConfig { cases: 4, ..ProptestConfig::default() })]
+
+        /// A map has the same labels in both of its formats, but for `den`, which is the grid of
+        /// a CIFTI file.
+        ///
+        /// A capture can copy `32k` from a name and cannot make `91k` of it, so the two formats
+        /// meet different mappings. This is what fails if one of those is changed without the
+        /// other, or if a mapping for a new map leaves out the grids.
+        #[test]
+        fn hcp_labels_a_map_alike_in_both_formats_but_for_its_density(
+            maps in crate::strategy::hcp_maps(),
+        ) {
+            static HCP: std::sync::LazyLock<TermMap> = std::sync::LazyLock::new(hcp);
+            let labels_of = |path: &str| {
+                let facts = HCP
+                    .classify(path)
+                    .expect("a template matches this path by construction");
+                (facts.datatype, facts.suffix, facts.entities)
+            };
+
+            let unlike: Vec<_> = maps
+                .iter()
+                .filter(|(gifti, cifti, grid)| {
+                    let mut expected = labels_of(gifti);
+                    expected.2.insert("den".to_string(), grid.to_string());
+                    labels_of(cifti) != expected
+                })
+                .collect();
+
+            prop_assert!(unlike.is_empty(), "{unlike:#?}");
+        }
     }
 
     /// Raw scans get the labels that BIDS has for them. Young Adult sorts them by scanner, and a

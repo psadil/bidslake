@@ -104,7 +104,7 @@ much a term map can say.
 counterpart, `desc` keeps HCP's own wording, less the punctuation that a BIDS label cannot have
 (`MSMAllhp2000clean`), and the suffix is BEP-011's if it has one: a `MyelinMap` is a `T1wT2wratio`.
 
-Three kinds of file are exceptions:
+Two kinds of file are exceptions:
 
 - A run's `_SBRef` has the suffix `sbref`, because it is the scanner's single-band image. fMRIPrep
   calls the reference image of a run `boldref`, whatever it is made from.
@@ -112,16 +112,40 @@ Three kinds of file are exceptions:
   Those in `MNINonLinear/`, with MNI coordinates, have `space=fsLR`, like the CIFTI files beside
   them. Those in `T1w/`, with the subject's own coordinates, have `space=T1w`. fMRIPrep writes only
   the second kind, and labels it `space-fsLR`.
-- The `.dscalar.nii` maps of thickness, curvature and sulcal depth have the density of their mesh,
-  `den=32k` or `den=59k`, as in HCP's names. fMRIPrep's documentation has `den-32k` too, but the
-  files that fMRIPrep writes have the density of the whole CIFTI file, `91k` or `170k`.
+
+**A CIFTI file has the density of its grid, although HCP names it by its mesh.**
+`<subject>.thickness.32k_fs_LR.dscalar.nii` has `den=91k`, because the `32k` mesh goes with the grid
+of 91,282 grayordinates. In the same way, `59k` becomes `170k`. Surfaces and the maps of one
+hemisphere are GIFTI files and have the density of their mesh. So have CIFTI files on the `164k`
+mesh, which goes with no grid.
+
+BIDS 1.11.2 does not say which of the two `den` is for a file like this one, with values on the
+cortex only. It defines `den` as the [density of surfaces][bids-den], which would be the mesh. Its
+CIFTI examples with a `den` are runs, which have the subcortex too, and they differ: one has
+[`den-41k`][bids-41k], for the vertices of a hemisphere, and one has [`den-91k`][bids-91k], for the
+grid of the `32k` surfaces. When `den` was first proposed, somebody asked about cortical thickness,
+and [the answer][bids-thread] was that density is per hemisphere. The specification does not have
+that.
+
+So the precedent is what other tools write. fMRIPrep [names its own maps][smriprep-maps]
+`space-fsLR_den-91k_thickness.dscalar.nii`, although its documentation has `den-32k`. XCP-D
+[combines HCP's `32k` maps of the two hemispheres][xcpd-maps] into a CIFTI file and gives it the
+same labels. `hcp` follows them, and one query finds the maps of all three. The rule includes
+parcellations (`.dlabel.nii`), so that a map and its parcellation have the same density.
+
+[bids-den]: https://github.com/bids-standard/bids-specification/blob/v1.11.2/src/schema/objects/entities.yaml#L71-L83
+[bids-41k]: https://github.com/bids-standard/bids-specification/blob/v1.11.2/src/derivatives/imaging.md#L104-L142
+[bids-91k]: https://github.com/bids-standard/bids-specification/blob/v1.11.2/src/derivatives/common-data-types.md#L144-L174
+[bids-thread]: https://github.com/bids-standard/bids-specification/pull/109#issuecomment-471067580
+[smriprep-maps]: https://github.com/nipreps/smriprep/blob/0.21.0/src/smriprep/workflows/outputs.py#L908-L920
+[xcpd-maps]: https://github.com/PennLINC/xcp_d/blob/26.3.0/xcp_d/ingression/utils.py#L231-L262
 
 **In bidslake, a mapping cannot compose a label.** It states a label whole, as a literal, or copies
 one piece of the path, as a capture. BEP-043 can also build a value from several captures, which
 bidslake does not support yet (*Open Issues*). So nothing joins `_MSMAll` and `_hp2000_clean` into
-one `desc`, each such combination is a mapping of its own, and `hcp` has 363 where `freesurfer` has
-44. That is cheap. In a release build the set compiles in 20 ms and labels a path in about 1.5 µs,
-measured over the 49,577 files of two Young Adult subjects.
+one `desc`, and nothing makes `91k` of `32k`. Each such case is a mapping of its own, and `hcp` has
+433 where `freesurfer` has 44. That is cheap. In a release build the set compiles in 22 ms and
+labels a path in about 2 µs, measured over the 49,577 files of two Young Adult subjects.
 
 **Two of its entities are new to the overlays, and neither is an invention.** The contrast and the
 statistic are all that tells the maps of a second-level FEAT analysis apart. nilearn puts both in
@@ -287,7 +311,7 @@ the scheme safe rather than clever. The compiled schema renders an unspecialized
 guard a file whose datatype matches no rule loses every candidate; with it, narrowing that says
 nothing is simply not applied. The same guard is what lets `bep011.json` stay a verbatim mirror:
 BEP-011's rules inherit an entity list without `space`, `density` or `description`, so a real
-`_space-fsLR_den-32k_thickness.dscalar.nii` fits no rule on entities, that pass empties, and the
+`_space-fsLR_den-91k_thickness.dscalar.nii` fits no rule on entities, that pass empties, and the
 file is judged on the rest rather than rejected over a gap in a draft.
 
 Two schema spellings need honouring that a literal membership test misses: `.*`
@@ -604,7 +628,7 @@ need it is rejected above.
 - **BEP-043 fills captures into values, and bidslake does not.** A `{NAME}` in a value of
   `Entities`, `Concepts` or `Metadata` stands for what the template's group of that name captured.
   bidslake takes such a value as it is written, and says nothing. A `desc` of
-  `{ALIGNMENT}{CLEANING}` could do the work of many of `hcp`'s 363 mappings. As matching is cheap
+  `{ALIGNMENT}{CLEANING}` could do the work of many of `hcp`'s 433 mappings. As matching is cheap
   already, that would save lines in a file. What matters more is that a term map written for another
   tool may need it.
 - Selecting the file that fills a role has no home. It cannot be the layout — a role describes its

@@ -2632,9 +2632,53 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?_va\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "T1w",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "area"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?_va\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "T1w",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "area"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?_va\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "T1w"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "area"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness_va_(?P<desc>norm)\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "T1w",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "area"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness_va_(?P<desc>norm)\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "T1w",
+        "den": "170k"
       },
       "Concepts": {
         "datatype": "anat",
@@ -2652,6 +2696,30 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness_(?:1\\.6mm_)?MSMAll_va_norm\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "T1w",
+        "den": "91k",
+        "desc": "MSMAllnorm"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "area"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness_(?:1\\.6mm_)?MSMAll_va_norm\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "T1w",
+        "den": "170k",
+        "desc": "MSMAllnorm"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "area"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.midthickness_(?:1\\.6mm_)?MSMAll_va_norm\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "T1w",
@@ -2660,6 +2728,26 @@
       "Concepts": {
         "datatype": "anat",
         "suffix": "area"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[^/]+\\.32k_fs_LR(?P<extension>\\.[a-z]+\\.nii)",
+      "Entities": {
+        "space": "T1w",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/T1w/fsaverage_LR[0-9]+k/[^/]+\\.59k_fs_LR(?P<extension>\\.[a-z]+\\.nii)",
+      "Entities": {
+        "space": "T1w",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "anat"
       }
     },
     {
@@ -3037,12 +3125,54 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<suffix>thickness|sulc)(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<suffix>thickness|sulc)(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<suffix>thickness|sulc)(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR"
       },
       "Concepts": {
         "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.curvature(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "curv"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.curvature(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "curv"
       }
     },
     {
@@ -3056,10 +3186,58 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.corrThickness\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "corr"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "thickness"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.corrThickness\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "corr"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "thickness"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.corrThickness\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
         "desc": "corr"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "thickness"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.corrThickness_(?:1\\.6mm_)?MSMAll\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "corrMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "thickness"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.corrThickness_(?:1\\.6mm_)?MSMAll\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "corrMSMAll"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3078,6 +3256,28 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap(?:_(?:1\\.6mm_)?(?P<desc>MSMAll))?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR"
@@ -3088,9 +3288,55 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap_(?P<desc>BC)\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap_(?P<desc>BC)\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap_(?P<desc>BC)\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap_BC_(?:1\\.6mm_)?MSMAll\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "BCMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.MyelinMap_BC_(?:1\\.6mm_)?MSMAll\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "BCMSMAll"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3109,9 +3355,55 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<desc>Smoothed)MyelinMap\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<desc>Smoothed)MyelinMap\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<desc>Smoothed)MyelinMap\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SmoothedMyelinMap_BC\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "SmoothedBC"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SmoothedMyelinMap_BC\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "SmoothedBC"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3130,10 +3422,58 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SmoothedMyelinMap_BC_(?:1\\.6mm_)?MSMAll\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "SmoothedBCMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SmoothedMyelinMap_BC_(?:1\\.6mm_)?MSMAll\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "SmoothedBCMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SmoothedMyelinMap_BC_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
         "desc": "SmoothedBCMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.RefMyelinMap\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "ref"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "T1wT2wratio"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.RefMyelinMap\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "ref"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3152,10 +3492,58 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_FS\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "ArealFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_FS\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "ArealFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_FS\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
         "desc": "ArealFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_MSMSulc\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "ArealMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_MSMSulc\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "ArealMSMSulc"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3174,10 +3562,58 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_(?:1\\.6mm_)?MSMAll\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "ArealMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_(?:1\\.6mm_)?MSMAll\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "ArealMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.ArealDistortion_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
         "desc": "ArealMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_FS\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "EdgeFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_FS\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "EdgeFS"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3196,10 +3632,58 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_MSMSulc\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "EdgeMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_MSMSulc\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "EdgeMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_MSMSulc\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
         "desc": "EdgeMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_(?:1\\.6mm_)?MSMAll\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "EdgeMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.EdgeDistortion_(?:1\\.6mm_)?MSMAll\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "EdgeMSMAll"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3218,10 +3702,58 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_FS\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "StrainJFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_FS\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "StrainJFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_FS\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
         "desc": "StrainJFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_MSMSulc\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "StrainJMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_MSMSulc\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "StrainJMSMSulc"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3240,10 +3772,58 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_(?:1\\.6mm_)?MSMAll\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "StrainJMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_(?:1\\.6mm_)?MSMAll\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "StrainJMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainJ_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
         "desc": "StrainJMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_FS\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "StrainRFS"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_FS\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "StrainRFS"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3262,10 +3842,58 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_MSMSulc\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "StrainRMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_MSMSulc\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "StrainRMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_MSMSulc\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
         "desc": "StrainRMSMSulc"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_(?:1\\.6mm_)?MSMAll\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "StrainRMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.StrainR_(?:1\\.6mm_)?MSMAll\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "StrainRMSMAll"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3284,10 +3912,58 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SphericalDistortion(?:_MSMSulc)?\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "Spherical"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SphericalDistortion(?:_MSMSulc)?\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "Spherical"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SphericalDistortion(?:_MSMSulc)?\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
         "desc": "Spherical"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SphericalDistortion_(?:1\\.6mm_)?MSMAll\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "SphericalMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "distortion"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.SphericalDistortion_(?:1\\.6mm_)?MSMAll\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "SphericalMSMAll"
       },
       "Concepts": {
         "datatype": "anat",
@@ -3306,10 +3982,52 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.BiasField_(?:1\\.6mm_)?MSMAll\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "BiasFieldMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.BiasField_(?:1\\.6mm_)?MSMAll\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "BiasFieldMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.BiasField_(?:1\\.6mm_)?MSMAll\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
         "desc": "BiasFieldMSMAll"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<desc>BiasField)(?:_MSMSulc)?\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<desc>BiasField)(?:_MSMSulc)?\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k"
       },
       "Concepts": {
         "datatype": "anat"
@@ -3325,6 +4043,30 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.refsulc\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "ref"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "sulc"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.refsulc\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "ref"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "sulc"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.refsulc\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.(?:shape|func)\\.gii|\\.dscalar\\.nii)",
       "Entities": {
         "space": "fsLR",
@@ -3333,6 +4075,30 @@
       "Concepts": {
         "datatype": "anat",
         "suffix": "sulc"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.atlasroi\\.32k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k",
+        "desc": "cortex"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "mask"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.atlasroi\\.59k_fs_LR(?P<extension>\\.dscalar\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k",
+        "desc": "cortex"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "mask"
       }
     },
     {
@@ -3347,6 +4113,28 @@
       }
     },
     {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<parc>aparc\\.a2009s|aparc|BA)\\.32k_fs_LR(?P<extension>\\.dlabel\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<parc>aparc\\.a2009s|aparc|BA)\\.59k_fs_LR(?P<extension>\\.dlabel\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "anat",
+        "suffix": "dseg"
+      }
+    },
+    {
       "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:fsaverage_LR[0-9]+k/)?[0-9A-Za-z]+(?:_[A-Z]+[0-9]+_MR)?(?:\\.(?P<hemi>[LR]))?\\.(?P<parc>aparc\\.a2009s|aparc|BA)\\.(?P<den>[0-9]+k)_fs_LR(?P<extension>\\.label\\.gii|\\.dlabel\\.nii)",
       "Entities": {
         "space": "fsLR"
@@ -3354,6 +4142,26 @@
       "Concepts": {
         "datatype": "anat",
         "suffix": "dseg"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:[^/]+/)?[^/]+\\.32k_fs_LR(?P<extension>\\.[a-z]+\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "91k"
+      },
+      "Concepts": {
+        "datatype": "anat"
+      }
+    },
+    {
+      "Template": "(?P<subject>[0-9A-Za-z]+)(?:_(?P<session>[A-Z]+[0-9]+)_MR)?/MNINonLinear/(?:[^/]+/)?[^/]+\\.59k_fs_LR(?P<extension>\\.[a-z]+\\.nii)",
+      "Entities": {
+        "space": "fsLR",
+        "den": "170k"
+      },
+      "Concepts": {
+        "datatype": "anat"
       }
     },
     {
