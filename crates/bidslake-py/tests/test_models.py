@@ -15,7 +15,7 @@ import bidslake
 import pytest
 from bidslake._sql import compile_statement
 from bidslake.schema.models import AllFiles, Base, Participants, Scans, Sidecars
-from sqlalchemy import func, literal, or_, select, text
+from sqlalchemy import BigInteger, literal, or_, select, text
 
 
 def test_every_catalog_table_has_a_model(lake) -> None:
@@ -157,15 +157,15 @@ def test_a_time_column_is_ordered_against_text(dated_lake, column, condition, ex
     assert later.rows() == [(expected,)]
 
 
-def test_an_integer_argument_matches_a_function(lake) -> None:
+def test_a_value_has_the_type_it_is_given(lake) -> None:
     """Why the dialect drops the cast after text and no other.
 
-    An `int` is bound as a `BIGINT`, and DuckDB has no `round` that takes one. `?::INTEGER`
-    is what finds the one that exists.
+    Each of these numbers is bound as an `INTEGER`, which their product does not fit.
+    `?::BIGINT` is what makes them 64-bit.
     """
-    rounded = lake.sql(select(func.round(literal(2.26), 1)))
+    product = lake.sql(select(literal(4, BigInteger) * 1024 * 1024 * 1024))
 
-    assert rounded.item() == 2.3
+    assert product.item() == 4 * 1024**3
 
 
 # -- compilation, which happens without a database ---------------------------

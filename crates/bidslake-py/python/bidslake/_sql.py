@@ -29,9 +29,9 @@ class _Dialect(PGDialect_psycopg):
     literal, so `acq_time > ?` takes `"2020-01-01"`. After `?::VARCHAR` the string is text
     and nothing else, and DuckDB refuses to order a `TIMESTAMP` against that.
 
-    The casts after other types stay. An `int` is bound as a `BIGINT`, and functions such as
-    `round(x, n)` and `regexp_extract(s, pattern, group)` take only an `INTEGER`, so they
-    need the `?::INTEGER`. The base `PGDialect` would be plainer, but it drops that one too.
+    The casts after other types stay. They give a value the type that the statement asks for:
+    `literal(4, BigInteger)` is bound as an `INTEGER`, and `?::BIGINT` makes it 64-bit. The
+    base `PGDialect` would be plainer, but it drops that one too.
     """
 
     # The dialect's own version of each type. Psycopg's `String` is what asks for the cast.
