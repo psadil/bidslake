@@ -49,7 +49,7 @@ use crate::schema::dynamic::{quote_ident, sql_lit, sql_uuid_lit};
 use crate::schema::ingestion::{Disposition, IngestionRule, Undeclared};
 use crate::schema::recording::ColumnNames;
 use crate::schema::tabular::{ColumnSpec, FileContext, RowIdentity, TableSpec};
-use crate::schema::{DESCRIPTIONS_TABLE, Schema, Tenure};
+use crate::schema::{DESCRIPTIONS_TABLE, Schema, Tenure, formats};
 use crate::timing::{self, Counter, Phase};
 use anyhow::{Context, Result};
 use bids_core::entities::read_entities;
@@ -3545,13 +3545,7 @@ impl BidsParser {
         }
         // Field *i* is column *i*; DuckDB lists are 1-based.
         for (i, c) in spec.columns.iter().enumerate() {
-            let q = quote_ident(&c.name);
-            let field = format!("raw.f[{}]", i + 1);
-            if needs_try_cast(&c.sql_type) {
-                selects.push(format!("TRY_CAST({field} AS {}) AS {q}", c.sql_type));
-            } else {
-                selects.push(format!("{field} AS {q}"));
-            }
+            selects.extend(cell_selects(c, &format!("raw.f[{}]", i + 1)));
         }
         // Materialized concepts as literals from the projection: a non-BIDS path encodes nothing
         // in its name, so a table that declares `concepts` has them written here rather than
@@ -4019,6 +4013,43 @@ fn needs_try_cast(sql_type: &str) -> bool {
     )
 }
 
+/// The SQL for a cell of text as a value of its column's type.
+///
+/// A date loses the time zone that BIDS lets it have, because the cast would refuse it. After a time
+/// the cast ignores one. The values of a sidecar come out the same (see [`formats::read`]), so it
+/// does not matter which file a value is in.
+fn typed_cell(text: &str, sql_type: &str) -> String {
+    if !needs_try_cast(sql_type) {
+        return text.to_string();
+    }
+    if sql_type == "DATE" {
+        let zone = sql_lit(formats::AFTER_A_DATE);
+        return format!("TRY_CAST(regexp_replace({text}, {zone}, '') AS DATE)");
+    }
+    format!("TRY_CAST({text} AS {sql_type})")
+}
+
+/// The select that stores the time zone in a cell of column `c`, if the table has a column for it
+/// (see [`formats::timezone_column`]).
+///
+/// Where the value is NULL, so is its time zone: `UNKNOWN` ends like a date that has one.
+fn timezone_select(c: &ColumnSpec, text: &str) -> Option<String> {
+    let column = formats::timezone_column(&c.name, &c.sql_type)?;
+    let pattern = sql_lit(formats::timezone(&c.sql_type)?);
+    Some(format!(
+        "CASE WHEN {} IS NOT NULL THEN NULLIF(regexp_extract({text}, {pattern}, 1), '') END AS {}",
+        typed_cell(text, &c.sql_type),
+        quote_ident(&column)
+    ))
+}
+
+/// The selects that store a cell of column `c`: its value, and the time zone after it.
+fn cell_selects(c: &ColumnSpec, text: &str) -> impl Iterator<Item = String> {
+    let value = typed_cell(text, &c.sql_type);
+    let value = format!("{value} AS {}", quote_ident(&c.name));
+    std::iter::once(value).chain(timezone_select(c, text))
+}
+
 /// One tabular read's columns: the file's own names, in file order, each paired with the name
 /// `read_csv` reads that column under.
 ///
@@ -4179,12 +4210,7 @@ fn build_tabular_insert_sql(
         let Some(alias) = cols.alias_of(&c.name) else {
             continue; // omitted → BY NAME leaves it NULL
         };
-        let (col, q) = (quote_ident(alias), quote_ident(&c.name));
-        if needs_try_cast(&c.sql_type) {
-            selects.push(format!("TRY_CAST({col} AS {}) AS {q}", c.sql_type));
-        } else {
-            selects.push(format!("{col} AS {q}"));
-        }
+        selects.extend(cell_selects(c, &quote_ident(alias)));
     }
 
     // Everything else → other_data JSON (in file order), keyed by the file's own names. An
@@ -4303,8 +4329,7 @@ fn build_tabular_batch_select(
                      ELSE {prefix} || NULLIF({col}, '') END"
                 )
             }
-            _ if needs_try_cast(&c.sql_type) => format!("TRY_CAST({col} AS {})", c.sql_type),
-            _ => col,
+            _ => typed_cell(&col, &c.sql_type),
         }
     };
 
@@ -4378,6 +4403,7 @@ fn build_tabular_batch_select(
         };
         referenced.push(alias);
         selects.push(format!("{} AS {}", value(c, alias), quote_ident(&c.name)));
+        selects.extend(timezone_select(c, &raw(alias)));
     }
 
     // Everything else → other_data JSON, keyed by the file's own names. Identical column set
@@ -4570,13 +4596,7 @@ fn matrix_batch_sql(
     }
     // Field *i* is column *i*; DuckDB lists are 1-based.
     for (i, c) in spec.columns.iter().enumerate() {
-        let q = quote_ident(&c.name);
-        let field = format!("raw.f[{}]", i + 1);
-        if needs_try_cast(&c.sql_type) {
-            selects.push(format!("TRY_CAST({field} AS {}) AS {q}", c.sql_type));
-        } else {
-            selects.push(format!("{field} AS {q}"));
-        }
+        selects.extend(cell_selects(c, &format!("raw.f[{}]", i + 1)));
     }
     for (i, concept) in concepts.iter().enumerate() {
         selects.push(format!("m.c{i} AS {}", quote_ident(concept)));
@@ -5052,6 +5072,12 @@ mod tests {
         let name = format!("p{:03}.par", BATCH_WINDOW_FILES - 1);
         assert!(err.to_string().contains(&name), "{err}");
         Ok(())
+    }
+
+    /// A malformed id has to fail the run (docs/adr/0006), which a `TRY_CAST` would prevent.
+    #[test]
+    fn file_id_is_never_try_cast() {
+        assert_eq!(super::typed_cell("raw.file_id", "UUID"), "raw.file_id");
     }
 
     /// `store_undeclared` gates the `other_data` projection in *both* builders. The

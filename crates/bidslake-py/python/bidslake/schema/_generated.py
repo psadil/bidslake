@@ -545,6 +545,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "HED": "VARCHAR",
         "acq_time": "TIMESTAMP",
         "other_data": "JSON",
+        "acq_time__timezone": "VARCHAR",
     },
     "segmentation_lookup": {
         "file_id": "UUID",
@@ -564,6 +565,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "acq_time": "TIMESTAMP",
         "pathology": "VARCHAR",
         "other_data": "JSON",
+        "acq_time__timezone": "VARCHAR",
     },
     "sidecars": {
         "file_id": "UUID",
@@ -823,7 +825,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "MixingTime": "DOUBLE",
         "ModeOfAdministration": "VARCHAR",
         "MolarActivity": "DOUBLE",
-        "MolarActivityMeasTime": "VARCHAR",
+        "MolarActivityMeasTime": "TIME",
         "MolarActivityUnits": "VARCHAR",
         "MotionChannelCount": "BIGINT",
         "MultibandAccelerationFactor": "DOUBLE",
@@ -960,7 +962,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "SpatialReference": "VARCHAR",
         "Species": "VARCHAR",
         "SpecificRadioactivity": "DOUBLE",
-        "SpecificRadioactivityMeasTime": "VARCHAR",
+        "SpecificRadioactivityMeasTime": "TIME",
         "SpecificRadioactivityUnits": "VARCHAR",
         "SpectralWidth": "DOUBLE",
         "SpectrometerFrequency": "DOUBLE",
@@ -977,7 +979,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "TaskDescription": "VARCHAR",
         "TaskName": "VARCHAR",
         "TermURL": "VARCHAR",
-        "TimeZero": "VARCHAR",
+        "TimeZero": "TIME",
         "TissueDeformationScaling": "DOUBLE",
         "TissueOrigin": "VARCHAR",
         "TotalAcquiredPairs": "DOUBLE",
@@ -1018,6 +1020,7 @@ COLUMNS: dict[str, dict[str, str]] = {
         "iEEGPlacementScheme": "VARCHAR",
         "iEEGReference": "VARCHAR",
         "other_data": "JSON",
+        "ScanDate__timezone": "VARCHAR",
     },
     "stim": {
         "file_id": "UUID",
@@ -1488,6 +1491,7 @@ class C:
         HED: pl.Expr = pl.col("HED")
         acq_time: pl.Expr = pl.col("acq_time")
         other_data: pl.Expr = pl.col("other_data")
+        acq_time__timezone: pl.Expr = pl.col("acq_time__timezone")
 
     class segmentation_lookup:
         file_id: pl.Expr = pl.col("file_id")
@@ -1507,6 +1511,7 @@ class C:
         acq_time: pl.Expr = pl.col("acq_time")
         pathology: pl.Expr = pl.col("pathology")
         other_data: pl.Expr = pl.col("other_data")
+        acq_time__timezone: pl.Expr = pl.col("acq_time__timezone")
 
     class sidecars:
         file_id: pl.Expr = pl.col("file_id")
@@ -1961,6 +1966,7 @@ class C:
         iEEGPlacementScheme: pl.Expr = pl.col("iEEGPlacementScheme")
         iEEGReference: pl.Expr = pl.col("iEEGReference")
         other_data: pl.Expr = pl.col("other_data")
+        ScanDate__timezone: pl.Expr = pl.col("ScanDate__timezone")
 
     class stim:
         file_id: pl.Expr = pl.col("file_id")

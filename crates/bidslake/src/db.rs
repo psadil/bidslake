@@ -290,6 +290,14 @@ impl BidsDb {
                 .context("adding descriptions.dataset_id to an existing catalog")?;
         }
 
+        // The columns for time zones came later than their tables too. A row that is there already
+        // gets its time zone when its file is indexed again, because only the file has it.
+        for sql in schema.add_timezone_columns_sql() {
+            self.conn
+                .execute(&sql, [])
+                .with_context(|| format!("bringing an existing catalog up to date: {sql}"))?;
+        }
+
         for sql in schema.create_views_sql(&self.table_names()?) {
             self.conn.execute(&sql, [])?;
         }

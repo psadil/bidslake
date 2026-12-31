@@ -56,6 +56,7 @@
 
 use super::described;
 use super::description::{description_fields, field_rules};
+use super::formats;
 use super::ingestion::{Ingestion, Undeclared};
 use super::recording::Recordings;
 use super::senses::Senses;
@@ -424,23 +425,8 @@ impl Schema {
         // Quote every column identifier: tabular headers include DuckDB reserved
         // words (`type`, `index`, `group`, `time`) and case-sensitive names (`HED`).
         let col_names: Vec<String> = fields.iter().map(|(n, _, _)| quote_ident(n)).collect();
-        // Temporal columns (`acq_time` and any datetime sidecar field) receive raw
-        // TSV strings, which are cast on insert. BIDS uses `n/a` for missing, which
-        // is not a valid timestamp — `TRY_CAST` turns it (and any unparseable value)
-        // into NULL rather than aborting the whole row/ingest. Numeric coercion is
-        // done in Rust in `insert`; here we only guard the temporal cast.
-        let selects: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, (_, col_type, _))| {
-                let ph = format!("${}", i + 1);
-                if is_temporal_type(col_type) {
-                    format!("TRY_CAST({} AS {})", ph, col_type)
-                } else {
-                    ph
-                }
-            })
-            .collect();
+        // No casts: `row_values` has already read each value as its column's type.
+        let selects: Vec<String> = (1..=fields.len()).map(|i| format!("${i}")).collect();
 
         let verb = if guard { "INSERT" } else { "INSERT OR REPLACE" };
         let mut sql = format!(
@@ -825,6 +811,7 @@ impl Schema {
         if spec.table == super::DESCRIPTIONS_TABLE && spec.identity == RowIdentity::PerRow {
             base(&mut columns, &mut fields, "dataset_id");
         }
+        push_timezone_columns(&mut columns, &mut fields);
 
         if !pk.is_empty() {
             let quoted: Vec<String> = pk.iter().map(|name| quote_ident(name)).collect();
@@ -1109,6 +1096,23 @@ impl Schema {
         Ok(())
     }
 
+    /// The `ALTER TABLE` statements that give a catalog the columns for time zones (see
+    /// [`formats::timezone_column`]), if it is older than they are.
+    pub(crate) fn add_timezone_columns_sql(&self) -> Vec<String> {
+        let mut statements = Vec::new();
+        for (table, fields) in &self.table_columns {
+            for (name, sql_type, _) in fields {
+                if let Some(column) = formats::timezone_column(name, sql_type) {
+                    let column = quote_ident(&column);
+                    statements.push(format!(
+                        "ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} TEXT"
+                    ));
+                }
+            }
+        }
+        statements
+    }
+
     /// The `CREATE TABLE` statements only, in foreign-key-safe order.
     ///
     /// Split from [`create_views_sql`](Self::create_views_sql) because the views now sit on
@@ -1270,10 +1274,14 @@ impl Schema {
     }
 
     /// Build the ordered bind values for one row of `table_name` — the write columns
-    /// in `table_columns` order, with the same type coercion the insert path uses.
+    /// in `table_columns` order, each as a value its column can hold.
     /// Shared by the prepared-statement `insert` and the bulk Appender path
     /// ([`crate::db::BidsDb::append_rows`]), so bulk inserts stay identical to
     /// single-row ones.
+    ///
+    /// What a column cannot hold becomes NULL here rather than in the SQL, because the Appender
+    /// has no `TRY_CAST`: it stops the run at the first value it cannot cast. Only a malformed
+    /// `UUID` is left for it to refuse, since that is a bug and not something a file said.
     pub fn row_values(
         &self,
         table_name: &str,
@@ -1317,15 +1325,20 @@ impl Schema {
                 // messy: numeric columns receive non-numeric strings (censored ages
                 // like "89+", ranges like "35-40") and even arrays (ASL
                 // PostLabelingDelay, some MRS fields can be scalar OR a list). None
-                // of those fit a numeric column. Rather than let DuckDB's implicit
-                // cast abort the whole row insert — dropping every other field on
-                // that row — store NULL for the mismatched value and keep the row.
+                // of those fit a numeric column, nor does `n/a` fit a date. Rather than
+                // let DuckDB's implicit cast abort the whole row insert — dropping every
+                // other field on that row — store NULL for the mismatched value and keep
+                // the row.
                 let is_numeric_col = matches!(
                     col_type.as_str(),
                     "DOUBLE" | "BIGINT" | "FLOAT" | "REAL" | "INTEGER" | "UBIGINT"
                 );
                 let is_bool_col = col_type == "BOOLEAN";
                 match val {
+                    Some(v) if is_temporal_type(col_type) => {
+                        let read = v.as_str().and_then(|text| formats::read(text, col_type));
+                        params.push(read.map(|(value, _)| value));
+                    }
                     // A number can't go into a BOOLEAN column.
                     Some(Value::Number(_)) if is_bool_col => params.push(None),
                     // The registry key, ahead of every generic arm. It travels as the
@@ -1359,8 +1372,8 @@ impl Schema {
                     Some(Value::Number(n)) => {
                         if n.is_i64() {
                             params.push(Some(duckdb::types::Value::BigInt(n.as_i64().unwrap())));
-                        } else if n.is_f64() {
-                            params.push(Some(duckdb::types::Value::Double(n.as_f64().unwrap())));
+                        } else if n.is_f64() || is_numeric_col {
+                            params.push(n.as_f64().and_then(|f| float(f, col_type)));
                         } else {
                             params.push(Some(duckdb::types::Value::Text(n.to_string())));
                         }
@@ -1374,7 +1387,7 @@ impl Schema {
                         if let Ok(i) = s.parse::<i64>() {
                             params.push(Some(duckdb::types::Value::BigInt(i)));
                         } else if let Ok(f) = s.parse::<f64>() {
-                            params.push(Some(duckdb::types::Value::Double(f)));
+                            params.push(float(f, col_type));
                         } else {
                             params.push(None);
                         }
@@ -1419,6 +1432,15 @@ impl Schema {
             }
         }
 
+        // A date's time zone is in the same text as the date.
+        for &(zone, date) in &claims.timezones {
+            params[zone] = sources[date]
+                .and_then(Value::as_str)
+                .and_then(|text| formats::read(text, &fields[date].1))
+                .and_then(|(_, zone)| zone)
+                .map(|zone| duckdb::types::Value::Text(zone.to_string()));
+        }
+
         Ok(params)
     }
 }
@@ -1449,9 +1471,19 @@ impl ConceptColumn {
     }
 }
 
-/// Whether a DuckDB column type is temporal (needs `TRY_CAST` on string insert).
+/// Whether a DuckDB column type is temporal, so that its values are text to [`formats::read`].
 fn is_temporal_type(col_type: &str) -> bool {
     matches!(col_type, "TIMESTAMP" | "DATE" | "TIME")
+}
+
+/// `number` as a value for a numeric column, or `None` if the column cannot hold it.
+///
+/// DuckDB rounds a fraction to fit a `BIGINT`, but it cannot do that to a NaN, an infinity or a
+/// number past 64 bits.
+fn float(number: f64, col_type: &str) -> Option<duckdb::types::Value> {
+    // The end is excluded, and rightly so: `i64::MAX` rounds up to 2^63 as an `f64`.
+    let fits_bigint = (i64::MIN as f64..i64::MAX as f64).contains(&number);
+    (fits_bigint || col_type != "BIGINT").then_some(duckdb::types::Value::Double(number))
 }
 
 /// Quote a SQL identifier for DuckDB (double quotes, `"` doubled). Tabular column
@@ -1488,7 +1520,8 @@ pub(crate) fn sql_uuid_lit(id: Uuid) -> String {
 /// Handles the three shapes a definition takes in `objects.columns` /
 /// `objects.metadata`: a direct `type`, an `anyOf` union (first non-null wins),
 /// and the `definition.Format` used by phenotype/physio columns (`age`, `sex`,
-/// `cardiac`, …). Shared by [`Schema`] and [`crate::schema::tabular`].
+/// `cardiac`, …). Shared by [`Schema`] and [`crate::schema::tabular`]. What each format
+/// becomes is in [`super::formats`].
 pub(crate) fn json_type_to_sql(field_def: &Value) -> String {
     // Handle anyOf (union types) - take the first non-null type
     if let Some(any_of) = field_def.get("anyOf").and_then(|v| v.as_array()) {
@@ -1506,48 +1539,14 @@ pub(crate) fn json_type_to_sql(field_def: &Value) -> String {
         return map_simple_type(type_str, field_def);
     }
 
-    // Handle BIDS "Format" field (e.g. for age)
-    // Some fields like age have "Format": "number" inside definition
-    if let Some(format) = field_def.get("Format").and_then(|v| v.as_str()) {
-        match format {
-            "number" | "float" => return "DOUBLE".to_string(),
-            "integer" => return "BIGINT".to_string(),
-            "boolean" => return "BOOLEAN".to_string(),
-            _ => {} // Fallback to TEXT
-        }
-    }
-
-    // Check inside "definition" object if present (common in BIDS schema)
-    if let Some(def) = field_def.get("definition")
-        && let Some(format) = def.get("Format").and_then(|v| v.as_str())
-    {
-        match format {
-            "number" | "float" => return "DOUBLE".to_string(),
-            "integer" => return "BIGINT".to_string(),
-            "boolean" => return "BOOLEAN".to_string(),
-            _ => {}
-        }
-    }
-
-    // Default to TEXT for unknown types
-    "TEXT".to_string()
+    // Without a type there is the "Format" in the definition (e.g. for age), or nothing
+    formats::sql_type(field_def.pointer("/definition/Format")).to_string()
 }
 
 /// Map a simple JSON-schema `type` to a DuckDB type.
 fn map_simple_type(json_type: &str, field_def: &Value) -> String {
     match json_type {
-        "string" => {
-            // Check for special formats
-            if let Some(format) = field_def.get("format").and_then(|v| v.as_str()) {
-                match format {
-                    "datetime" => "TIMESTAMP",
-                    "date" => "DATE",
-                    _ => "TEXT",
-                }
-            } else {
-                "TEXT"
-            }
-        }
+        "string" => formats::sql_type(field_def.get("format")),
         "number" => "DOUBLE",
         "integer" => "BIGINT",
         "boolean" => "BOOLEAN",
@@ -1655,15 +1654,30 @@ struct ColumnClaims {
     /// Index of the `other_data` overflow column, if the table has one. No key claims it: it
     /// holds what the claimed keys leave over.
     other_data: Option<usize>,
+    /// The index of each column for time zones, with that of the column for their dates. No key
+    /// claims it either: a time zone comes from the text of its date.
+    timezones: Vec<(usize, usize)>,
 }
 
 impl ColumnClaims {
     fn new(fields: &[(String, String, String)], aliases: &HashMap<String, Vec<String>>) -> Self {
+        let dates: HashMap<String, usize> = fields
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (name, sql_type, _))| {
+                Some((formats::timezone_column(name, sql_type)?, idx))
+            })
+            .collect();
         let mut by_key = HashMap::new();
         let mut other_data = None;
+        let mut timezones = Vec::new();
         for (idx, (col_name, _, json_key)) in fields.iter().enumerate() {
             if col_name == "other_data" {
                 other_data = Some(idx);
+                continue;
+            }
+            if let Some(&date) = dates.get(col_name) {
+                timezones.push((idx, date));
                 continue;
             }
             let spellings = std::iter::once(json_key)
@@ -1674,7 +1688,11 @@ impl ColumnClaims {
                 by_key.entry(key.clone()).or_insert((idx, rank));
             }
         }
-        Self { by_key, other_data }
+        Self {
+            by_key,
+            other_data,
+            timezones,
+        }
     }
 
     /// The column `key` fills and its rank among that column's spellings, if it fills one.
@@ -1769,7 +1787,24 @@ fn push_metadata_columns(
         "JSON".to_string(),
         "other_data".to_string(),
     ));
+    push_timezone_columns(columns, fields);
     aliases
+}
+
+/// Append the columns for time zones (see [`formats::timezone_column`]) to a table's DDL `columns`
+/// and write `fields`.
+///
+/// They come last in a table, where `ALTER TABLE` puts them in a catalog that is older than they
+/// are (see [`crate::db::BidsDb::create_tables`]).
+fn push_timezone_columns(columns: &mut Vec<String>, fields: &mut Vec<(String, String, String)>) {
+    let zones: Vec<String> = fields
+        .iter()
+        .filter_map(|(name, sql_type, _)| formats::timezone_column(name, sql_type))
+        .collect();
+    for column in zones {
+        columns.push(format!("{} TEXT", quote_ident(&column)));
+        fields.push((column.clone(), "TEXT".to_string(), column));
+    }
 }
 
 /// One metadata column and the BIDS names it stands for.
@@ -1857,6 +1892,23 @@ fn deprecated_sidecar_fields(schema: &Value) -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A few columns have no `type`, and give their format in their `definition` instead. It means
+    /// the same there.
+    #[rstest::rstest]
+    #[case::number("number", "DOUBLE")]
+    #[case::date("date", "DATE")]
+    #[case::datetime("datetime", "TIMESTAMP")]
+    #[case::time("time", "TIME")]
+    #[case::index("index", "TEXT")]
+    fn a_format_gives_the_same_type_under_either_key(#[case] format: &str, #[case] want: &str) {
+        let typed = serde_json::json!({"type": "string", "format": format});
+        let untyped = serde_json::json!({"definition": {"Format": format}});
+
+        let got = [&typed, &untyped].map(json_type_to_sql);
+
+        assert_eq!(got, [want, want]);
+    }
 
     fn fields(names: &[&str]) -> HashMap<String, String> {
         names
