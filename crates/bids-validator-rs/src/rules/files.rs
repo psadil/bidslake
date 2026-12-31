@@ -5,6 +5,7 @@ use crate::context::{BidsContext, DatasetContext};
 use crate::expression::{EvalContext, do_selectors_select};
 use crate::issues::{BidsIssue, DatasetIssues, Severity};
 use crate::schema::BidsSchema;
+use bids_schema::associations::can_be_inherited;
 
 #[derive(Debug, Default, Deserialize, Clone)]
 pub struct FilesRules {
@@ -240,23 +241,14 @@ pub fn check_file_rules(
                 };
 
                 if req_str == "required" && !context.entities.contains_key(entity_key) {
-                    // Metadata files (.json, .tsv, .bvec, .bval) can exist at any
-                    // level of the directory hierarchy as inherited sidecars, so
-                    // missing entities are not errors — they simply apply to all
-                    // matching files below via the inheritance principle.
-                    let is_metadata = context.extension == ".json"
-                        || context.extension == ".tsv"
-                        || context.extension == ".bvec"
-                        || context.extension == ".bval";
-
-                    if is_metadata {
-                        continue;
-                    }
-
                     let entity_name = key_to_name
                         .get(entity_key)
                         .map(|s| s.as_str())
                         .unwrap_or(entity_key);
+                    if may_leave_out(entity_name, context, schema) {
+                        continue;
+                    }
+
                     temp_issues.push(BidsIssue {
                         code: rule_name.clone(),
                         sub_code: Some(entity_key.clone()),
@@ -347,6 +339,26 @@ pub fn check_file_rules(
     for issue in best_rule_issues {
         issues.add(issue);
     }
+}
+
+/// Whether a file may leave out an entity that its rule requires. `entity` is the name that the
+/// entity has in a path, such as `sub`.
+///
+/// A metadata file applies to the data files in and below its directory, and leaves out what they
+/// differ in: `task-rest_bold.json` at the root is about every subject, and
+/// `sub-01/micr/sub-01_SEM.json` about every sample of one. But it has to have the entities that
+/// its directories are named for. In `sub-01/`, the name `task-rest_bold.json` would still say
+/// every subject, and BIDS forbids a file about several subjects there (corollary 1 of the
+/// Inheritance Principle).
+///
+/// The reference validator goes by the root of the dataset instead, see `docs/warning-parity.md`.
+fn may_leave_out(entity: &str, context: &BidsContext, schema: &BidsSchema) -> bool {
+    let directory_for_entity = format!("{entity}-");
+    can_be_inherited(schema.associations(), &context.extension)
+        && !context
+            .path
+            .split('/')
+            .any(|part| part.starts_with(&directory_for_entity))
 }
 
 /// The reference validator's `entitiesExtensionsInRule`, the second narrowing pass.

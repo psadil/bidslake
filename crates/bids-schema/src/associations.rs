@@ -77,6 +77,31 @@ pub fn can_be_target(meta_associations: &Value, file_name: &str) -> bool {
     })
 }
 
+/// Whether files with this extension can be inherited: one can sit above the data files that it is
+/// about and apply to all of them. `.tsv` is such an extension, as `inherit` is `true` for
+/// `events.tsv`.
+///
+/// Only the extension counts. `meta.associations` lists just the files that some check needs, so it
+/// has no entry for `dseg.tsv`, which can be inherited too. The metaschema of BIDS 1.11.2 also goes
+/// by the extension alone where it says which entries have to set `inherit`.
+pub fn can_be_inherited(meta_associations: &Value, extension: &str) -> bool {
+    let mut entries = meta_associations.as_object().into_iter().flatten();
+    entries.any(|(_, entry)| {
+        inherits(entry)
+            && entry
+                .get("target")
+                .is_some_and(|target| target_extensions(target).contains(&extension))
+    })
+}
+
+/// The `inherit` flag of an entry, which could be left out before BIDS 1.11.2.
+fn inherits(entry: &Value) -> bool {
+    entry
+        .get("inherit")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
 /// The `extension` of a `target`, which can be a string or an array of strings.
 fn target_extensions(target: &Value) -> Vec<&str> {
     match target.get("extension") {
@@ -130,10 +155,7 @@ pub fn resolve_associations(
             continue;
         };
 
-        let inherit = assoc_def
-            .get("inherit")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
+        let inherit = inherits(assoc_def);
         let target_suffix = target.get("suffix").and_then(|v| v.as_str());
         let target_extensions = target_extensions(target);
 
@@ -272,6 +294,45 @@ mod tests {
             can_be_target(&schema["meta"]["associations"], file_name),
             expected
         );
+    }
+
+    /// The validator lets such a file leave out entities that its data files have, so an extension
+    /// too many hides wrong names and one too few rejects correct ones.
+    #[rstest::rstest]
+    #[case::inherited(".tsv", true)]
+    #[case::inherited_with_any_suffix(".bval", true)]
+    // The schema has associations for both of these, which are found beside the data only.
+    #[case::one_of_several_not_inherited(".nii.gz", false)]
+    #[case::not_inherited(".tsv.gz", false)]
+    #[case::no_association(".edf", false)]
+    fn the_schema_says_which_extensions_can_be_inherited(
+        #[case] extension: &str,
+        #[case] expected: bool,
+    ) {
+        let schema: Value = serde_json::from_str(crate::SCHEMA_JSON).unwrap();
+
+        let answer = can_be_inherited(&schema["meta"]["associations"], extension);
+
+        assert_eq!(answer, expected);
+    }
+
+    /// What a metaschema allows and the bundled schema has no example of: `inherit` left out, and
+    /// several extensions for one inherited file.
+    #[rstest::rstest]
+    #[case::flag_left_out(serde_json::json!({"target": {"extension": ".tsv"}}), false)]
+    #[case::several_extensions(
+        serde_json::json!({"target": {"extension": [".json", ".tsv"]}, "inherit": true}),
+        true
+    )]
+    fn an_association_can_have_several_extensions_and_no_inherit_flag(
+        #[case] entry: Value,
+        #[case] expected: bool,
+    ) {
+        let meta_associations = serde_json::json!({ "events": entry });
+
+        let answer = can_be_inherited(&meta_associations, ".tsv");
+
+        assert_eq!(answer, expected);
     }
 
     /// The selectors alone decide, on whatever concepts the context holds: a diffusion image can

@@ -211,6 +211,30 @@ schema's — is open upstream:
 
 ---
 
+## Not in the diff: entities that a metadata file leaves out
+
+No dataset in `bids-examples` shows this difference, so the tables above do not count it.
+
+A file rule can require an entity that a metadata file leaves out on purpose. `task-rest_bold.json`
+has no `sub` because it is about every subject. The reference validator allows for this by skipping
+the check at the root of the dataset, whatever the type of file (`entityRuleIssue` in its
+`src/validators/filenameValidate.ts`). We skip it for the types of file that can be inherited, at
+any level, except for an entity that one of the file's directories is named for:
+
+| File | Leaves out | Reference | This validator |
+| --- | --- | --- | --- |
+| `task-rest_bold.json` | `sub` | accepts | accepts |
+| `sub-01/func/task-rest_bold.json` | `sub` | reports | reports |
+| `sub-01/micr/sub-01_SEM.json` | `sample` | reports | accepts |
+| `task-rest_bold.nii.gz` | `sub` | accepts | reports |
+
+This is what the Inheritance Principle says. A metadata file may be at any level (rule 1) and apply
+to several data files (corollary 2), but one about several subjects must not be in the directory of
+one of them (corollary 1). The specification's page on microscopy has the third file as an example,
+for three samples of a subject.
+
+---
+
 ## The expression language
 
 The evaluator is tested against the schema's **77 normative `meta.expression_tests` cases**. These
@@ -269,3 +293,4 @@ Issues surfaced by this comparison, and where they stand:
 | `deprecated` fields flagged as missing (pre-release regression) | Filed: [bids-validator#434](https://github.com/bids-standard/bids-validator/issues/434); fix in progress: [bids-validator#436](https://github.com/bids-standard/bids-validator/pull/436) |
 | Expression prose vs `meta.expression_tests` (incl. ordering-with-null) | Tracked: [bids-specification#2149](https://github.com/bids-standard/bids-specification/issues/2149) |
 | `rules.checks.anat.PDT2Echos` calls undefined `len()` | Filed: [bids-schema#13](https://github.com/bids-standard/bids-schema/issues/13) (open) |
+| Metadata files below the root have to have every required entity | Fix in progress: [bids-validator#212](https://github.com/bids-standard/bids-validator/pull/212) (draft), which drops the check for them at every level |

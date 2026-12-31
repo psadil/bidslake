@@ -1,4 +1,7 @@
-use super::super::common::{tempdir, validate_dataset};
+use super::super::common::{TestDir, tempdir, validate_dataset, validate_dataset_with};
+use bids_validator_rs::issues::DatasetIssues;
+use bids_validator_rs::schema::BidsSchema;
+use rstest::rstest;
 use std::fs;
 
 #[tokio::test]
@@ -54,6 +57,130 @@ async fn test_missing_required_entity() {
         "Expected missing task entity error for raw bold data file. Issues: {:#?}",
         issues
     );
+}
+
+/// A dataset whose one file besides its description is `path`.
+fn dataset_with(dataset_type: &str, path: &str) -> TestDir {
+    let tmp = tempdir();
+    let description = serde_json::json!({
+        "Name": "Test",
+        "BIDSVersion": "1.11.1",
+        "DatasetType": dataset_type,
+    });
+    fs::write(
+        tmp.join("dataset_description.json"),
+        description.to_string(),
+    )
+    .unwrap();
+    let file = tmp.join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, "{}").unwrap();
+    tmp
+}
+
+/// The entities that the file at `path` is reported for leaving out.
+fn missing_entities<'i>(issues: &'i DatasetIssues, path: &str) -> Vec<&'i str> {
+    let location = format!("/{path}");
+    issues
+        .issues
+        .iter()
+        .filter(|i| i.location == location && i.message.starts_with("Required entity"))
+        .filter_map(|i| i.sub_code.as_deref())
+        .collect()
+}
+
+/// Without `sub`, the name of a metadata file says that it applies to every subject. In the
+/// directory of one subject it cannot, and BIDS forbids it there (corollary 1 of the Inheritance
+/// Principle). It used to pass, because the check went by the file's type and never by its place
+/// (psadil/bidslake#71).
+///
+/// `bold.json` leaves out `task` too. That is fine, as it can be about all tasks of the subject.
+#[rstest]
+#[case::beside_the_data("sub-01/func/task-rest_bold.json")]
+#[case::above_the_data("sub-01/task-rest_bold.json")]
+#[case::in_a_session("sub-01/ses-1/func/task-rest_bold.json")]
+#[case::without_any_entity("sub-01/func/bold.json")]
+#[case::table("sub-01/func/task-rest_events.tsv")]
+#[case::gradients("sub-01/dwi/dwi.bval")]
+#[tokio::test]
+async fn a_metadata_file_in_the_directory_of_a_subject_must_name_it(#[case] path: &str) {
+    let tmp = dataset_with("raw", path);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert_eq!(missing_entities(&issues, path), ["subject"]);
+}
+
+/// It is the name of the directory that counts, so a template's works like a subject's.
+#[tokio::test]
+async fn a_metadata_file_in_the_directory_of_a_template_must_name_it() {
+    let path = "tpl-MNI/cohort-1_dseg.json";
+    let tmp = dataset_with("derivative", path);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert_eq!(missing_entities(&issues, path), ["template"]);
+}
+
+/// A metadata file may leave out the entities in which the data files below it differ, at any
+/// level. The reference validator allows this at the root only, so it rejects the last two. The
+/// last one is an example from BIDS itself, of samples that share their metadata.
+#[rstest]
+#[case::subject_at_the_root("task-rest_bold.json")]
+#[case::every_entity_at_the_root("bold.json")]
+#[case::table_at_the_root("task-rest_events.tsv")]
+#[case::gradients_at_the_root("dwi.bval")]
+#[case::task_above_the_data("sub-01/sub-01_bold.json")]
+#[case::sample_beside_the_data("sub-01/micr/sub-01_SEM.json")]
+#[tokio::test]
+async fn a_metadata_file_may_leave_out_what_its_data_files_differ_in(#[case] path: &str) {
+    let tmp = dataset_with("raw", path);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert!(
+        missing_entities(&issues, path).is_empty(),
+        "issues: {:#?}",
+        issues.issues
+    );
+}
+
+/// The root makes no difference to a data file, which is about one subject wherever it is.
+#[tokio::test]
+async fn a_data_file_at_the_root_must_name_its_subject() {
+    let path = "task-rest_bold.nii.gz";
+    let tmp = dataset_with("raw", path);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert_eq!(missing_entities(&issues, path), ["subject"]);
+}
+
+/// The schema says which types of file can be inherited, so a later one can take a type away or
+/// add one. Each case changes `inherit` for one extension and looks at a file at the root.
+#[rstest]
+#[case::type_taken_away(".tsv", false, "task-rest_events.tsv", &["subject"])]
+#[case::type_added(".tsv.gz", true, "task-rest_physio.tsv.gz", &[])]
+#[tokio::test]
+async fn the_schema_says_which_types_of_file_can_be_inherited(
+    #[case] extension: &str,
+    #[case] inherit: bool,
+    #[case] path: &str,
+    #[case] expected: &[&str],
+) {
+    let mut raw = BidsSchema::bundled().unwrap().raw;
+    let associations = raw["meta"]["associations"].as_object_mut().unwrap();
+    for association in associations.values_mut() {
+        if association["target"]["extension"] == extension {
+            association["inherit"] = inherit.into();
+        }
+    }
+    let schema = BidsSchema::from_json_str(&raw.to_string()).unwrap();
+    let tmp = dataset_with("raw", path);
+
+    let issues = validate_dataset_with(&tmp, &schema).await;
+
+    assert_eq!(missing_entities(&issues, path), expected);
 }
 
 /// ADR 0002 §7: a file a configured adapter's term map recognizes is *expected*, not "not part
