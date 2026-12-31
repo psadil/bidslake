@@ -102,10 +102,7 @@ fn test_schema_loads_and_has_rules() {
         assert!(rules.contains_key(family), "rules.{family} is missing");
     }
     // The lookup every ErrorValidator::key() goes through.
-    assert_eq!(
-        schema.get_issue("BFile").expect("rules.errors.BFile").code,
-        "B_FILE"
-    );
+    assert_eq!(schema.error_rules["BFile"].code, "B_FILE");
 }
 
 // ---------------------------------------------------------------------------

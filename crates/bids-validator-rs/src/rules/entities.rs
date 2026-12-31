@@ -126,18 +126,7 @@ pub fn check_entity_labels(
         .split('_')
         .filter_map(|part| label_problem(part, schema))
         .collect();
-    if problems.is_empty() {
-        return;
-    }
-    // Other rules go by the whole name, and one of them is enough to allow it. In a derivative
-    // dataset, `dataset_description.json` also has the suffix of `atlas-<label>_description.json`.
-    let rules = &context.filename_rules;
-    let named_by_suffix = !rules.is_empty()
-        && rules
-            .iter()
-            .all(|rule| !schema.resolve_path(&format!("{rule}.suffixes")).is_null());
-    // Such a rule matches by the suffix alone, so one also matches HCP's `nodif_brain_mask.nii.gz`.
-    if !named_by_suffix || any_recognizes_under(term_maps, &context.path) {
+    if problems.is_empty() || !is_made_of_entities(context, schema, term_maps) {
         return;
     }
     issues.add_issue(
@@ -149,6 +138,54 @@ pub fn check_entity_labels(
         None,
         Some(&problems.join(", ")),
     );
+}
+
+/// Report a file whose name has the same entity more than once, like `task-rest_task-nback`.
+///
+/// BIDS forbids that in any filename. [`check_entity_rules`] does not see it, as the parser keeps
+/// only the last label of an entity.
+///
+/// Only for the files that BIDS names by their suffix, so [`check_file_rules`] has to run first.
+///
+/// [`check_file_rules`]: crate::rules::files::check_file_rules
+pub fn check_repeated_entities(
+    context: &BidsContext,
+    schema: &BidsSchema,
+    term_maps: &[TermMap],
+    issues: &mut DatasetIssues,
+) {
+    let names = &context.entity_keys;
+    // Each one only the second time that it appears, so that a third does not list it again.
+    let repeated: Vec<String> = names
+        .iter()
+        .enumerate()
+        .filter(|(index, name)| names[..*index].iter().filter(|n| n == name).count() == 1)
+        .map(|(_, name)| format!("'{name}' is repeated"))
+        .collect();
+    if repeated.is_empty() || !is_made_of_entities(context, schema, term_maps) {
+        return;
+    }
+    issues.add_issue(
+        "FILENAME_MISMATCH",
+        "An entity must not appear more than once in a filename.",
+        Severity::Error,
+        &context.path,
+        None,
+        Some(&repeated.join(", ")),
+    );
+}
+
+/// Whether BIDS makes the name of a file of entities and a suffix.
+fn is_made_of_entities(context: &BidsContext, schema: &BidsSchema, term_maps: &[TermMap]) -> bool {
+    // Other rules go by the whole name, and one of them is enough to allow it. In a derivative
+    // dataset, `dataset_description.json` also has the suffix of `atlas-<label>_description.json`.
+    let rules = &context.filename_rules;
+    let named_by_suffix = !rules.is_empty()
+        && rules
+            .iter()
+            .all(|rule| !schema.resolve_path(&format!("{rule}.suffixes")).is_null());
+    // Such a rule matches by the suffix alone, so one also matches HCP's `nodif_brain_mask.nii.gz`.
+    named_by_suffix && !any_recognizes_under(term_maps, &context.path)
 }
 
 /// What keeps a part of a filename from being an entity with a label, if anything.

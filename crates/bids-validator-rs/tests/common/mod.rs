@@ -1,3 +1,4 @@
+use bids_validator_rs::config::ValidatorConfig;
 use bids_validator_rs::issues::DatasetIssues;
 use bids_validator_rs::schema::BidsSchema;
 use serde_json::Value;
@@ -106,6 +107,18 @@ pub async fn validate_dataset(root: &Path) -> DatasetIssues {
 /// [`validate_dataset`] against a schema of the test's choosing.
 pub async fn validate_dataset_with(root: &Path, schema: &BidsSchema) -> DatasetIssues {
     bids_validator_rs::validator::validate(root, schema, None)
+        .await
+        .unwrap()
+}
+
+/// [`validate_dataset`] with the bundled adapters of these names.
+pub async fn validate_dataset_with_adapters(root: &Path, adapters: &[&str]) -> DatasetIssues {
+    let config = ValidatorConfig {
+        adapters: adapters.iter().map(|name| name.to_string()).collect(),
+        ..Default::default()
+    };
+    let schema = BidsSchema::bundled().unwrap();
+    bids_validator_rs::validator::validate(root, &schema, Some(&config))
         .await
         .unwrap()
 }

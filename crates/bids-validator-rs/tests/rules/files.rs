@@ -1,33 +1,32 @@
-use super::super::common::{dataset_with, tempdir, validate_dataset, validate_dataset_with};
+use super::super::common::{
+    dataset_with, tempdir, validate_dataset, validate_dataset_with, validate_dataset_with_adapters,
+};
 use bids_validator_rs::issues::DatasetIssues;
 use bids_validator_rs::schema::BidsSchema;
 use rstest::rstest;
 use std::fs;
 
+/// Two parts of the validator used to report such a file, so it came up twice.
+#[rstest]
+#[case::at_the_root("raw", "unknown_file.txt")]
+#[case::with_the_name_of_a_subject("raw", "sub-01/anat/sub-01_foo.nii.gz")]
+#[case::derivative("derivative", "sub-01/anat/sub-01_foo.nii.gz")]
 #[tokio::test]
-async fn test_unrecognized_file() {
-    let tmp = tempdir();
-    fs::write(
-        tmp.join("dataset_description.json"),
-        r#"{"Name": "Test", "BIDSVersion": "1.8.0", "DatasetType": "raw"}"#,
-    )
-    .unwrap();
-
-    // Create an unrecognized file at the root
-    fs::write(tmp.join("unknown_file.txt"), "some content").unwrap();
+async fn a_file_that_no_rule_matches_is_reported_once(
+    #[case] dataset_type: &str,
+    #[case] path: &str,
+) {
+    let tmp = dataset_with(dataset_type, &[path]);
 
     let issues = validate_dataset(&tmp).await;
 
-    // It should have NOT_INCLUDED
-    let not_included = issues
+    let reported: Vec<&str> = issues
         .issues
         .iter()
-        .any(|i| i.code == "NOT_INCLUDED" && i.location == "/unknown_file.txt");
-    assert!(
-        not_included,
-        "Expected NOT_INCLUDED error for unknown file. Issues: {:#?}",
-        issues
-    );
+        .filter(|i| i.code == "NOT_INCLUDED")
+        .map(|i| i.location.as_str())
+        .collect();
+    assert_eq!(reported, [format!("/{path}")]);
 }
 
 #[tokio::test]
@@ -160,6 +159,142 @@ async fn a_data_file_at_the_root_must_name_its_subject() {
     assert_eq!(missing_entities(&issues, path), ["subject"]);
 }
 
+/// The entities that the file at `path` is reported for, as its file rule does not list them.
+fn unlisted_entities<'i>(issues: &'i DatasetIssues, path: &str) -> Vec<&'i str> {
+    let location = format!("/{path}");
+    issues
+        .issues
+        .iter()
+        .filter(|i| i.location == location && i.code == "ENTITY_NOT_IN_RULE")
+        .filter_map(|i| i.sub_code.as_deref())
+        .collect()
+}
+
+/// BIDS lists the entities that each type of raw file can have, and says that others must not be
+/// specified. Only the ones that a file has to have were checked, so all of these used to pass.
+#[rstest]
+#[case::image("raw", "sub-01/anat/sub-01_hemi-L_T1w.nii.gz", &["hemisphere"])]
+#[case::several(
+    "raw",
+    "sub-01/anat/sub-01_space-MNI_desc-preproc_T1w.nii.gz",
+    &["space", "description"]
+)]
+#[case::repeated("raw", "sub-01/anat/sub-01_hemi-L_hemi-R_T1w.nii.gz", &["hemisphere"])]
+#[case::metadata("raw", "sub-01/anat/sub-01_hemi-L_T1w.json", &["hemisphere"])]
+#[case::metadata_at_the_root("raw", "task-rest_hemi-L_bold.json", &["hemisphere"])]
+#[case::table("raw", "sub-01/sub-01_task-rest_scans.tsv", &["task"])]
+// The same rule goes for this table in every dataset.
+#[case::table_of_a_derivative("derivative", "sub-01/sub-01_task-rest_scans.tsv", &["task"])]
+#[tokio::test]
+async fn an_entity_that_the_file_rule_does_not_list_is_reported(
+    #[case] dataset_type: &str,
+    #[case] path: &str,
+    #[case] expected: &[&str],
+) {
+    let tmp = dataset_with(dataset_type, &[path]);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert_eq!(unlisted_entities(&issues, path), expected);
+}
+
+#[rstest]
+// Two of the three rules for this suffix list only `sub`, `ses` and `acq`, but the third has
+// `task`.
+#[case::listed_by_one_of_several_rules("sub-01/meg/sub-01_task-rest_acq-1_meg.fif")]
+// `UNKNOWN_ENTITY` says all there is to say about `foo`.
+#[case::not_an_entity_of_bids("sub-01/anat/sub-01_foo-1_T1w.nii.gz")]
+// Any name will do in `phenotype/`, even one that ends in a suffix.
+#[case::any_name("phenotype/sub-01_hemi-L_bold.tsv")]
+#[tokio::test]
+async fn an_entity_is_not_reported_as_unlisted(#[case] path: &str) {
+    let tmp = dataset_with("raw", &[path]);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert_eq!(unlisted_entities(&issues, path), [""; 0]);
+}
+
+/// A derivative keeps the entities of its source file and can add others, so BIDS has no complete
+/// list for one. The rules of BEP-011 show it best: they lack `space`, `den` and `desc`, which real
+/// files have.
+#[rstest]
+#[case::entity_of_the_source("sub-01/anat/sub-01_inv-1_desc-brain_mask.nii.gz")]
+#[case::added_entity("sub-01/func/sub-01_task-rest_space-fsLR_den-91k_bold.json")]
+#[case::bep011_gifti("sub-01/anat/sub-01_hemi-L_space-fsLR_den-32k_desc-reg_sphere.surf.gii")]
+#[case::bep011_cifti("sub-01/anat/sub-01_space-fsLR_den-91k_thickness.dscalar.nii")]
+#[case::bep011_metadata("sub-01/anat/sub-01_space-fsLR_den-91k_thickness.json")]
+#[tokio::test]
+async fn a_derivative_may_have_entities_that_its_file_rule_does_not_list(#[case] path: &str) {
+    let tmp = dataset_with("derivative", &[path]);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert_eq!(unlisted_entities(&issues, path), [""; 0]);
+}
+
+/// The `freesurfer` adapter knows every file in `mri/`, whatever its name.
+#[rstest]
+#[case::with_the_adapter(&["freesurfer"], &[])]
+#[case::without_it(&[], &["hemisphere"])]
+#[tokio::test]
+async fn an_unlisted_entity_is_not_reported_for_a_file_that_an_adapter_recognizes(
+    #[case] adapters: &[&str],
+    #[case] expected: &[&str],
+) {
+    let path = "sub-01/mri/sub-01_hemi-L_T1w.nii.gz";
+    let tmp = dataset_with("raw", &[path]);
+
+    let issues = validate_dataset_with_adapters(&tmp, adapters).await;
+
+    assert_eq!(unlisted_entities(&issues, path), expected);
+}
+
+/// The rules that the entities of `path` are reported for, with the detail of each issue.
+async fn cited_rules(path: &str) -> Vec<(String, String)> {
+    let tmp = dataset_with("raw", &[path]);
+    let issues = validate_dataset(&tmp).await;
+    issues
+        .issues
+        .iter()
+        .filter(|i| i.code == "ENTITY_NOT_IN_RULE")
+        .map(|i| {
+            (
+                i.rule.clone().unwrap_or_default(),
+                i.sub_message.clone().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// Three rules have the suffix `meg`, and none of them lists `hemi`. Two do not list `task` either,
+/// so this name is further from those.
+#[tokio::test]
+async fn an_unlisted_entity_is_reported_for_the_closest_rule() {
+    let cited = cited_rules("sub-01/meg/sub-01_task-rest_acq-1_hemi-L_meg.fif").await;
+
+    assert_eq!(
+        cited,
+        [(
+            "rules.files.raw.meg.meg".to_string(),
+            "'hemi' is not in rules.files.raw.meg.meg".to_string()
+        )]
+    );
+}
+
+/// At the root there is no datatype to choose a rule by, so this name is equally far from all four
+/// rules for electrodes. The hash map that holds them has another order each time that the schema
+/// is loaded, and the rule that was cited used to change with it (psadil/bidslake#53).
+#[tokio::test]
+async fn the_same_rule_is_cited_on_every_run() {
+    for _ in 0..6 {
+        let cited = cited_rules("task-rest_hemi-L_electrodes.tsv").await;
+
+        let rules: Vec<&str> = cited.iter().map(|(rule, _)| rule.as_str()).collect();
+        assert_eq!(rules, ["rules.files.raw.channels.electrodes"]);
+    }
+}
+
 /// The rules for `participants`, `samples`, `scans`, `sessions` and `phenotype` files are in
 /// `rules.files.common.tables`. The check looked in `common.table`, found nothing there, and took
 /// any name for such a file.
@@ -206,10 +341,9 @@ async fn the_schema_says_which_types_of_file_can_be_inherited(
 }
 
 /// ADR 0002 §7: a file a configured adapter's term map recognizes is *expected*, not "not part
-/// of BIDS". Two places decide `NotIncluded` — `check_file_rules`, which looks the term map up,
-/// and the `errors::system::NotIncluded` rule, which re-derives it from `filename_rules` — and
-/// for as long as only the first knew about adapters, configuring one suppressed nothing: every
-/// file of a `recon-all` tree was still reported.
+/// of BIDS". `check_file_rules` looks the term map up, and the `errors::system::NotIncluded` rule
+/// has to go by what it found. For as long as that rule did not, configuring an adapter suppressed
+/// nothing: every file of a `recon-all` tree was still reported.
 ///
 /// The tree here is the smallest one that shows it: two paths the freesurfer term map claims,
 /// which no BIDS file rule can match because they carry no entities at all.

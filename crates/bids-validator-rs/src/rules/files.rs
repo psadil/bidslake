@@ -6,6 +6,7 @@ use crate::expression::{EvalContext, do_selectors_select};
 use crate::issues::{BidsIssue, DatasetIssues, Severity};
 use crate::schema::BidsSchema;
 use bids_schema::associations::can_be_inherited;
+use bids_schema::term_map::{TermMap, any_recognizes_under};
 
 #[derive(Debug, Default, Deserialize, Clone)]
 pub struct FilesRules {
@@ -86,7 +87,7 @@ pub fn check_file_rules(
     ctx_value: &EvalContext,
     dataset_ctx: &DatasetContext,
     schema: &BidsSchema,
-    term_maps: &[bids_schema::term_map::TermMap],
+    term_maps: &[TermMap],
     issues: &mut DatasetIssues,
 ) {
     let mut matches = Vec::new();
@@ -132,6 +133,10 @@ pub fn check_file_rules(
             );
         }
     }
+
+    // Hash maps hold the rules, so they come in another order on every run. Where a file breaks
+    // several of them equally, the first is the one it is reported for.
+    matches.sort();
 
     // Narrowing, mirroring the reference validator's `hasMatch`. Identification is deliberately
     // loose — a suffix rule is claimed by its suffix alone — so several rules routinely co-apply
@@ -180,25 +185,9 @@ pub fn check_file_rules(
     if matches.is_empty() {
         // Not matched by any BIDS rule. If a configured layout-adapter term map recognizes
         // it (a standardized non-BIDS layout, e.g. FreeSurfer `recon-all`), it is expected,
-        // not an error — the same projection bidslake uses to ingest it.
-        if bids_schema::term_map::any_recognizes_under(term_maps, &context.path) {
-            // Recorded, not just returned on: `errors::system::NotIncluded` decides the same
-            // thing again from `filename_rules.is_empty()`, and would re-raise every issue this
-            // early return suppresses.
-            context.term_map_recognized = true;
-            return;
-        }
-        // No rule matched — file is not recognized by the schema
-        if let Some(issue_def) = schema.get_issue("NotIncluded") {
-            issues.add_issue(
-                &issue_def.code,
-                &issue_def.message,
-                issue_def.level.unwrap_or(crate::issues::Severity::Error),
-                &context.path,
-                None,
-                None,
-            );
-        }
+        // not an error — the same projection bidslake uses to ingest it. Any other such file is
+        // reported by `errors::system::NotIncluded`, which has no term maps to look it up in.
+        context.term_map_recognized = any_recognizes_under(term_maps, &context.path);
         return;
     }
 
@@ -262,6 +251,25 @@ pub fn check_file_rules(
                         location: context.path.clone(),
                         rule: Some(rule_path.clone()),
                         sub_message: None,
+                    });
+                }
+            }
+
+            let unlisted = unlisted_entities(&rule_path, entities, context, schema);
+            // A rule can match by the suffix alone, so it also matches files of other layouts.
+            if !unlisted.is_empty() && !any_recognizes_under(term_maps, &context.path) {
+                // One issue each, so that the pick below prefers the rule that lists more of them.
+                for (entity_key, entity_name) in unlisted {
+                    temp_issues.push(BidsIssue {
+                        code: "ENTITY_NOT_IN_RULE".to_string(),
+                        sub_code: Some(entity_key.to_string()),
+                        message: "The filename has an entity that BIDS does not list for files \
+                                  with this suffix."
+                            .to_string(),
+                        severity: Severity::Error,
+                        location: context.path.clone(),
+                        rule: Some(rule_path.clone()),
+                        sub_message: Some(format!("'{entity_name}' is not in {rule_path}")),
                     });
                 }
             }
@@ -376,6 +384,37 @@ fn may_leave_out(entity: &str, context: &BidsContext, schema: &BidsSchema) -> bo
             .any(|part| part.starts_with(&directory_for_entity))
 }
 
+/// The entities in the name of a file that its rule does not list, as pairs of the key and the name
+/// in a path, such as `hemisphere` and `hemi`. `listed` is what the rule at `rule_path` lists.
+///
+/// BIDS says that raw data must not have them. It has no such rule for a derivative, whose name
+/// keeps the entities of its source file and can add others. What the rules for derivatives list
+/// falls short of that: the one for masks has no `inv`, which the mask of an MP2RAGE image keeps,
+/// and those of BEP-011 lack even `space`.
+///
+/// An entity that is not in the schema at all is `UNKNOWN_ENTITY`'s business.
+fn unlisted_entities<'c>(
+    rule_path: &str,
+    listed: &serde_json::Map<String, serde_json::Value>,
+    context: &'c BidsContext,
+    schema: &'c BidsSchema,
+) -> Vec<(&'c str, &'c str)> {
+    if rule_path.starts_with("rules.files.deriv.") {
+        return Vec::new();
+    }
+    let mut unlisted = Vec::new();
+    for name in &context.entity_keys {
+        let Some(key) = schema.index.entity_name_to_key().get(name) else {
+            continue;
+        };
+        let entity = (key.as_str(), name.as_str());
+        if !listed.contains_key(key) && !unlisted.contains(&entity) {
+            unlisted.push(entity);
+        }
+    }
+    unlisted
+}
+
 /// The reference validator's `entitiesExtensionsInRule`, the second narrowing pass.
 ///
 /// A rule fits when the file's extension is one it permits *and* every entity the filename carries
@@ -384,8 +423,8 @@ fn may_leave_out(entity: &str, context: &BidsContext, schema: &BidsSchema) -> bo
 ///
 /// The entity half is a *subset* test in one direction only: the file may omit entities the rule
 /// allows (that is what `optional` means), but an entity the rule has never heard of means the file
-/// was written against some other rule. Note this is narrowing, not an error — an unknown entity is
-/// `UNKNOWN_ENTITY`'s business, decided against the whole schema rather than one rule.
+/// was written against some other rule. Note this is narrowing, not an error: what to report is up
+/// to [`unlisted_entities`], for the rules that are left.
 fn entities_extension_in_rule(schema: &BidsSchema, context: &BidsContext, rule_path: &str) -> bool {
     let rule = schema.resolve_path(rule_path);
     let extension_fits = match rule.get("extensions").and_then(|e| e.as_array()) {

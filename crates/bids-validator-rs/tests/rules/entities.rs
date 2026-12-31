@@ -1,7 +1,7 @@
-use super::super::common::{dataset_with, tempdir, validate_dataset};
-use bids_validator_rs::config::ValidatorConfig;
+use super::super::common::{
+    dataset_with, tempdir, validate_dataset, validate_dataset_with_adapters,
+};
 use bids_validator_rs::issues::DatasetIssues;
-use bids_validator_rs::schema::BidsSchema;
 use rstest::rstest;
 use std::fs;
 
@@ -74,14 +74,19 @@ async fn test_invalid_entity_value() {
     );
 }
 
-/// The files whose name has a part that is not an entity with a label, and what is wrong with it.
-fn without_a_label(issues: &DatasetIssues) -> Vec<(&str, &str)> {
+/// The files that are reported with `code`, and what is wrong with their names.
+fn reported<'i>(issues: &'i DatasetIssues, code: &str) -> Vec<(&'i str, &'i str)> {
     issues
         .issues
         .iter()
-        .filter(|i| i.code == "ENTITY_WITH_NO_LABEL")
+        .filter(|i| i.code == code)
         .map(|i| (i.location.as_str(), i.sub_message.as_deref().unwrap_or("")))
         .collect()
+}
+
+/// The files whose name has a part that is not an entity with a label, and what is wrong with it.
+fn without_a_label(issues: &DatasetIssues) -> Vec<(&str, &str)> {
+    reported(issues, "ENTITY_WITH_NO_LABEL")
 }
 
 /// BIDS makes a filename of entities, which are key-value pairs, and a suffix. The parser stores a
@@ -169,15 +174,103 @@ async fn a_name_that_an_adapter_recognizes_is_not_reported(
         "derivative",
         &["100307/T1w/Diffusion/nodif_brain_mask.nii.gz"],
     );
-    let config = ValidatorConfig {
-        adapters: adapters.iter().map(|name| name.to_string()).collect(),
-        ..Default::default()
-    };
-    let schema = BidsSchema::bundled().unwrap();
 
-    let issues = bids_validator_rs::validator::validate(&tmp, &schema, Some(&config))
-        .await
-        .unwrap();
+    let issues = validate_dataset_with_adapters(&tmp, adapters).await;
 
     assert_eq!(without_a_label(&issues).len(), expected);
+}
+
+/// The files whose name has an entity more than once, and which entity it is.
+fn with_a_repeated_entity(issues: &DatasetIssues) -> Vec<(&str, &str)> {
+    reported(issues, "FILENAME_MISMATCH")
+}
+
+/// BIDS: "Any given entity MUST NOT appear more than once in any filename." The parser keeps only
+/// the last label of an entity, so all of these used to pass.
+#[rstest]
+#[case::another_label(
+    "raw",
+    "sub-01/func/sub-01_task-rest_task-nback_bold.nii.gz",
+    "'task' is repeated"
+)]
+#[case::the_same_label(
+    "raw",
+    "sub-01/func/sub-01_task-rest_task-rest_bold.nii.gz",
+    "'task' is repeated"
+)]
+#[case::with_another_entity_between(
+    "raw",
+    "sub-01/func/sub-01_task-rest_acq-1_task-nback_bold.nii.gz",
+    "'task' is repeated"
+)]
+// One error for the file, whatever the number of entities and how often each appears.
+#[case::several(
+    "raw",
+    "sub-01/func/sub-01_task-a_task-b_task-c_run-1_run-2_bold.nii.gz",
+    "'task' is repeated, 'run' is repeated"
+)]
+#[case::metadata("raw", "task-rest_task-nback_bold.json", "'task' is repeated")]
+#[case::derivative(
+    "derivative",
+    "sub-01/anat/sub-01_desc-a_desc-b_T1w.nii.gz",
+    "'desc' is repeated"
+)]
+#[case::bep011(
+    "derivative",
+    "sub-01/anat/sub-01_hemi-L_hemi-R_thickness.shape.gii",
+    "'hemi' is repeated"
+)]
+#[tokio::test]
+async fn an_entity_that_appears_more_than_once_is_reported(
+    #[case] dataset_type: &str,
+    #[case] path: &str,
+    #[case] expected: &str,
+) {
+    let tmp = dataset_with(dataset_type, &[path]);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert_eq!(
+        with_a_repeated_entity(&issues),
+        [(format!("/{path}").as_str(), expected)]
+    );
+}
+
+/// Names that BIDS does not make of entities, and one of a BEP-011 file with no repeated entity.
+#[rstest]
+// Any name will do in `phenotype/`, even one that ends in a suffix.
+#[case::any_name("raw", "phenotype/sub-01_sub-02_bold.tsv")]
+// `NOT_INCLUDED` says all there is to say about this one.
+#[case::unknown_suffix("raw", "sub-01/anat/sub-01_acq-a_acq-b_foo.nii.gz")]
+#[case::bep011(
+    "derivative",
+    "sub-01/anat/sub-01_hemi-L_space-fsLR_den-32k_desc-reg_sphere.surf.gii"
+)]
+#[tokio::test]
+async fn a_name_without_a_repeated_entity_is_not_reported(
+    #[case] dataset_type: &str,
+    #[case] path: &str,
+) {
+    let tmp = dataset_with(dataset_type, &[path]);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert_eq!(with_a_repeated_entity(&issues), []);
+}
+
+/// The `freesurfer` adapter knows every file in `mri/`, so what BIDS says of names does not matter
+/// there.
+#[rstest]
+#[case::with_the_adapter(&["freesurfer"], 0)]
+#[case::without_it(&[], 1)]
+#[tokio::test]
+async fn a_repeated_entity_is_not_reported_for_a_file_that_an_adapter_recognizes(
+    #[case] adapters: &[&str],
+    #[case] expected: usize,
+) {
+    let tmp = dataset_with("raw", &["sub-01/mri/sub-01_acq-a_acq-b_T1w.nii.gz"]);
+
+    let issues = validate_dataset_with_adapters(&tmp, adapters).await;
+
+    assert_eq!(with_a_repeated_entity(&issues).len(), expected);
 }

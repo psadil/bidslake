@@ -5,7 +5,6 @@
 //! access to its components: objects (entities, suffixes, datatypes, metadata, etc.),
 //! rules (file rules, checks, sidecars, tabular data), and metadata.
 
-use crate::issues::{Issue, Severity};
 use crate::rules::checks::CheckNode;
 use crate::rules::dataset_metadata::DatasetMetadataRuleDef;
 use crate::rules::directories::DirectoryRule;
@@ -409,89 +408,6 @@ impl BidsSchema {
             }
         }
         current
-    }
-
-    /// Retrieve an issue definition from the schema.
-    /// This first searches `rules.errors` for a matching key, then searches
-    /// `rules.checks` for an embedded `issue` object with the matching code.
-    pub fn get_issue(&self, code: &str) -> Option<Issue> {
-        // Check rules.errors
-        if let Some(errors) = self.rules().get("errors").and_then(|e| e.as_object()) {
-            // Check if passed string is the key
-            if let Some(err_val) = errors.get(code) {
-                return Some(Issue {
-                    code: err_val
-                        .get("code")
-                        .and_then(|c| c.as_str())
-                        .unwrap_or(code)
-                        .to_string(),
-                    message: err_val
-                        .get("message")
-                        .and_then(|m| m.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    level: Some(Severity::from(
-                        err_val
-                            .get("level")
-                            .and_then(|l| l.as_str())
-                            .unwrap_or("error"),
-                    )),
-                });
-            }
-            // Check if passed string is the code
-            for (_key, err_val) in errors {
-                if let Some(c) = err_val.get("code").and_then(|c| c.as_str())
-                    && c == code
-                {
-                    return Some(Issue {
-                        code: c.to_string(),
-                        message: err_val
-                            .get("message")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("")
-                            .to_string(),
-                        level: Some(Severity::from(
-                            err_val
-                                .get("level")
-                                .and_then(|l| l.as_str())
-                                .unwrap_or("error"),
-                        )),
-                    });
-                }
-            }
-        }
-
-        // Check rules.checks
-        if let Some(checks) = self.rules().get("checks").and_then(|c| c.as_object()) {
-            for (_category, category_checks) in checks {
-                if let Some(cat_obj) = category_checks.as_object() {
-                    for (_check_key, check_val) in cat_obj {
-                        if let Some(issue_val) = check_val.get("issue") {
-                            let issue_code =
-                                issue_val.get("code").and_then(|c| c.as_str()).unwrap_or("");
-                            if issue_code == code {
-                                return Some(Issue {
-                                    code: issue_code.to_string(),
-                                    message: issue_val
-                                        .get("message")
-                                        .and_then(|m| m.as_str())
-                                        .unwrap_or("")
-                                        .to_string(),
-                                    level: Some(Severity::from(
-                                        issue_val
-                                            .get("level")
-                                            .and_then(|l| l.as_str())
-                                            .unwrap_or("error"),
-                                    )),
-                                });
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        None
     }
 }
 
