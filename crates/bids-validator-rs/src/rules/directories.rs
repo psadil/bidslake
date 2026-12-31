@@ -188,7 +188,7 @@ fn matches_rule(dir_name: &str, rule: &DirectoryRule, schema: &BidsSchema) -> bo
                         static RE_LABEL: std::sync::OnceLock<regex::Regex> =
                             std::sync::OnceLock::new();
                         let re =
-                            RE_LABEL.get_or_init(|| regex::Regex::new(r"^[a-zA-Z0-9]+$").unwrap());
+                            RE_LABEL.get_or_init(|| regex::Regex::new(r"^[a-zA-Z0-9+]+$").unwrap());
                         if !re.is_match(value) {
                             return false; // fails format
                         }

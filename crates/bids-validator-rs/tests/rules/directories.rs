@@ -1,4 +1,4 @@
-use super::super::common::{tempdir, validate_dataset};
+use super::super::common::{dataset_with, tempdir, validate_dataset};
 use std::fs;
 
 #[tokio::test]
@@ -54,4 +54,21 @@ async fn test_missing_datatype_directory() {
         missing_req_dir,
         "Expected MISSING_REQUIRED_DIRECTORY error for datatype"
     );
+}
+
+/// BIDS allows a `+` in a label (`objects.formats.label` in the schema). In a file's name it was
+/// accepted, but not in that of the directory.
+#[tokio::test]
+async fn a_label_with_a_plus_can_name_a_directory() {
+    let tmp = dataset_with("raw", &["sub-A+B/anat/sub-A+B_T1w.nii.gz"]);
+
+    let issues = validate_dataset(&tmp).await;
+
+    let reported: Vec<&str> = issues
+        .issues
+        .iter()
+        .filter(|i| i.code == "INVALID_DIRECTORY")
+        .map(|i| i.location.as_str())
+        .collect();
+    assert!(reported.is_empty(), "reported: {reported:?}");
 }

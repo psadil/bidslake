@@ -1,4 +1,4 @@
-use super::super::common::{TestDir, tempdir, validate_dataset, validate_dataset_with};
+use super::super::common::{dataset_with, tempdir, validate_dataset, validate_dataset_with};
 use bids_validator_rs::issues::DatasetIssues;
 use bids_validator_rs::schema::BidsSchema;
 use rstest::rstest;
@@ -59,25 +59,6 @@ async fn test_missing_required_entity() {
     );
 }
 
-/// A dataset whose one file besides its description is `path`.
-fn dataset_with(dataset_type: &str, path: &str) -> TestDir {
-    let tmp = tempdir();
-    let description = serde_json::json!({
-        "Name": "Test",
-        "BIDSVersion": "1.11.1",
-        "DatasetType": dataset_type,
-    });
-    fs::write(
-        tmp.join("dataset_description.json"),
-        description.to_string(),
-    )
-    .unwrap();
-    let file = tmp.join(path);
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(file, "{}").unwrap();
-    tmp
-}
-
 /// The entities that the file at `path` is reported for leaving out.
 fn missing_entities<'i>(issues: &'i DatasetIssues, path: &str) -> Vec<&'i str> {
     let location = format!("/{path}");
@@ -105,7 +86,7 @@ fn missing_entities<'i>(issues: &'i DatasetIssues, path: &str) -> Vec<&'i str> {
 #[case::common_table("sub-01/scans.tsv")]
 #[tokio::test]
 async fn a_metadata_file_in_the_directory_of_a_subject_must_name_it(#[case] path: &str) {
-    let tmp = dataset_with("raw", path);
+    let tmp = dataset_with("raw", &[path]);
 
     let issues = validate_dataset(&tmp).await;
 
@@ -116,7 +97,7 @@ async fn a_metadata_file_in_the_directory_of_a_subject_must_name_it(#[case] path
 #[tokio::test]
 async fn a_metadata_file_in_the_directory_of_a_template_must_name_it() {
     let path = "tpl-MNI/cohort-1_dseg.json";
-    let tmp = dataset_with("derivative", path);
+    let tmp = dataset_with("derivative", &[path]);
 
     let issues = validate_dataset(&tmp).await;
 
@@ -135,7 +116,7 @@ async fn a_metadata_file_in_the_directory_of_a_template_must_name_it() {
 #[case::sample_beside_the_data("sub-01/micr/sub-01_SEM.json")]
 #[tokio::test]
 async fn a_metadata_file_may_leave_out_what_its_data_files_differ_in(#[case] path: &str) {
-    let tmp = dataset_with("raw", path);
+    let tmp = dataset_with("raw", &[path]);
 
     let issues = validate_dataset(&tmp).await;
 
@@ -150,7 +131,7 @@ async fn a_metadata_file_may_leave_out_what_its_data_files_differ_in(#[case] pat
 #[tokio::test]
 async fn a_data_file_at_the_root_must_name_its_subject() {
     let path = "task-rest_bold.nii.gz";
-    let tmp = dataset_with("raw", path);
+    let tmp = dataset_with("raw", &[path]);
 
     let issues = validate_dataset(&tmp).await;
 
@@ -162,7 +143,7 @@ async fn a_data_file_at_the_root_must_name_its_subject() {
 /// any name for such a file.
 #[tokio::test]
 async fn a_participants_file_of_another_type_is_reported() {
-    let tmp = dataset_with("raw", "participants.csv");
+    let tmp = dataset_with("raw", &["participants.csv"]);
 
     let issues = validate_dataset(&tmp).await;
 
@@ -195,7 +176,7 @@ async fn the_schema_says_which_types_of_file_can_be_inherited(
         }
     }
     let schema = BidsSchema::from_json_str(&raw.to_string()).unwrap();
-    let tmp = dataset_with("raw", path);
+    let tmp = dataset_with("raw", &[path]);
 
     let issues = validate_dataset_with(&tmp, &schema).await;
 

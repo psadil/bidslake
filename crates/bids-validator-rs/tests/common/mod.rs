@@ -78,6 +78,27 @@ pub fn create_minimal_dataset(root: &Path) {
     .unwrap();
 }
 
+/// A dataset whose files besides its description are at `paths`.
+pub fn dataset_with(dataset_type: &str, paths: &[&str]) -> TestDir {
+    let tmp = tempdir();
+    let description = serde_json::json!({
+        "Name": "Test",
+        "BIDSVersion": "1.11.1",
+        "DatasetType": dataset_type,
+    });
+    fs::write(
+        tmp.join("dataset_description.json"),
+        description.to_string(),
+    )
+    .unwrap();
+    for path in paths {
+        let file = tmp.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "{}").unwrap();
+    }
+    tmp
+}
+
 pub async fn validate_dataset(root: &Path) -> DatasetIssues {
     validate_dataset_with(root, &BidsSchema::bundled().unwrap()).await
 }
