@@ -633,6 +633,7 @@ class Scans(Base):
     HED: Mapped[str | None] = mapped_column(String)
     acq_time: Mapped[str | None] = mapped_column(String)
     other_data: Mapped[str | None] = mapped_column(String)
+    acq_time__timezone: Mapped[str | None] = mapped_column(String)
 
 
 class SegmentationLookup(Base):
@@ -659,6 +660,7 @@ class Sessions(Base):
     acq_time: Mapped[str | None] = mapped_column(String)
     pathology: Mapped[str | None] = mapped_column(String)
     other_data: Mapped[str | None] = mapped_column(String)
+    acq_time__timezone: Mapped[str | None] = mapped_column(String)
 
 
 class Sidecars(Base):
@@ -1116,6 +1118,7 @@ class Sidecars(Base):
     iEEGPlacementScheme: Mapped[str | None] = mapped_column(String)
     iEEGReference: Mapped[str | None] = mapped_column(String)
     other_data: Mapped[str | None] = mapped_column(String)
+    ScanDate__timezone: Mapped[str | None] = mapped_column(String)
 
 
 class Stim(Base):

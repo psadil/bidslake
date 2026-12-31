@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import date
+from pathlib import Path
 
 import bidslake
 import pytest
@@ -94,6 +96,21 @@ def test_metadata_names_a_second_sense_as_the_file_does(nirs_lake):
     recording = next(nirs_lake.get(suffix="nirs", extension=".snirf"))
 
     assert recording.metadata == {"SamplingFrequency": 10.0, "MyField": "a"}
+
+
+def test_metadata_has_the_time_zone_of_a_date(tmp_path: Path, bidslake_cli: Callable[..., None]):
+    root, db = tmp_path / "pet", tmp_path / "pet.duckdb"
+    pet = root / "sub-01" / "pet"
+    pet.mkdir(parents=True)
+    (root / "dataset_description.json").write_text('{"Name":"pet","BIDSVersion":"1.11.1"}')
+    (pet / "sub-01_pet.nii.gz").write_bytes(b"")
+    (pet / "sub-01_pet.json").write_text('{"ScanDate":"2023-06-01UTC"}')
+    bidslake_cli("index", "-i", root, "-o", db)
+
+    with bidslake.open(str(db)) as lake:
+        metadata = next(lake.get(suffix="pet", extension=".nii.gz")).metadata
+
+    assert metadata == {"ScanDate": date(2023, 6, 1), "ScanDate__timezone": "UTC"}
 
 
 def test_metadata_requires_lake():

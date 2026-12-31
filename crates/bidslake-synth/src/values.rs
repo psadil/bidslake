@@ -103,7 +103,7 @@ pub fn value_kind_of(column: &Value) -> ValueKind {
 
     match declared {
         "integer" => ValueKind::Integer,
-        "number" | "float" => ValueKind::Number,
+        "number" => ValueKind::Number,
         "boolean" => ValueKind::Boolean,
         _ => ValueKind::Text,
     }
