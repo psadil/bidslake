@@ -477,6 +477,10 @@ class BidsLake:
         A date or time is Python's own `date`, `datetime` or `time`, in a result and as a value
         to bind, so what one query returns can filter the next.
 
+        An `int` that fits 32 bits is bound as an `INTEGER`, which is also the type of a number
+        written in the query. Arithmetic between small ones is therefore 32-bit, and raises an
+        error if the result does not fit: write `{4 * 1024**3}`, not `{4} * 1024 * 1024 * 1024`.
+
         Args:
             query: A plain SQL string; a PEP 750 t-string, whose interpolations are lowered
                 to DuckDB bind parameters — never string-concatenated — so values can't

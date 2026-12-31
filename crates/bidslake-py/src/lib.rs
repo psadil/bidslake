@@ -323,6 +323,13 @@ fn file_id(dataset_id: &str, root_uri: &str, file_path: &str) -> String {
 /// still reaches `f64`, which is the right answer for a Python value that is genuinely not an
 /// integer the engine can store, and the wrong one only for the range now claimed above.
 ///
+/// `i32` leads, as in DuckDB's own Python client. The engine widens an `INTEGER` to fit a
+/// function but never narrows a `BIGINT`, so a `1` bound as a `BIGINT` matched none of those that
+/// take an `INTEGER`: `round(x, ?)`, `lpad(s, ?, '0')`, `date + ?`. Two things are 32-bit in
+/// return, as they are for a number written in the query: arithmetic between small values, and
+/// the cast of a text column that is compared with one. Both raise an error when a number does
+/// not fit.
+///
 /// A `date`, `datetime` or `time` binds as DuckDB's `DATE`, `TIMESTAMP` or `TIME`, not as text
 /// the way a `uuid.UUID` does. A bound string takes the type of whatever it is compared with, so
 /// `ScanDate = ?` would cut a `datetime` down to its date and match the whole day. And `year(?)`,
@@ -353,6 +360,9 @@ fn py_to_duck_value(ob: &Bound<'_, PyAny>) -> PyResult<DuckValue> {
     if let Ok(time) = ob.downcast::<PyTime>() {
         let micros = micros_since_midnight(time)?;
         return Ok(DuckValue::Time64(TimeUnit::Microsecond, micros));
+    }
+    if let Ok(i) = ob.extract::<i32>() {
+        return Ok(DuckValue::Int(i));
     }
     if let Ok(i) = ob.extract::<i64>() {
         return Ok(DuckValue::BigInt(i));
