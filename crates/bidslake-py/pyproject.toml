@@ -13,7 +13,7 @@ dependencies = [
     "polars>=1.9",
     # Query building only. Statements are compiled to a string and run by the Rust engine
     # that owns the connection, so this pulls in no database driver and opens nothing.
-    "sqlalchemy>=2.0",
+    "sqlalchemy>=2.1",
     "universal_pathlib",
 ]
 
