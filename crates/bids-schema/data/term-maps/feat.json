@@ -3,7 +3,7 @@
   "BIDSMapVersion": "0.1.0",
   "Mappings": [
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/fix/features\\.csv",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/fix/features\\.csv",
       "Entities": {
         "desc": "fix"
       },
@@ -13,7 +13,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/fix/[^/]+",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/fix/[^/]+",
       "Concepts": {
         "datatype": "func"
       },
@@ -22,7 +22,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/mc/prefiltered_func_data_mcf\\.par",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/mc/prefiltered_func_data_mcf\\.par",
       "Entities": {
         "desc": "motion"
       },
@@ -32,7 +32,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/mc/[^/]+",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/mc/[^/]+",
       "Concepts": {
         "datatype": "func"
       },
@@ -41,7 +41,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.nii\\.gz",
       "Entities": {
         "desc": "filtered"
       },
@@ -51,7 +51,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data_clean\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data_clean\\.nii\\.gz",
       "Entities": {
         "desc": "clean"
       },
@@ -61,7 +61,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data_clean_vn\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data_clean_vn\\.nii\\.gz",
       "Entities": {
         "desc": "cleanvn"
       },
@@ -70,7 +70,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/mask\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/mask\\.nii\\.gz",
       "Entities": {
         "desc": "brain"
       },
@@ -80,7 +80,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/melodic_mix",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/melodic_mix",
       "Entities": {
         "desc": "MELODIC"
       },
@@ -90,14 +90,14 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/melodic_(?P<desc>o?IC)\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/melodic_(?P<desc>o?IC)\\.nii\\.gz",
       "Concepts": {
         "datatype": "func",
         "suffix": "components"
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/melodic_FTmix",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/melodic_FTmix",
       "Entities": {
         "desc": "MELODIC"
       },
@@ -107,7 +107,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/melodic_ICstats",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/melodic_ICstats",
       "Entities": {
         "desc": "MELODIC"
       },
@@ -117,7 +117,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/mean\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/mean\\.nii\\.gz",
       "Entities": {
         "desc": "mean"
       },
@@ -127,7 +127,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/[^/]+",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/filtered_func_data\\.ica/[^/]+",
       "Concepts": {
         "datatype": "func"
       },
@@ -136,7 +136,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/fix4melview_[^/]+_thr[0-9]+_[0-9A-Za-z]+\\.txt",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/fix4melview_[^/]+_thr[0-9]+_[0-9A-Za-z]+\\.txt",
       "Entities": {
         "desc": "manual"
       },
@@ -146,7 +146,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/fix4melview_[^/]+_thr[0-9]+\\.txt",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/fix4melview_[^/]+_thr[0-9]+\\.txt",
       "Entities": {
         "desc": "auto"
       },
@@ -156,7 +156,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/example_func\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/example_func\\.nii\\.gz",
       "Entities": {
         "desc": "exfunc"
       },
@@ -166,7 +166,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/highres\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/highres\\.nii\\.gz",
       "Entities": {
         "desc": "brain"
       },
@@ -176,7 +176,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/standard\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/standard\\.nii\\.gz",
       "Entities": {
         "desc": "standard"
       },
@@ -186,7 +186,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/wmparc\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/wmparc\\.nii\\.gz",
       "Entities": {
         "seg": "wmparc"
       },
@@ -196,7 +196,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/highres_pveseg\\.nii\\.gz",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/highres_pveseg\\.nii\\.gz",
       "Entities": {
         "desc": "pveseg"
       },
@@ -206,7 +206,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/example_func2highres(?:\\.mat|_warp\\.nii\\.gz)",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/example_func2highres(?:\\.mat|_warp\\.nii\\.gz)",
       "Entities": {
         "from": "exfunc",
         "to": "highres",
@@ -218,7 +218,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/highres2example_func(?:\\.mat|_warp\\.nii\\.gz)",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/highres2example_func(?:\\.mat|_warp\\.nii\\.gz)",
       "Entities": {
         "from": "highres",
         "to": "exfunc",
@@ -230,7 +230,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/highres2standard(?:\\.mat|_warp\\.nii\\.gz)",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/highres2standard(?:\\.mat|_warp\\.nii\\.gz)",
       "Entities": {
         "from": "highres",
         "to": "standard",
@@ -242,7 +242,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/standard2highres(?:\\.mat|_warp\\.nii\\.gz)",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/standard2highres(?:\\.mat|_warp\\.nii\\.gz)",
       "Entities": {
         "from": "standard",
         "to": "highres",
@@ -254,7 +254,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/example_func2standard(?:\\.mat|_warp\\.nii\\.gz)",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/example_func2standard(?:\\.mat|_warp\\.nii\\.gz)",
       "Entities": {
         "from": "exfunc",
         "to": "standard",
@@ -266,7 +266,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/standard2example_func(?:\\.mat|_warp\\.nii\\.gz)",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/reg/standard2example_func(?:\\.mat|_warp\\.nii\\.gz)",
       "Entities": {
         "from": "standard",
         "to": "exfunc",
@@ -278,7 +278,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/design\\.fsf",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/design\\.fsf",
       "Entities": {
         "desc": "FEAT"
       },
@@ -288,7 +288,7 @@
       }
     },
     {
-      "Template": "sub-(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?_task-(?P<task>[0-9A-Za-z]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/(?:pyfix\\.log|report\\.html|report_log\\.html)",
+      "Template": "sub-(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?_task-(?P<task>[0-9A-Za-z+]+)(?:_run-(?P<run>[0-9A-Za-z]+))?[^/]*/(?:pyfix\\.log|report\\.html|report_log\\.html)",
       "Concepts": {
         "datatype": "func"
       },

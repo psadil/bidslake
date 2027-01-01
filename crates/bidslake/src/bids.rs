@@ -2157,6 +2157,9 @@ impl BidsParser {
         sub: Option<&str>,
         ses: Option<&str>,
     ) -> Result<()> {
+        // The parser has this for an empty label, as in `sub-_T1w.nii.gz`. It names nobody.
+        let sub = sub.filter(|label| *label != "NOENTITY");
+        let ses = ses.filter(|label| *label != "NOENTITY");
         let Some(sub) = sub else { return Ok(()) };
         let pid = format!("sub-{sub}");
 
@@ -2844,7 +2847,7 @@ impl BidsParser {
             RowIdentity::PerEntity {
                 per_subject: true, ..
             } => {
-                let Some(sub) = entities.get("sub") else {
+                let Some(sub) = entities.get("sub").filter(|label| *label != "NOENTITY") else {
                     let status = if self.read_header(rel_path).await.is_some() {
                         eprintln!(
                             "Warning: {rel_path} names no subject, so its rows have no key in \

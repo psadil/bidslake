@@ -859,11 +859,14 @@ impl Schema {
     ///
     /// - **one column per entity** in `objects.entities`, named by the entity's
     ///   `name` (`task`, `sub`, `ses`, `run`, …). The value pattern follows the
-    ///   entity's `format`: `index` entities match `[0-9]+`, `label` entities
-    ///   `[0-9A-Za-z]+`. The match is boundary-anchored (`(?:^|[_/])name-(value)`)
-    ///   so e.g. `rec-` never matches inside `recording-…`, and `NULLIF(…, '')`
-    ///   yields SQL `NULL` when the entity is absent (e.g. `ses` for a dataset
-    ///   without sessions — which is what lets one query span a mixed pool).
+    ///   entity's `format`. A `label` ends at the next `_`, `/` or `.`, as in
+    ///   `read_entities`, whether BIDS allows it or not: a part of it could be the
+    ///   label of another file. An `index` matches `[0-9]+`: a run `all`, read from
+    ///   `code/run-all.sh`, would stop every query with `run = 1`. The match is
+    ///   boundary-anchored (`(?:^|[_/])name-(value)`) so e.g. `rec-` never matches
+    ///   inside `recording-…`, and `NULLIF(…, '')` yields SQL `NULL` when the entity is
+    ///   absent (e.g. `ses` for a dataset without sessions — which is what lets one
+    ///   query span a mixed pool).
     /// - **`datatype`** — the BIDS datatype directory (`func`, `anat`, …) from
     ///   `objects.datatypes`.
     /// - **`suffix`** — the trailing `_<suffix>` before the extension.
@@ -874,7 +877,7 @@ impl Schema {
     /// Example emitted column (for the `task` entity):
     /// ```sql
     /// "task" VARCHAR GENERATED ALWAYS AS (
-    ///     NULLIF(regexp_extract(file_path, '(?:^|[_/])task-([0-9A-Za-z]+)', 1), '')
+    ///     NULLIF(regexp_extract(file_path, '(?:^|[_/])task-([^_/.]+)', 1), '')
     /// ) VIRTUAL
     /// ```
     ///
@@ -918,7 +921,7 @@ impl Schema {
             let valpat = if e.format.as_deref() == Some("index") {
                 "[0-9]+"
             } else {
-                "[0-9A-Za-z]+"
+                "[^_/.]+"
             };
             let name = &e.name;
             let expr = self.project_expr(
@@ -1892,6 +1895,7 @@ fn deprecated_sidecar_fields(schema: &Value) -> HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     /// A few columns have no `type`, and give their format in their `definition` instead. It means
     /// the same there.
@@ -1908,6 +1912,52 @@ mod tests {
         let got = [&typed, &untyped].map(json_type_to_sql);
 
         assert_eq!(got, [want, want]);
+    }
+
+    /// The parser fills `participants` and `sessions`, and a file joins them by the labels that the
+    /// view has. So both have to read any label alike, also one that BIDS does not allow.
+    ///
+    /// Each entity is in a name once, as BIDS wants it. Of two, the view has the first and the
+    /// parser the last.
+    #[test]
+    fn the_view_has_the_labels_that_the_parser_reads() {
+        let schema = Schema::load(None).unwrap();
+        let entities: Vec<String> = bids_schema::datatypes::entities(&schema.schema)
+            .into_iter()
+            .filter(|entity| entity.format.as_deref() == Some("label"))
+            .map(|entity| entity.name)
+            .collect();
+        let columns: Vec<String> = schema
+            .generated_bids_columns(false)
+            .iter()
+            .filter(|column| entities.contains(&column.name))
+            .map(ConceptColumn::as_select_item)
+            .collect();
+        let view = format!("SELECT {} FROM (SELECT ? AS file_path)", columns.join(", "));
+        let db = Connection::open_in_memory().unwrap();
+        let any_labels = prop::collection::btree_map(
+            prop::sample::select(entities.clone()),
+            "[^_/.]{0,5}",
+            0..5,
+        );
+
+        proptest!(|(
+            labels in any_labels,
+            end in prop::sample::select(&["_bold.nii.gz", ".tsv", ""][..]),
+        )| {
+            let labels: Vec<String> = labels.iter().map(|(k, v)| format!("{k}-{v}")).collect();
+            let name = labels.join("_") + end;
+
+            let in_view: Vec<Option<String>> = db
+                .query_row(&view, [&name], |row| (0..entities.len()).map(|i| row.get(i)).collect())
+                .unwrap();
+
+            let mut parsed = bids_core::entities::read_entities(&name).entities;
+            // For an empty label, the view has NULL.
+            parsed.retain(|_, label| label != "NOENTITY");
+            let parsed: Vec<_> = entities.iter().map(|entity| parsed.remove(entity)).collect();
+            prop_assert_eq!(in_view, parsed, "{}", name);
+        });
     }
 
     fn fields(names: &[&str]) -> HashMap<String, String> {

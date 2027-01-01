@@ -119,6 +119,7 @@ async fn a_row_without_its_whole_key_is_left_out(
 /// subject, which is in its name only. An empty file has no rows to lose.
 #[rstest]
 #[case::subject("sessions.tsv", "session_id\nses-1\n", "failed")]
+#[case::subject_without_a_label("sub-_sessions.tsv", "session_id\nses-1\n", "failed")]
 #[case::participant("participants.tsv", "subject\tage\nsub-01\t30\n", "failed")]
 #[case::file(
     "sub-01/sub-01_scans.tsv",

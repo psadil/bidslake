@@ -50,6 +50,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use regex::Regex;
 use serde_json::Value;
 
 /// An error rendering a BIDS name.
@@ -94,27 +95,22 @@ pub enum NamingError {
         /// The declared `enum`, in schema order.
         allowed: Vec<String>,
     },
-    /// The entity is `format: index` and the value is not a non-empty run of digits.
+    /// The value does not match the pattern that the schema has for the entity's `format`, so it
+    /// is not a `label` or an `index`.
+    ///
+    /// An empty value is rejected along with the rest: `sub-_T1w.nii.gz` parses back to the
+    /// `NOENTITY` sentinel rather than to an empty string, so it breaks the round trip.
     ///
     /// Zero-padding is *not* checked, because BIDS does not specify it: `run-1` and `run-01` are
     /// both valid, and choosing between them is the caller's business.
-    #[error("entity {key} has format `index`, so {value:?} must be one or more digits")]
-    BadIndex {
+    #[error("entity {key} value {value:?} is not a BIDS {format}")]
+    BadValue {
         /// The entity's short key.
         key: String,
         /// The rejected value.
         value: String,
-    },
-    /// The value is not a non-empty BIDS label (`[0-9A-Za-z]+`).
-    ///
-    /// An empty label is rejected along with the rest: `sub-_T1w.nii.gz` parses back to the
-    /// `NOENTITY` sentinel rather than to an empty string, so it breaks the round trip.
-    #[error("entity {key} value {value:?} is not a BIDS label ([0-9A-Za-z]+)")]
-    BadLabel {
-        /// The entity's short key.
-        key: String,
-        /// The rejected value.
-        value: String,
+        /// The entity's `format`.
+        format: String,
     },
     /// The suffix is empty or carries a character that changes how the name parses.
     ///
@@ -180,6 +176,8 @@ pub struct NameIndex {
     /// Short keys claimed by two schema objects that disagree (see the module docs), mapped to
     /// the claiming object keys for the error message.
     ambiguous: BTreeMap<String, Vec<String>>,
+    /// The pattern of each `format`.
+    formats: HashMap<String, Regex>,
     /// `objects.datatypes` keys.
     datatypes: BTreeSet<String>,
 }
@@ -270,6 +268,7 @@ impl NameIndex {
             order,
             specs,
             ambiguous,
+            formats: crate::datatypes::formats(schema),
             datatypes: crate::datatypes::datatypes(schema).into_iter().collect(),
         }
     }
@@ -308,29 +307,20 @@ impl NameIndex {
             });
         }
 
-        if spec.format.as_deref() == Some("index") {
-            if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(NamingError::BadIndex {
-                    key: key.to_string(),
-                    value: value.to_string(),
-                });
-            }
-        } else if !is_label(value) {
-            return Err(NamingError::BadLabel {
+        let format = spec.format.as_deref().unwrap_or("label");
+        if !self
+            .formats
+            .get(format)
+            .is_some_and(|pattern| pattern.is_match(value))
+        {
+            return Err(NamingError::BadValue {
                 key: key.to_string(),
                 value: value.to_string(),
+                format: format.to_string(),
             });
         }
         Ok(())
     }
-}
-
-/// A BIDS label: one or more ASCII alphanumerics, and nothing else.
-///
-/// The alphabet is what makes the round trip hold: `_` would split the segment, `-` would move
-/// the key/value boundary, and `.` would start the extension.
-fn is_label(value: &str) -> bool {
-    !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// A BIDS filename under construction.
@@ -387,7 +377,7 @@ impl BidsName {
     /// Render the filename alone: `key-value` pairs in canonical order, then the suffix, then
     /// the extension.
     pub fn render(&self, index: &NameIndex) -> Result<String, NamingError> {
-        if !is_label(&self.suffix) {
+        if self.suffix.is_empty() || !self.suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(NamingError::BadSuffix {
                 suffix: self.suffix.clone(),
             });
@@ -578,9 +568,10 @@ mod tests {
 
         assert_eq!(
             rendered.unwrap_err(),
-            NamingError::BadIndex {
+            NamingError::BadValue {
                 key: "run".to_string(),
                 value: "first".to_string(),
+                format: "index".to_string(),
             }
         );
     }
@@ -600,9 +591,30 @@ mod tests {
 
         assert_eq!(
             rendered.unwrap_err(),
-            NamingError::BadLabel {
+            NamingError::BadValue {
                 key: "task".to_string(),
                 value: value.to_string(),
+                format: "label".to_string(),
+            }
+        );
+    }
+
+    /// An overlay can give an entity any format. Without a pattern for it, nothing says whether the
+    /// name would read back.
+    #[test]
+    fn a_value_whose_format_has_no_pattern_is_refused() {
+        let mut schema = base();
+        schema["objects"]["entities"]["task"]["format"] = "unknown".into();
+        let name = BidsName::new("bold", ".nii.gz").entity("task", "rest");
+
+        let rendered = name.render(&NameIndex::new(&schema));
+
+        assert_eq!(
+            rendered.unwrap_err(),
+            NamingError::BadValue {
+                key: "task".to_string(),
+                value: "rest".to_string(),
+                format: "unknown".to_string(),
             }
         );
     }
@@ -718,13 +730,15 @@ mod tests {
     }
 
     /// A suffix carrying any of the three characters the parser gives meaning to would read back
-    /// as something else, so all three are refused before a name is built from them.
+    /// as something else, so all three are refused before a name is built from them. The parser
+    /// would take a `+`, but BIDS allows that in a label only.
     #[rstest]
     #[case::dot_starts_the_extension("bo.ld")]
     #[case::hyphen_reads_as_an_entity("bo-ld")]
     #[case::underscore_splits_the_segment("bo_ld")]
     #[case::empty_leaves_no_suffix("")]
-    fn a_suffix_the_parser_would_re_read_is_refused(#[case] suffix: &str) {
+    #[case::plus_is_for_labels("bo+ld")]
+    fn a_suffix_that_bids_does_not_allow_is_refused(#[case] suffix: &str) {
         let name = BidsName::new(suffix, ".nii.gz");
 
         let rendered = name.render(&index());

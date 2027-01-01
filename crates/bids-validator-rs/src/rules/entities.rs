@@ -2,18 +2,6 @@ use crate::context::BidsContext;
 use crate::issues::{BidsIssue, DatasetIssues, Severity};
 use crate::schema::BidsSchema;
 use bids_schema::term_map::{TermMap, any_recognizes_under};
-use regex::Regex;
-use std::sync::OnceLock;
-
-fn alphanumeric_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[a-zA-Z0-9+]+$").unwrap())
-}
-
-fn index_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[0-9]+$").unwrap())
-}
 
 pub fn check_entity_rules(context: &BidsContext, schema: &BidsSchema, issues: &mut DatasetIssues) {
     let entity_keys = &context.entity_keys;
@@ -78,11 +66,7 @@ pub fn check_entity_rules(context: &BidsContext, schema: &BidsSchema, issues: &m
             }
 
             if let Some(format) = &entity_def.format {
-                let is_valid = match format.as_str() {
-                    "label" => alphanumeric_regex().is_match(value),
-                    "index" => index_regex().is_match(value),
-                    _ => true, // Unknown formats are assumed valid
-                };
+                let is_valid = schema.allows(entity_def, value);
 
                 if !is_valid {
                     issues.add(BidsIssue {

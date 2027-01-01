@@ -59,7 +59,7 @@ BEP-043 floats two `Template` syntaxes — `{var}` interpolation and PCRE — an
 Named capture groups collapse combinatorics that `{var}` has to enumerate: the one template
 
 ```
-(?:sub-)?(?P<subject>[0-9A-Za-z]+)(?:_ses-(?P<session>[0-9A-Za-z]+))?/stats/aseg\.stats
+(?:sub-)?(?P<subject>[0-9A-Za-z+]+)(?:_ses-(?P<session>[0-9A-Za-z+]+))?/stats/aseg\.stats
 ```
 
 matches all three subject-directory conventions in the wild (`sub-01_ses-1`, `sub-01`, and bare
@@ -182,7 +182,7 @@ takes each line whole and `str_split_regex` does the split in SQL.
 ### On invertibility
 
 The collapsing that makes PCRE worth pinning is exactly what makes a term map non-invertible: there
-is no single filename to render `(?:sub-)?(?P<subject>[0-9A-Za-z]+)` back into. Switching the read
+is no single filename to render `(?:sub-)?(?P<subject>[0-9A-Za-z+]+)` back into. Switching the read
 syntax to `{var}` does not rescue the write direction, because **invertibility is a property of the
 mapping, not of the syntax**: a mapping that recognizes a whole *class* of filenames (`mri/*.mgz`,
 `label/*.annot`) has no concept to render *from*. Measured in July 2026 on a `recon-all` tree of 657
@@ -218,8 +218,8 @@ this layout wrote is classified by what each file *is* rather than inheriting th
 The write direction can name more than the read direction can carry, and FIX is where the two come
 apart. `fix4melview_{training}_thr{threshold}_{rater}.txt` carries three variables and BIDS has an
 entity for none of them: none means "training set", none means "threshold", none means "rater". One
-is worse than homeless. A BIDS label is alphanumeric, and `training` is a model *filename* — 7 of
-the 9 models FSL ships spell theirs with an underscore (`HCP25_hp2000`, `WhII_MB6`,
+is worse than homeless. A BIDS label has no underscore, and `training` is a model *filename* — 7 of
+the 9 models FSL ships spell theirs with one (`HCP25_hp2000`, `WhII_MB6`,
 `HCP_Style_Single_Multirun_Dedrift`) — so no entity, invented or otherwise, could hold it verbatim.
 
 So the layout binds all three as `Template` placeholders, which is what a pipeline needs to *write*

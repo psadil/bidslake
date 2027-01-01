@@ -31,13 +31,13 @@ const EXTENSIONS: &[&str] = &[
     "", ".nii", ".nii.gz", ".json", ".tsv", ".tsv.gz", ".bval", ".bvec", ".edf", ".ome.tif",
 ];
 
-/// A BIDS label: `[0-9A-Za-z]+`, never empty.
+/// A BIDS label: `[0-9A-Za-z+]+`, never empty.
 ///
 /// Non-empty on purpose. An empty label (`sub-_T1w.nii.gz`) parses to the `NOENTITY` sentinel,
 /// which is a different rule with its own property — folding it in here would make the
 /// round-trip law false rather than better tested.
 pub fn label() -> impl Strategy<Value = String> {
-    "[0-9A-Za-z]{1,8}"
+    "[0-9A-Za-z+]{1,8}"
 }
 
 /// An entity key: `[0-9A-Za-z]+`, never empty.

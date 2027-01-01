@@ -192,27 +192,7 @@ pub(super) fn matches_rule(dir_name: &str, rule: &DirectoryRule, schema: &BidsSc
             let key = entity_def.entity.as_deref().unwrap_or(&entity_def.name);
             let prefix = format!("{}-", key);
             if dir_name.starts_with(&prefix) {
-                let value = &dir_name[prefix.len()..];
-                // Check format
-                if let Some(format) = &entity_def.format {
-                    if format == "index" {
-                        static RE_INDEX: std::sync::OnceLock<regex::Regex> =
-                            std::sync::OnceLock::new();
-                        let re = RE_INDEX.get_or_init(|| regex::Regex::new(r"^[0-9]+$").unwrap());
-                        if !re.is_match(value) {
-                            return false; // fails format
-                        }
-                    } else if format == "label" {
-                        static RE_LABEL: std::sync::OnceLock<regex::Regex> =
-                            std::sync::OnceLock::new();
-                        let re =
-                            RE_LABEL.get_or_init(|| regex::Regex::new(r"^[a-zA-Z0-9+]+$").unwrap());
-                        if !re.is_match(value) {
-                            return false; // fails format
-                        }
-                    }
-                }
-                return true;
+                return schema.allows(entity_def, &dir_name[prefix.len()..]);
             }
         }
         return false;
