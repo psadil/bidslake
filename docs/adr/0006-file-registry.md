@@ -54,7 +54,7 @@ adapter had anything to say about them (`check_registry_shape` names the column 
 A run with only `fmriprep`, which has no term map, is refused as well. Indexed again with only
 `freesurfer`, the physical shape matches, the run proceeds, and the view silently loses
 `fmriprep`'s concepts (`from`, `to`, `mode`) — which no check can see, no physical column being
-missing (Open Issues).
+missing.
 
 The view spans every walked file because the concepts are functions of `file_path`, as meaningful
 for a sidecar or a `*_events.tsv` as for the image beside it — and the per-row tables key on
@@ -96,11 +96,10 @@ instead of whichever nibble the hash happened to land on — for a truncated SHA
 arbitrary, and sometimes a confident, wrong `4` or `6`. The remaining 122 bits leave the birthday
 bound at `n² / 2^123` — ≈ 9 × 10⁻²² at 10⁸ files, against 3 × 10⁻⁴ for the 64-bit key.
 
-That last figure is what closes this ADR's longest-standing open issue rather than answering it.
-A first index would fail on a collision, but a re-index still writes the registry with
-replace-on-conflict, so there two files sharing an id would become one row silently. At `9 × 10⁻²²`
-there is no scale at which to worry about it, where at 64 bits `3 × 10⁻⁴` at 10⁸ files was a real
-number.
+That bound is why a collision needs no handling. A first index would fail on one, but a re-index
+still writes the registry with replace-on-conflict, so there two files sharing an id would become
+one row silently. At `9 × 10⁻²²` there is no scale at which to worry about it, where at 64 bits
+`3 × 10⁻⁴` at 10⁸ files was a real number.
 
 Detecting one anyway was built and then removed, and the reason is worth recording so it is not
 rebuilt. The argument for it was never the birthday bound; it was that a *derivation* bug — hashing
@@ -349,16 +348,3 @@ looks like any other new build, so every upgrade would ask for a rebuild.
 
 **A second view for the data files.** An `extension`/`datatype` predicate is short enough not to
 earn a view that could drift from `all_files`' concept expressions.
-
-## Open Issues
-
-- [#137](https://github.com/psadil/bidslake/issues/137): a same-shape narrower run silently strips
-  concept columns off `all_files`.
-- [#135](https://github.com/psadil/bidslake/issues/135): a row keyed by an entity can outlive its
-  line in the file.
-- [#138](https://github.com/psadil/bidslake/issues/138): extending the foreign key to the 21 per-row
-  tables.
-- [#139](https://github.com/psadil/bidslake/issues/139): nothing enforces that a file's subject is a
-  subject the dataset has.
-- [#140](https://github.com/psadil/bidslake/issues/140): a catalog made without `projected` refuses
-  the runs that need it.

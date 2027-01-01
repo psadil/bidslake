@@ -195,8 +195,3 @@ rules match many files, and that is still a hardcoded match on table name in
 
 **Loosening the metaschema in memory.** The same authorship problem from the other side: it would
 let an overlay declare constructs BIDS has not adopted.
-
-## Open Issues
-
-- [#121](https://github.com/psadil/bidslake/issues/121): should an adapter relax `.bidsignore` by
-  itself?

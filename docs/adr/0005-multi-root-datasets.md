@@ -151,8 +151,3 @@ always-partial answer to "where does this dataset live" — the ambiguity the re
 **Refusing a second root under an asserted `--dataset-id` whose description disagrees.** A user
 naming the dataset makes a claim the catalog has no standing to overrule, so a mistyped flag merges
 two datasets, and the disagreement is warned about rather than enforced.
-
-## Open Issues
-
-- [#136](https://github.com/psadil/bidslake/issues/136): no verb removes a root from a dataset or
-  splits a merged one.

@@ -15,8 +15,8 @@ Copy this file to `NNNN-slug.md` and delete these comments as you fill each sect
 Three rules the whole set follows:
 
 1. Write it as a description of how the system works NOW. No dated amendments, no
-   "superseded by", no "this used to...", no commit SHAs, no tracker ids outside Open Issues.
-   When a decision changes, rewrite the record — git is the history.
+   "superseded by", no "this used to...", no commit SHAs, no tracker ids. When a decision
+   changes, rewrite the record — git is the history.
 2. Motivation is why the existing state is inadequate, including why the mechanisms that
    already exist do not cover the case. Rationale is why THIS design rather than another,
    with the evidence. Putting an argument about an existing mechanism's insufficiency into
@@ -28,6 +28,9 @@ Do NOT add a "Reference Implementation" section. PEP has one because a PEP may d
 not yet built; these records describe a working system, so the whole document is about the
 implementation. An inventory of file paths and function names is a list nothing verifies, stale at
 the first rename. Name a symbol inline, in the sentence that needs it, or not at all.
+
+Do NOT add an "Open Issues" section either. PEP has one for questions that are still under
+discussion; here those are GitHub issues, and a record holds only what is settled.
 
 Omit a section entirely rather than writing "None." Drop `Requires:` if nothing applies.
 -->
@@ -70,10 +73,3 @@ the reason.
 -->
 
 **The rejected option.** Why it lost.
-
-## Open Issues
-
-<!--
-Genuinely unresolved design questions, one line each, linking the GitHub issue that has the
-details. Delete the section if there are none.
--->

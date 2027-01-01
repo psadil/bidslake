@@ -5,14 +5,16 @@ something and need to know what a constraint is protecting.
 
 Each follows the [PEP 12](https://peps.python.org/pep-0012/) template, reduced to the sections
 that carry weight for a design record: Abstract, Motivation, Rationale, Specification, Backwards
-Compatibility, Rejected Ideas, Open Issues. The last has one line per question, linking the GitHub
-issue where it is discussed. Start a new record from [`template.md`](template.md).
+Compatibility, Rejected Ideas. Start a new one from [`template.md`](template.md).
 
 PEP's *Reference Implementation* section is deliberately not among them. It exists to record
 whether a proposal has been built yet; a record here describes a system that already works, so
 the whole document is about the implementation. An inventory of the functions involved would only
 be a list nothing verifies, going stale at the first rename. Where a specific symbol is load-bearing
 the record names it inline, in the sentence that needs it.
+
+PEP's *Open Issues* section is not among them either. A record holds what is settled, and a question
+that is still open is a GitHub issue.
 
 ## Two conventions worth knowing before you read
 

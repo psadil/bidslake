@@ -142,10 +142,10 @@ parcellations (`.dlabel.nii`), so that a map and its parcellation have the same 
 
 **In bidslake, a mapping cannot compose a label.** It states a label whole, as a literal, or copies
 one piece of the path, as a capture. BEP-043 can also build a value from several captures, which
-bidslake does not support yet (*Open Issues*). So nothing joins `_MSMAll` and `_hp2000_clean` into
-one `desc`, and nothing makes `91k` of `32k`. Each such case is a mapping of its own, and `hcp` has
-433 where `freesurfer` has 44. That is cheap. In a release build the set compiles in 22 ms and
-labels a path in about 2 µs, measured over the 49,577 files of two Young Adult subjects.
+bidslake does not support. So nothing joins `_MSMAll` and `_hp2000_clean` into one `desc`, and
+nothing makes `91k` of `32k`. Each such case is a mapping of its own, and `hcp` has 433 where
+`freesurfer` has 44. That is cheap. In a release build the set compiles in 22 ms and labels a path
+in about 2 µs, measured over the 49,577 files of two Young Adult subjects.
 
 **Two of its entities are new to the overlays, and neither is an invention.** The contrast and the
 statistic are all that tells the maps of a second-level FEAT analysis apart. nilearn puts both in
@@ -605,8 +605,8 @@ Projection and the concepts derived from it stay in one relation
 
 **Rebuilding the registry in place instead of refusing a widening run.** It would lift the
 constraint entirely, and nothing here settles against it: the registry's shape belongs to
-[ADR 0006](0006-file-registry.md), which carries the rebuild as an open issue. What this record
-settles is that configuring an adapter does not attempt it.
+[ADR 0006](0006-file-registry.md). What this record settles is that configuring an adapter does not
+attempt it.
 
 **`$schema` fields on the artifacts.** The URIs are unhosted, so they help no IDE, and the BIDS
 metaschema's top-level `additionalProperties: false` forbids one on an overlay anyway.
@@ -646,19 +646,3 @@ lines in `validate_round_trip`, and the round trip would then check `desc == {tr
 example. With `desc` carrying a literal there is nothing varying left for the two `classification`
 roles to declare, so it would be a mechanism with no caller; the training-set capture that seemed to
 need it is rejected above.
-
-## Open Issues
-
-- [#122](https://github.com/psadil/bidslake/issues/122): BEP-043 has not settled between PCRE and
-  `{var}`.
-- [#123](https://github.com/psadil/bidslake/issues/123): BEP-043 fills captures into values, and
-  bidslake does not.
-- [#124](https://github.com/psadil/bidslake/issues/124): selecting the file that fills a role has no
-  home.
-- [#118](https://github.com/psadil/bidslake/issues/118): fMRIPrep, MRIQC and QSIPrep have no layout.
-- [#89](https://github.com/psadil/bidslake/issues/89): a broad rule hides the adapters named after
-  it, and nothing says so.
-- [#125](https://github.com/psadil/bidslake/issues/125): a missing entity is reported under the name
-  of one rule, the quietest that survives.
-- [#126](https://github.com/psadil/bidslake/issues/126): a layout used to *produce* a dataset is not
-  recorded as provenance anywhere.

@@ -122,10 +122,3 @@ kilobytes.
 **A different storage substrate.** At tens of GB a single DuckDB file is unremarkable, and no
 substrate addresses what this one does: a terabyte of floats is a terabyte in Parquet too.
 DuckLake's argument here is operational, not about size.
-
-## Open Issues
-
-- [#133](https://github.com/psadil/bidslake/issues/133): the whole-file boundary, `.tsv.gz` →
-  `catalog`, is still crude.
-- [#134](https://github.com/psadil/bidslake/issues/134): a scoped policy reaches `sidecars` only,
-  and records nothing.
