@@ -3,13 +3,14 @@
 //! aborting the insert — an aborted row would take every other field on it with it, and inside the
 //! ingest transaction would poison the whole run.
 //!
-//! A date or time has a place for all but its time zone, which goes to a column of its own.
+//! A date or time has a place for all but its time zone, which goes to a column of its own. A
+//! decimal becomes the 64-bit float closest to it.
 
 mod common;
 
 use bidslake::db::BidsDb;
 use bidslake::schema::{AppliedOverlay, Schema};
-use common::{ingest_as, ingest_into, ingest_with_schema, texts, write};
+use common::{ingest, ingest_as, ingest_into, ingest_with_schema, texts, write};
 use rstest::rstest;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -252,6 +253,37 @@ async fn a_date_or_time_is_stored_as_written(#[case] query: &str) -> anyhow::Res
     let stored: Vec<(&str, String)> = written.into_iter().zip(texts(&db, query)?).collect();
     let expected = DATES_AND_TIMES.map(|(_, text, stored)| (text, stored.to_string()));
     assert_eq!(stored, expected);
+    Ok(())
+}
+
+/// A query can compare a number from a sidecar with one from a TSV, so both have to be read as the
+/// same float. Without `float_roundtrip`, `serde_json` reads this one as `9.015002776235423`.
+#[tokio::test]
+async fn a_decimal_is_stored_as_written() -> anyhow::Result<()> {
+    let dir = TempDir::new()?;
+    write(dir.path(), "sub-01/func/sub-01_task-rest_bold.nii.gz", b"");
+    write(
+        dir.path(),
+        "sub-01/func/sub-01_task-rest_bold.json",
+        br#"{"RecordingDuration": 9.015002776235425, "SliceTiming": [9.015002776235425],
+             "MyField": 9.015002776235425}"#,
+    );
+    write(
+        dir.path(),
+        "participants.tsv",
+        b"participant_id\tage\nsub-01\t9.015002776235425\n",
+    );
+
+    let db = ingest(dir.path()).await?;
+
+    let stored = texts(
+        &db,
+        "SELECT concat_ws(' ', age, RecordingDuration, SliceTiming, s.other_data) \
+         FROM participants, sidecars s",
+    )?;
+    let expected =
+        r#"9.015002776235425 9.015002776235425 [9.015002776235425] {"MyField":9.015002776235425}"#;
+    assert_eq!(stored, [expected]);
     Ok(())
 }
 

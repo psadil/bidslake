@@ -410,6 +410,19 @@ mod tests {
         assert!(is_override(&json!(2), &json!(3)));
     }
 
+    /// Programs write the same number with more or with fewer digits. Without `float_roundtrip`,
+    /// `serde_json` reads these two as different ones.
+    #[test]
+    fn a_number_written_in_two_ways_is_no_override() -> serde_json::Result<()> {
+        let nearer: Value = serde_json::from_str("9.015002776235425")?;
+        let farther: Value = serde_json::from_str("9.0150027762354252")?;
+
+        let overridden = is_override(&nearer, &farther);
+
+        assert!(!overridden);
+        Ok(())
+    }
+
     #[test]
     fn test_matches_sidecar() {
         let mut entities = HashMap::new();
