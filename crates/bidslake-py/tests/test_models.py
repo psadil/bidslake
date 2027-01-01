@@ -14,8 +14,8 @@ from datetime import date, datetime
 import bidslake
 import pytest
 from bidslake._sql import compile_statement
-from bidslake.schema.models import AllFiles, Base, Participants, Scans, Sidecars
-from sqlalchemy import BigInteger, literal, or_, select, text
+from bidslake.schema.models import AllFiles, Base, Events, Participants, Scans, Sidecars
+from sqlalchemy import BigInteger, Float, cast, func, literal, or_, select, text
 
 
 def test_every_catalog_table_has_a_model(lake) -> None:
@@ -149,7 +149,7 @@ def dated_lake(tmp_path_factory: pytest.TempPathFactory, bidslake_cli: Callable[
 def test_a_time_column_is_ordered_against_text(dated_lake, column, condition, expected) -> None:
     """The text is read as a date, as a quoted literal is in plain SQL.
 
-    That takes a bare `?`. After `?::VARCHAR` it is text and nothing else, which DuckDB
+    That takes a bare `$1`. After `$1::VARCHAR` it is text and nothing else, which DuckDB
     compares with a date for equality only.
     """
     later = dated_lake.sql(select(column).where(condition))
@@ -158,14 +158,68 @@ def test_a_time_column_is_ordered_against_text(dated_lake, column, condition, ex
 
 
 def test_a_value_has_the_type_it_is_given(lake) -> None:
-    """Why the dialect drops the cast after text and no other.
+    """Why the dialect keeps the cast after a `BigInteger`.
 
     Each of these numbers is bound as an `INTEGER`, which their product does not fit.
-    `?::BIGINT` is what makes them 64-bit.
+    `$1::BIGINT` is what makes them 64-bit.
     """
     product = lake.sql(select(literal(4, BigInteger) * 1024 * 1024 * 1024))
 
     assert product.item() == 4 * 1024**3
+
+
+# -- a statement against the same query in plain SQL --------------------------
+
+MEAN_AGE = select(func.avg(Participants.age)).scalar_subquery()
+SD_AGE = select(func.stddev(Participants.age)).scalar_subquery()
+TEN_SECONDS = func.floor(Events.onset / 10)
+
+
+@pytest.mark.parametrize(
+    ("stmt", "sql"),
+    [
+        pytest.param(
+            select(60 / Sidecars.RepetitionTime).order_by(Sidecars.RepetitionTime),
+            'SELECT 60 / "RepetitionTime" FROM sidecars ORDER BY "RepetitionTime"',
+            id="division by a float",
+        ),
+        pytest.param(
+            select((Participants.age - MEAN_AGE) / SD_AGE).order_by(Participants.age),
+            """SELECT (age - (SELECT avg(age) FROM participants))
+                    / (SELECT stddev(age) FROM participants)
+               FROM participants ORDER BY age""",
+            id="division by a subquery",
+        ),
+        pytest.param(
+            select(
+                literal(5) // 2,
+                literal(1798000000123456999) // 1000,
+                literal(5.5) // 2,
+                literal(5) // 0.8,
+            ),
+            "SELECT 5 // 2, 1798000000123456999 // 1000, floor(5.5 / 2), floor(5 / 0.8)",
+            id="floor division",
+        ),
+        pytest.param(select(cast(literal(0.1), Float)), "SELECT 0.1::DOUBLE", id="cast to a float"),
+        pytest.param(
+            select(func.count()).where(Sidecars.RepetitionTime.in_([2, 0.8])),
+            'SELECT count(*) FROM sidecars WHERE "RepetitionTime" IN (2, 0.8)',
+            id="list of a whole number and a fraction",
+        ),
+        pytest.param(
+            select(TEN_SECONDS, func.count()).group_by(TEN_SECONDS).order_by(TEN_SECONDS),
+            "SELECT floor(onset / 10) AS bin, count(*) FROM events GROUP BY bin ORDER BY bin",
+            id="repeated expression",
+        ),
+    ],
+)
+def test_a_statement_computes_what_plain_sql_does(lake, stmt, sql) -> None:
+    """The statement is written for PostgreSQL, and DuckDB reads some of that differently."""
+    expected = lake.sql(sql)
+
+    computed = lake.sql(stmt)
+
+    assert (computed.dtypes, computed.rows()) == (expected.dtypes, expected.rows())
 
 
 # -- compilation, which happens without a database ---------------------------
@@ -183,13 +237,13 @@ def three_equalities():
 def test_one_placeholder_per_bound_value(three_equalities) -> None:
     sql, _ = three_equalities
 
-    assert sql.count("?") == 3
+    assert sql.count("$") == 3
 
 
 def test_params_follow_the_placeholders_not_dict_order(three_equalities) -> None:
     """A compiled statement's params come back as a dict.
 
-    Pairing them in any order but `positiontup` binds the wrong value to the wrong `?`,
+    Pairing them in any order but `positiontup` binds the wrong value to the wrong `$n`,
     silently.
     """
     _, params = three_equalities
@@ -234,7 +288,7 @@ def test_an_expanding_param_is_expanded(compiled_in_clause) -> None:
 def test_an_in_clause_gets_one_placeholder_per_value(compiled_in_clause) -> None:
     sql, _ = compiled_in_clause
 
-    assert sql.count("?") == 2
+    assert sql.count("$") == 2
 
 
 def test_an_in_clause_binds_a_flat_list(compiled_in_clause) -> None:
@@ -263,7 +317,7 @@ def test_an_empty_expanding_param_is_expanded(compiled_empty_in_clause) -> None:
 def test_an_empty_in_clause_binds_nothing(compiled_empty_in_clause) -> None:
     sql, params = compiled_empty_in_clause
 
-    assert (sql.count("?"), params) == (0, [])
+    assert (sql.count("$"), params) == (0, [])
 
 
 def test_in_clause_matches_the_same_rows_as_get(lake) -> None:
