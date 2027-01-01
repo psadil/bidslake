@@ -583,8 +583,8 @@ impl Schema {
             // The fate of a file bidslake tried to *read*, absorbed from the former
             // `tabular_files` table: `ingested` (its rows are in a data table), `on_disk` (a
             // compressed recording deliberately left as a file), `skipped` (a tabular file
-            // the schema does not describe) or `failed` (a batch insert errored, so this run
-            // stored none of its rows). NULL for a file there was never any reading to
+            // the schema does not describe) or `failed` (it could not be read or inserted, so
+            // this run stored none of its rows). NULL for a file there was never any reading to
             // report on — an image, say, has no reading to record.
             "status TEXT".to_string(),
             // What the walk observed about the file itself, as opposed to what its name or

@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 const FALLBACK_REGION: &str = "us-east-1";
 
 /// A header read of an object larger than this waits for the other large ones (see
-/// `S3FileSystem::read_head`).
+/// `S3FileSystem::read_first_line`).
 const LARGE_OBJECT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// How many objects S3 names in one answer to a listing.
@@ -212,7 +212,7 @@ impl S3FileSystem {
     /// the error comes from here rather than from the middle of an ingest.
     ///
     /// **Shared instance state.** This also creates a secret scoped to the root and turns on
-    /// the instance's HTTP metadata cache (see [`BidsFileSystem::read_head`]). Both are
+    /// the instance's HTTP metadata cache (see [`BidsFileSystem::read_first_line`]). Both are
     /// instance-wide. The cache stays on for the rest of the instance's life, so it applies to
     /// anything else that instance reads.
     ///
@@ -388,16 +388,13 @@ impl BidsFileSystem for S3FileSystem {
             );
             let bytes = self
                 .objects
-                .run(move |conn| read_object(conn, &source, usize::MAX))
+                .run(move |conn| read_object(conn, &source, |bytes| bytes))
                 .await
                 .with_context(|| format!("read {url}"))?;
             String::from_utf8(bytes).with_context(|| format!("{url} is not valid UTF-8"))
         })
     }
 
-    /// The first `max_bytes` of the object, decoded lossily: byte for byte what a ranged GET
-    /// of `bytes=0-(max_bytes-1)` returned.
-    ///
     /// The whole object is fetched, because httpfs has no ranged read of a chosen length. It
     /// costs nothing extra: the tabular `read_csv` needs the object's size and that body
     /// anyway. The HTTP metadata cache holds the one and the external file cache the other, so
@@ -408,13 +405,12 @@ impl BidsFileSystem for S3FileSystem {
     /// it still had that size: the end of a longer one is missing, and the read of a shorter one
     /// fails.
     ///
-    /// The fetched body is held in memory until it is sliced. Objects over 16 MiB, and those of
-    /// unknown size, therefore take turns, so `--read-concurrency` large TSVs cannot all be in
-    /// memory at once.
-    fn read_head(
+    /// The fetched body is held in memory until its first line is copied. Objects over 16 MiB, and
+    /// those of unknown size, therefore take turns, so `--read-concurrency` large TSVs cannot all
+    /// be in memory at once.
+    fn read_first_line(
         &self,
         path: &Path,
-        max_bytes: usize,
         stat: Option<FileStat>,
     ) -> BoxFuture<'_, Result<String>> {
         let url = self.url(path);
@@ -428,14 +424,12 @@ impl BidsFileSystem for S3FileSystem {
             } else {
                 None
             };
-            let head = self
+            let line = self
                 .objects
-                .run(move |conn| read_object(conn, &source, max_bytes))
+                .run(move |conn| read_object(conn, &source, first_line))
                 .await
                 .with_context(|| format!("read {url}"))?;
-            // The slice can split a multi-byte character at its end. Lossy decoding is fine,
-            // because only complete leading lines (the header) are used.
-            Ok(String::from_utf8_lossy(&head).into_owned())
+            Ok(String::from_utf8_lossy(&line).into_owned())
         })
     }
 
@@ -601,17 +595,28 @@ pub(crate) fn with_stat(url: &str, stat: FileStat) -> String {
     )
 }
 
-/// The first `limit` bytes of the object that `source` tells `read_blob` to read.
+/// What `part` takes of the object that `source` tells `read_blob` to read.
 ///
-/// DuckDB fetches the whole object either way. `limit` only bounds what is copied out of its
-/// result, which is why the slice is taken from the borrowed blob.
-fn read_object(conn: &duckdb::Connection, source: &str, limit: usize) -> Result<Vec<u8>> {
+/// DuckDB fetches the whole object either way. `part` only bounds what is copied out of its
+/// result, which is why it is given the borrowed blob.
+fn read_object(
+    conn: &duckdb::Connection,
+    source: &str,
+    part: fn(&[u8]) -> &[u8],
+) -> Result<Vec<u8>> {
     let sql = format!("SELECT content FROM read_blob({source})");
-    let bytes = conn.query_row(&sql, [], |row| {
-        let bytes = row.get_ref(0)?.as_blob()?;
-        Ok(bytes[..limit.min(bytes.len())].to_vec())
-    })?;
+    let bytes = conn.query_row(
+        &sql,
+        [],
+        |row| Ok(part(row.get_ref(0)?.as_blob()?).to_vec()),
+    )?;
     Ok(bytes)
+}
+
+/// The first line of `bytes`, without its line ending.
+fn first_line(bytes: &[u8]) -> &[u8] {
+    let mut lines = bytes.split(|byte| matches!(byte, b'\n' | b'\r'));
+    lines.next().unwrap_or_default()
 }
 
 /// A connection to a new DuckDB instance that can list what is under `root`.
@@ -764,6 +769,7 @@ fn sql_string(s: &str) -> String {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use rstest::rstest;
 
     #[test]
     fn sql_string_escapes_quotes() {
@@ -933,5 +939,14 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[rstest]
+    #[case(b"a\tb\n1\t2\n")]
+    #[case(b"a\tb\r\n1\t2\r\n")]
+    #[case(b"a\tb\r1\t2\r")]
+    #[case(b"a\tb")]
+    fn a_line_stops_at_any_line_ending(#[case] object: &[u8]) {
+        assert_eq!(first_line(object), b"a\tb");
     }
 }

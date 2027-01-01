@@ -55,7 +55,7 @@ use anyhow::{Context, Result};
 use bids_core::entities::read_entities;
 use bids_core::filetree::FileTree;
 use bids_schema::term_map::{FileFacts, TermMap, filename_extension};
-use duckdb::Connection;
+use duckdb::{Connection, OptionalExt as _};
 use futures::stream::StreamExt as _;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde_json::Value;
@@ -339,8 +339,8 @@ struct Collected {
     /// network filesystem. (TSV bodies are read by DuckDB, not here — only their
     /// headers are prefetched, into `tabular_header`.)
     content_cache: HashMap<String, String>,
-    /// Prefetched TSV headers (rel path → the header's column names), same rationale.
-    tabular_header: HashMap<String, Option<Vec<String>>>,
+    /// Prefetched TSV headers (rel path → what [`BidsParser::read_headers`] finds), same rationale.
+    tabular_header: HashMap<String, Option<Result<Vec<String>>>>,
     /// The other files that an adapter's reader wants with the one it reads, by the latter's path:
     /// those of its [`siblings`](ContentReader::siblings) that the walk found. Their bodies are
     /// prefetched like any other.
@@ -828,8 +828,9 @@ impl BidsParser {
     fn configure_s3_httpfs(&self) -> Result<()> {
         if let Some(cfg) = &self.s3_httpfs {
             crate::s3::configure_httpfs(&self.validator, cfg)?;
-            // This connection reads a file once, unless another one in its batch cannot be read.
-            // So keeping the contents would be of little use.
+            // This connection reads a file once, unless another one in its batch cannot be read, or
+            // a recording has one column more than names. So keeping the contents would be of
+            // little use.
             self.validator
                 .execute_batch("SET GLOBAL enable_external_file_cache = false;")
                 .context("turn off the preflight connection's cache of remote files")?;
@@ -837,18 +838,25 @@ impl BidsParser {
         Ok(())
     }
 
-    /// Whether DuckDB can read this `read_csv(...)` call — tested on the throwaway
-    /// [`Self::validator`] connection so a parse error can't poison the main ingest
-    /// transaction. A readable-but-empty file returns `true` (it just yields no
-    /// rows); an unreadable one (bad gzip, malformed) returns `false`.
+    /// The first `line` that DuckDB reads in this [`csv_file`](Self::csv_file) and for which
+    /// `condition` is true, if there is one. It is read on the throwaway [`Self::validator`]
+    /// connection, so that a file that DuckDB cannot open can't poison the main ingest transaction.
+    ///
+    /// The line comes whole, as the `matrix` engine reads it (`non_poisoning_read_flags_lines!`),
+    /// except that a `#` starts no comment and `n/a` is not NULL.
     ///
     /// `LIMIT 1` lets a streaming read stop at its first row, so this vouches for one file's
     /// opening, not for every file in a list: see [`Self::preflight_whole_read`].
-    fn read_csv_ok(&self, read_csv_from: &str) -> bool {
-        let sql = format!("SELECT 1 FROM {read_csv_from} LIMIT 1");
+    fn first_csv_line(&self, file: &str, condition: &str) -> duckdb::Result<Option<String>> {
+        let sql = format!(
+            "SELECT line FROM read_csv([{file}], header=false, auto_detect=false, \
+             columns={{'line': 'VARCHAR'}}, delim='\\x1e', quote='', escape='', \
+             strict_mode=false, ignore_errors=true, hive_partitioning=false, parallel=false) \
+             WHERE {condition} LIMIT 1"
+        );
         self.validator
-            .prepare(&sql)
-            .is_ok_and(|mut stmt| stmt.query([]).is_ok())
+            .query_row(&sql, [], |row| row.get(0))
+            .optional()
     }
 
     /// Read every row of this `read_csv(...)` call on the throwaway [`Self::validator`]
@@ -857,7 +865,7 @@ impl BidsParser {
     /// the fallback's warning reports.
     ///
     /// `count(*)` has to consume every row, so every file in the read is opened and read to its
-    /// end. [`Self::read_csv_ok`]'s `LIMIT 1` can stop at the first row, and a multi-file read
+    /// end. [`Self::first_csv_line`]'s `LIMIT 1` can stop at the first row, and a multi-file read
     /// yields rows from whichever files it opens first. The ordered read's `MATERIALIZED` CTE
     /// does not change that: DuckDB 2.0.1 streams it rather than finishing it before `LIMIT`
     /// applies. Measured on `.par` files, with the 50th of 60 unreadable, a `LIMIT 1` probe of
@@ -1147,7 +1155,7 @@ impl BidsParser {
     /// Per-file trouble is a warning on stderr, never an error: an unparseable
     /// `dataset_description.json`, a TSV that `read_csv` cannot open, a content reader that
     /// fails, a file that disappeared between the walk and the read. Where the catalog can say
-    /// so it does — a failed tabular batch, or a `matrix` file DuckDB cannot read, leaves
+    /// so it does — a failed tabular batch, or a tabular file that cannot be read, leaves
     /// `status = 'failed'` on those rows — and the run carries on. What *does* return `Err` is
     /// the small set of writes every other table depends on: the file registry, the file
     /// associations, the gradient payloads, plus a dataset id that cannot be resolved
@@ -1507,7 +1515,7 @@ impl BidsParser {
         }
 
         // Concurrently prefetch the file contents the serial pass will read —
-        // JSON sidecars (full) and TSV headers (first 64 KiB). On a network
+        // JSON sidecars (full) and TSV headers (first line). On a network
         // filesystem these are per-file round-trips; reading them with bounded
         // concurrency overlaps the latency instead of paying it one file at a time.
         // Warm local disk sees a negligible change.
@@ -2037,19 +2045,17 @@ impl BidsParser {
         self.part.tabular_header = headers;
     }
 
-    /// The column names in the header of each of these TSVs, by its path. They are read side by
-    /// side. `None` is for a file that has no header, or that cannot be read.
+    /// The column names in the header of each of these TSVs, by its path, or the error if it cannot
+    /// be read. They are read side by side. `None` is for a file that has no header.
     async fn read_headers(
         &self,
         files: Vec<(String, Option<FileStat>)>,
-    ) -> HashMap<String, Option<Vec<String>>> {
+    ) -> HashMap<String, Option<Result<Vec<String>>>> {
         timing::count(Counter::HeadsRead, files.len() as u64);
         futures::stream::iter(files)
             .map(|(path, stat)| async move {
-                let head = self.fs.read_head(Path::new(&path), 64 * 1024, stat).await;
-                let header = head
-                    .ok()
-                    .and_then(|c| tsv_header_from_line(c.split('\n').next().unwrap_or("")));
+                let line = self.fs.read_first_line(Path::new(&path), stat).await;
+                let header = line.map(|line| tsv_header_from_line(&line)).transpose();
                 (path, header)
             })
             .buffer_unordered(crate::concurrency::data())
@@ -2058,7 +2064,7 @@ impl BidsParser {
     }
 
     /// What [`Self::read_headers`] finds in one file of the part.
-    async fn read_header(&self, rel_path: &str) -> Option<Vec<String>> {
+    async fn read_header(&self, rel_path: &str) -> Option<Result<Vec<String>>> {
         let stat = self.part.file_stats.get(rel_path).copied();
         let mut read = self.read_headers(vec![(rel_path.to_string(), stat)]).await;
         read.remove(rel_path).flatten()
@@ -2895,12 +2901,19 @@ impl BidsParser {
             Some(header) => header,
             None => self.read_header(rel_path).await,
         };
-        // An unreadable or column-less file contributes no rows, but is still recorded, so the
-        // tabular-coverage invariant holds.
-        if let Some(columns) = header {
-            self.part
+        match header {
+            Some(Ok(columns)) => self
+                .part
                 .pending_tabular
-                .push(PendingTabular { columns, ..file });
+                .push(PendingTabular { columns, ..file }),
+            // It has no rows.
+            None => {}
+            Some(Err(e)) => {
+                eprintln!("Warning: cannot read {rel_path}: {e:#}");
+                self.part
+                    .walk_status
+                    .insert(rel_path.to_string(), TabularStatus::Failed);
+            }
         }
         Ok(())
     }
@@ -2943,13 +2956,19 @@ impl BidsParser {
         };
         let _process = timing::scope(Phase::Process);
         let _t = timing::scope(Phase::TabularReadCsv);
-        let with_header: Vec<PendingTabular> = keyed
-            .into_iter()
-            .filter_map(|(file, _)| {
-                let columns = headers.remove(&file.rel_path).flatten()?;
-                Some(PendingTabular { columns, ..file })
-            })
-            .collect();
+        let (mut with_header, mut failed) = (Vec::new(), Vec::new());
+        for (file, _) in keyed {
+            match headers.remove(&file.rel_path).flatten() {
+                Some(Ok(columns)) => with_header.push(PendingTabular { columns, ..file }),
+                // It has no rows.
+                None => {}
+                Some(Err(e)) => {
+                    eprintln!("Warning: cannot read {}: {e:#}", file.rel_path);
+                    failed.push(self.file_key(dataset_id, &file.rel_path));
+                }
+            }
+        }
+        db.record_file_statuses(&failed, TabularStatus::Failed)?;
         self.flush_tabular(db, dataset_id, &with_header)
     }
 
@@ -3299,23 +3318,23 @@ impl BidsParser {
         // The registry has all of them as `ingested`. Those that are not are collected and
         // recorded at the end, for the reason `record_file_statuses` documents: the update scans
         // `file_registry`, so issuing one per recording costs `recordings × registry_rows`.
-        let mut skipped: Vec<Uuid> = Vec::new();
+        let (mut skipped, mut failed) = (Vec::new(), Vec::new());
         for rec in &self.part.pending_recordings {
-            let table = self
-                .ingest_recording(db, rec, &index)
-                .await
-                .unwrap_or_else(|e| {
+            let file_key = self.file_key(&rec.dataset_id, &rec.rel_path);
+            match self.ingest_recording(db, rec, &index).await {
+                Ok(TabularStatus::Skipped) => skipped.push(file_key),
+                Ok(_) => {}
+                Err(e) => {
                     eprintln!(
                         "Warning: failed to ingest recording {}: {}",
                         rec.rel_path, e
                     );
-                    None
-                });
-            if table.is_none() {
-                skipped.push(self.file_key(&rec.dataset_id, &rec.rel_path));
+                    failed.push(file_key);
+                }
             }
         }
-        db.record_file_statuses(&skipped, TabularStatus::Skipped)
+        db.record_file_statuses(&skipped, TabularStatus::Skipped)?;
+        db.record_file_statuses(&failed, TabularStatus::Failed)
     }
 
     /// The file `rel_path`, as an entry of the list that `read_csv` is given. `source` is its path or
@@ -3331,17 +3350,17 @@ impl BidsParser {
         }
     }
 
-    /// Ingest one headerless recording. Returns `(table, rows)`, or `(None, 0)` if
-    /// its column names could not be resolved (so it is recorded as skipped).
+    /// Ingest one headerless recording. It is skipped if its column names could not be resolved,
+    /// and an error if there are not as many of them as it has columns.
     async fn ingest_recording(
         &self,
         db: &BidsDb,
         rec: &PendingRecording,
         index: &SidecarIndex<'_>,
-    ) -> Result<Option<String>> {
+    ) -> Result<TabularStatus> {
         // Suffix → target table, from the schema-derived recording set.
         let Some(recording_spec) = self.schema.recordings().get(rec.suffix.as_str()) else {
-            return Ok(None);
+            return Ok(TabularStatus::Skipped);
         };
         let table = recording_spec.table.as_str();
         // Typed columns if the schema declares any for this table (`physio`,
@@ -3350,12 +3369,12 @@ impl BidsParser {
 
         // Column names, in file order: from the associated channels file (motion) or
         // the merged sidecar `Columns` (physio/stim/physioevents).
-        let colnames = match recording_spec.names {
-            ColumnNames::Channels => self.channel_columns(db, rec)?,
-            ColumnNames::Sidecar => self.sidecar_columns(rec, index),
+        let (colnames, named_by) = match recording_spec.names {
+            ColumnNames::Channels => (self.channel_columns(db, rec)?, "its channels.tsv"),
+            ColumnNames::Sidecar => (self.sidecar_columns(rec, index), "`Columns` in its sidecar"),
         };
         if colnames.is_empty() {
-            return Ok(None); // headerless file with no column names → skip
+            return Ok(TabularStatus::Skipped); // headerless file with no column names → skip
         }
 
         let source = self.fs.read_csv_source(Path::new(&rec.rel_path)).await?;
@@ -3395,13 +3414,20 @@ impl BidsParser {
             cols.struct_fields()
         );
 
-        // Pre-flight on the validator connection: many recordings are non-gzip
-        // git-annex placeholders whose read errors would otherwise poison the
-        // transaction. A readable-but-empty file passes and simply yields 0 rows.
+        // The insert would not complain about a wrong number of names: DuckDB fills the columns
+        // that are missing with NULL, and drops those that have no name.
         let file = self.csv_file(&rec.rel_path, &source);
-        let read_from = format!("read_csv([{file}], {read_opts})");
-        if !self.read_csv_ok(&read_from) {
-            return Ok(Some(table.to_string()));
+        if let Some(line) = self.first_csv_line(&file, "line <> ''")? {
+            let (names, columns) = (colnames.len(), line.split('\t').count());
+            // Some programs end each line in a tab. A column that only begins without a value looks
+            // the same in the first line.
+            let has_value = format!("split_part(line, '\t', {columns}) <> ''");
+            let fits = columns == names
+                || (columns == names + 1 && self.first_csv_line(&file, &has_value)?.is_none());
+            anyhow::ensure!(
+                fits,
+                "it has {columns} column(s), but {names} name(s) could be read from {named_by}"
+            );
         }
 
         // Recordings are positional (row N is sample N), so preserve line order.
@@ -3419,16 +3445,8 @@ impl BidsParser {
         if !store_undeclared {
             db.record_undeclared_columns(&spec.table, &undeclared)?;
         }
-        match db.conn.execute(&sql, []) {
-            Ok(_) => Ok(Some(table.to_string())),
-            Err(e) => {
-                eprintln!(
-                    "Warning: failed to ingest recording {}: {}",
-                    rec.rel_path, e
-                );
-                Ok(Some(table.to_string()))
-            }
-        }
+        db.conn.execute(&sql, [])?;
+        Ok(TabularStatus::Ingested)
     }
 
     /// Ingest one headerless, whitespace-delimited matrix — the ingestion schema's `matrix`
@@ -4627,16 +4645,16 @@ fn matrix_batch_sql(
     )
 }
 
-/// Parse a TSV file's header from its first line, read in Rust (via
-/// [`BidsFileSystem::read_head`]), into the file's own column names.
+/// Parse a TSV file's header, read in Rust (via [`BidsFileSystem::read_first_line`]), into the
+/// file's own column names.
 ///
 /// Read here rather than asked of DuckDB because the header is what files are *grouped by*,
 /// so it is needed before any `read_csv` runs — and once known it is declared to `read_csv`
 /// outright, which is what lets the batch skip the dialect sniffer entirely.
 ///
-/// The names are the line without its line ending (`\n` or `\r\n`) or a leading UTF-8 BOM,
-/// split on the fixed tab. Batches key on them (see [`BidsParser::flush_tabular`]), the read
-/// declares them (see [`ReadColumns`]), and the schema's columns are matched against them.
+/// The names are the line without a leading UTF-8 BOM, split on the fixed tab. Batches key on
+/// them (see [`BidsParser::flush_tabular`]), the read declares them (see [`ReadColumns`]), and the
+/// schema's columns are matched against them.
 ///
 /// So two files whose headers name the same columns share a batch even when one ends its
 /// lines in CRLF and the other in LF, or only one starts with a BOM. A declared read takes
@@ -4647,11 +4665,8 @@ fn matrix_batch_sql(
 /// dataset's ingest. `xeeg_mixed_line_endings_batch_correctly` in `tests/tabular_row_order.rs`
 /// guards that case, and those files now share a batch.
 ///
-/// Accepts the line with or without a trailing newline, so it serves both the
-/// local and remote header reads. `None` if the header is empty.
+/// `None` if the header is empty.
 fn tsv_header_from_line(line: &str) -> Option<Vec<String>> {
-    let line = line.strip_suffix('\n').unwrap_or(line);
-    let line = line.strip_suffix('\r').unwrap_or(line);
     let line = line.strip_prefix('\u{feff}').unwrap_or(line);
     if line.is_empty() {
         return None;
@@ -5225,24 +5240,13 @@ mod tests {
     }
 
     /// A header's column names are its batch key (`BidsParser::flush_tabular`), so a header
-    /// parses to the same names whatever its line ending, and whether or not it starts with a
-    /// BOM: one declared `read_csv` reads such files alike. Keyed on the raw line, each variant
-    /// took a batch of its own (psadil/bidslake#56). The callers pass the text before the first
-    /// `\n`, so a CRLF header arrives ending in `\r`.
+    /// parses to the same names whether or not it starts with a BOM: one declared `read_csv` reads
+    /// such files alike.
     #[rstest]
-    #[case::lf("onset\tnote", &["onset", "note"])]
-    #[case::crlf("onset\tnote\r", &["onset", "note"])]
-    #[case::bom_lf("\u{feff}onset\tnote", &["onset", "note"])]
-    #[case::bom_crlf("\u{feff}onset\tnote\r", &["onset", "note"])]
-    #[case::lf_line("onset\tnote\n", &["onset", "note"])]
-    #[case::crlf_line("onset\tnote\r\n", &["onset", "note"])]
-    // A trailing tab's empty name stays empty under CRLF, rather than becoming `\r`.
-    #[case::trailing_tab_lf("onset\t", &["onset", ""])]
-    #[case::trailing_tab_crlf("onset\t\r", &["onset", ""])]
-    fn a_header_names_its_columns_whatever_its_line_ending(
-        #[case] line: &str,
-        #[case] names: &[&str],
-    ) {
+    #[case::plain("onset\tnote", &["onset", "note"])]
+    #[case::bom("\u{feff}onset\tnote", &["onset", "note"])]
+    #[case::trailing_tab("onset\t", &["onset", ""])]
+    fn a_header_names_its_columns(#[case] line: &str, #[case] names: &[&str]) {
         assert_eq!(super::tsv_header_from_line(line), Some(header(names)));
     }
 

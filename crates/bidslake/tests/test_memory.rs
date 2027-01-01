@@ -81,6 +81,14 @@ impl BidsFileSystem for Names {
         })
     }
 
+    fn read_first_line(
+        &self,
+        path: &Path,
+        _: Option<FileStat>,
+    ) -> BoxFuture<'_, anyhow::Result<String>> {
+        self.read_to_string(path)
+    }
+
     fn read_csv_source(&self, path: &Path) -> BoxFuture<'_, anyhow::Result<String>> {
         let source = path.display().to_string();
         Box::pin(async { Ok(source) })

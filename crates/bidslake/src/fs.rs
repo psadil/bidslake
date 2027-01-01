@@ -114,25 +114,15 @@ pub trait BidsFileSystem: Send + Sync {
     /// Read file content as string
     fn read_to_string(&self, path: &Path) -> BoxFuture<'_, Result<String>>;
 
-    /// Read up to `max_bytes` from the start of a file: enough for a header line. The
-    /// default reads the entire file. [`LocalFileSystem`] stops at `max_bytes`, or earlier
-    /// once it has a whole line. The S3 backend fetches the whole object and returns its
-    /// first `max_bytes`: DuckDB's external file cache then answers that TSV's `read_csv`,
-    /// so the full fetch saves a second request rather than costing one.
+    /// Read the first line of a file, up to its line ending: `\n`, `\r\n` or a bare `\r`. What is
+    /// not UTF-8 in it is replaced. The S3 backend fetches the whole object: DuckDB's external file
+    /// cache then answers that TSV's `read_csv`, so the full fetch saves a second request rather
+    /// than costing one.
     ///
     /// `stat` is what [`Self::stat_many`] said of the file, if it was asked. It saves the S3
     /// backend a request.
-    ///
-    /// The returned prefix may end mid-line and, when it is cut at `max_bytes`, mid-UTF-8.
-    /// Callers must only rely on complete leading lines.
-    fn read_head(
-        &self,
-        path: &Path,
-        _max_bytes: usize,
-        _stat: Option<FileStat>,
-    ) -> BoxFuture<'_, Result<String>> {
-        self.read_to_string(path)
-    }
+    fn read_first_line(&self, path: &Path, stat: Option<FileStat>)
+    -> BoxFuture<'_, Result<String>>;
 
     /// Resolve a dataset-relative path to a source string DuckDB's `read_csv` can
     /// open directly, ready to use verbatim — the canonical absolute local path for
@@ -316,49 +306,24 @@ impl BidsFileSystem for LocalFileSystem {
         })
     }
 
-    fn read_head(
+    fn read_first_line(
         &self,
         path: &Path,
-        max_bytes: usize,
         _stat: Option<FileStat>,
     ) -> BoxFuture<'_, Result<String>> {
-        use tokio::io::AsyncReadExt;
+        use std::io::{BufReader, Read as _};
         let full_path = self.root.join(path);
-        Box::pin(async move {
-            // Read at most `max_bytes` (a header line fits easily) rather than the whole
-            // file, which is the same prefix the S3 backend returns.
-            //
-            // Looped, because `read` is permitted to return fewer bytes than asked for
-            // whenever it likes and does so routinely on a network filesystem. A single call
-            // silently truncated the header line, and the header line is not incidental here:
-            // it is the key the batched tabular ingest groups files by *and* the source of the
-            // column names, so a short read produced a wrong catalog rather than an error.
-            //
-            // `read_buf`-style accumulation rather than `read_to_end`, since the point is to
-            // stop at `max_bytes`. Reading stops early at EOF (`n == 0`).
-            let mut file = tokio::fs::File::open(&full_path)
-                .await
+        let read = move || {
+            let file = std::fs::File::open(&full_path)
                 .with_context(|| format!("opening {}", full_path.display()))?;
-            let mut buf = Vec::with_capacity(max_bytes.min(64 * 1024));
-            let mut chunk = [0u8; 8192];
-            while buf.len() < max_bytes {
-                let want = chunk.len().min(max_bytes - buf.len());
-                let n = file
-                    .read(&mut chunk[..want])
-                    .await
-                    .with_context(|| format!("reading {}", full_path.display()))?;
-                if n == 0 {
-                    break;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                // A complete first line is all any caller relies on, so stop as soon as one
-                // is in hand rather than filling the whole budget.
-                if buf.contains(&b'\n') {
-                    break;
-                }
-            }
-            Ok(String::from_utf8_lossy(&buf).into_owned())
-        })
+            let line = BufReader::new(file)
+                .bytes()
+                .take_while(|byte| !matches!(byte, Ok(b'\n' | b'\r')))
+                .collect::<std::io::Result<Vec<u8>>>()
+                .with_context(|| format!("reading {}", full_path.display()))?;
+            Ok(String::from_utf8_lossy(&line).into_owned())
+        };
+        Box::pin(async move { tokio::task::spawn_blocking(read).await? })
     }
 
     fn read_csv_source(&self, path: &Path) -> BoxFuture<'_, Result<String>> {

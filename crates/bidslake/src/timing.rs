@@ -160,7 +160,7 @@ pub enum Counter {
     Stats,
     /// File bodies read whole, in Rust.
     BodiesRead,
-    /// TSV headers read as a bounded prefix.
+    /// TSV headers read up to their line ending, in Rust.
     HeadsRead,
     /// Data files registered in `scans`.
     ImagingFiles,

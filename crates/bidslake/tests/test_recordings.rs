@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{count, ingest, texts};
+use common::{count, ingest, texts, write};
 use rstest::rstest;
 use std::collections::HashMap;
 use std::fs;
@@ -63,6 +63,7 @@ fn write_motion_tree(root: &Path) {
 #[rstest]
 #[case::plain("dataset")]
 #[case::folder_named_after_a_channel("t_x=99")]
+#[case::folder_named_line("line=99")]
 #[tokio::test]
 async fn a_motion_recording_is_keyed_by_its_channels_file(
     #[case] folder: &str,
@@ -132,6 +133,68 @@ async fn a_recording_without_its_channels_file_is_skipped() -> anyhow::Result<()
          WHERE suffix = 'motion' AND extension = '.tsv' ORDER BY 1",
     )?;
     assert_eq!(recordings, ["imu ingested 3", "optical skipped 0"]);
+    Ok(())
+}
+
+/// A row of the channels file that is not UTF-8 is lost, and every name after it would move one
+/// column to the left. DuckDB fits any number of names to any number of columns, so nothing but the
+/// two counts tells. Most recordings in `bids-examples` hold an empty line or nothing.
+#[rstest]
+#[case::a_channel_is_not_utf8(
+    b"name\tunits\nt_z\tm\nt_x\t\xb5m\nt_y\tm\n",
+    b"1\t2\t3\n",
+    "failed 0"
+)]
+#[case::a_channel_has_no_name(b"name\nt_z\nn/a\nt_y\n", b"1\t2\t3\n", "failed 0")]
+#[case::a_column_is_missing(b"name\nt_z\nt_x\n", b"n/a\n", "failed 0")]
+#[case::two_columns_have_no_name(b"name\nt_z\n", b"1\t2\t\n", "failed 0")]
+#[case::a_column_without_a_name_begins_empty(b"name\nt_z\nt_x\n", b"1\t2\t\n3\t4\t5\n", "failed 0")]
+#[case::some_lines_end_in_a_tab(b"name\nt_z\nt_x\n", b"1\t2\t\n3\t4\n", "ingested 2")]
+#[case::the_last_value_is_empty(b"name\nt_z\nt_x\n", b"1\t\n", "ingested 1")]
+#[case::no_line_is_a_comment(b"name\nt_z\nt_x\n", b"1#\t2\n", "ingested 1")]
+#[case::lines_end_differently(b"name\nt_z\nt_x\n", b"1\t2\r\n3\t4\n", "ingested 2")]
+#[case::a_sample_is_not_utf8(b"name\nt_z\nt_x\n", b"1\t2\n3\t\xb5\n", "ingested 1")]
+#[case::an_empty_line(b"name\nt_z\nt_x\n", b"\n", "ingested 0")]
+#[case::an_empty_file(b"name\nt_z\nt_x\n", b"", "ingested 0")]
+#[tokio::test]
+async fn a_recording_needs_a_name_for_each_column(
+    #[case] channels: &[u8],
+    #[case] samples: &[u8],
+    #[case] expected: &str,
+) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stem = "sub-01/motion/sub-01_task-walk_tracksys-imu";
+    write(dir.path(), &format!("{stem}_channels.tsv"), channels);
+    write(dir.path(), &format!("{stem}_motion.tsv"), samples);
+
+    let db = ingest(dir.path()).await?;
+
+    let recordings = texts(
+        &db,
+        "SELECT concat_ws(' ', status, (SELECT count(*) FROM motion)) FROM all_files \
+         WHERE suffix = 'motion'",
+    )?;
+    assert_eq!(recordings, [expected]);
+    Ok(())
+}
+
+/// The sidecar names the columns of every other recording.
+#[tokio::test]
+async fn a_recording_needs_a_name_for_each_column_in_its_sidecar() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let stem = "sub-01/func/sub-01_task-rest_physio";
+    let sidecar = br#"{"Columns": ["cardiac", "trigger"]}"#;
+    write(dir.path(), &format!("{stem}.json"), sidecar);
+    write(dir.path(), &format!("{stem}.tsv"), b"1\t2\t3\n");
+
+    let db = ingest(dir.path()).await?;
+
+    let recordings = texts(
+        &db,
+        "SELECT concat_ws(' ', status, (SELECT count(*) FROM physio)) FROM all_files \
+         WHERE suffix = 'physio' AND extension = '.tsv'",
+    )?;
+    assert_eq!(recordings, ["failed 0"]);
     Ok(())
 }
 
