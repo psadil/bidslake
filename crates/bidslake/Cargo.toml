@@ -5,7 +5,9 @@ edition.workspace = true
 
 [dependencies]
 clap = { workspace = true }
-duckdb = { workspace = true }
+# Every index needs DuckDB's `json` extension. DuckDB downloads an extension that is not compiled
+# in when it is first used, and a compute node often has no network for that.
+duckdb = { workspace = true, features = ["json"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 anyhow = { workspace = true }

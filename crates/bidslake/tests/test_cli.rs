@@ -203,6 +203,26 @@ fn no_bidsignore_reveals_hidden_overlay_files() {
     );
 }
 
+/// DuckDB downloads an extension that is not compiled in when a query first needs it, and keeps it
+/// in the home folder. A compute node often has no network for that.
+#[test]
+fn an_index_run_downloads_no_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir(&home).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_bidslake"))
+        .args(["index", "-i", "tests/bids-examples/synthetic", "-o"])
+        .arg(dir.path().join("catalog.duckdb"))
+        .env("HOME", &home)
+        .output()
+        .expect("run bidslake");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+}
+
 /// A run without an adapter that an earlier one had says what it removed, table by table. The
 /// meanings of labels belong to no file, so they are counted as labels.
 #[test]
