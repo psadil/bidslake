@@ -14,7 +14,7 @@
 //! - `table_columns`: a `Vec<(col_name, col_type, json_key)>` — the ordered
 //!   columns that ingestion writes to. `json_key` is the key looked up in the
 //!   input JSON row for that column (see [`Schema::insert`]).
-//! - `primary_keys`: the PK columns, used to build the idempotency guard.
+//! - `primary_keys`: the PK columns, used to build the idempotency guard and to replace rows.
 //!
 //! ### Insert-by-`json_key`, with `other_data` overflow
 //!
@@ -396,6 +396,11 @@ impl Schema {
         self.table_columns
             .get(table)
             .map(|fields| fields.iter().map(|(name, _, _)| name.clone()).collect())
+    }
+
+    /// The columns of `table`'s primary key. Empty for a table that has none.
+    pub fn primary_key(&self, table: &str) -> &[String] {
+        self.primary_keys.get(table).map_or(&[], Vec::as_slice)
     }
 
     /// Whether `table` has a dedicated column for the source field `key` — equivalently,

@@ -110,6 +110,34 @@ async fn a_sample_two_roots_describe_is_stored_once() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The row of a participant is what the root indexed last says, and nothing is mixed into it from
+/// another root. A participant that the last root does not list keeps the row of the first.
+#[tokio::test]
+async fn a_participant_two_roots_describe_has_the_row_of_the_last() -> anyhow::Result<()> {
+    let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+    for (root, sub, participants) in [
+        (
+            a.path(),
+            "01",
+            "participant_id\tage\nsub-01\t30\nsub-02\t40\n",
+        ),
+        (b.path(), "02", "participant_id\tsex\nsub-02\tF\n"),
+    ] {
+        shard(root, sub, json!({"Name": "x", "BIDSVersion": "1.11.0"}))?;
+        common::write(root, "participants.tsv", participants.as_bytes());
+    }
+    let db = common::ingest_as(a.path(), "study").await?;
+
+    common::ingest_into(&db, b.path(), "study").await?;
+
+    let rows = common::texts(
+        &db,
+        "SELECT concat_ws(' ', *COLUMNS(*)) FROM participants ORDER BY ALL",
+    )?;
+    assert_eq!(rows, ["study sub-01 30.0", "study sub-02 F"]);
+    Ok(())
+}
+
 /// Two *studies* run through the same pipeline share a `Name` — it is the tool's — but
 /// declare different sources. With the id inferred, bidslake cannot tell a shard from an
 /// unrelated study on the name alone, so it refuses rather than silently merging them, and
