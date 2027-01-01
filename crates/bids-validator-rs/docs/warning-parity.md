@@ -214,9 +214,22 @@ schema's — is open upstream:
 
 ---
 
-## Not in the diff: parts of a name that are not entities with a label
+## Not in the diff: NIfTI headers with too many dimensions
 
 No dataset in `bids-examples` shows this difference, so the tables above do not count it.
+
+A NIfTI image has 1 to 7 dimensions, and its header says how many. If a damaged header says more,
+the reference validator goes on with the first 7 (`loadHeader` in its `src/files/nifti.ts`). It
+reports the number only for an image that must have 3 or 4 dimensions, for example with
+`T1W_FILE_WITH_TOO_MANY_DIMENSIONS` or `BOLD_NOT_4D`. We do not read such a header
+(`load_nifti_header_from_path` in our `src/files/nifti.rs`), so any image gets
+`NIFTI_HEADER_UNREADABLE` instead.
+
+---
+
+## Not in the diff: parts of a name that are not entities with a label
+
+No dataset in `bids-examples` shows this difference either.
 
 BIDS makes a filename of entities, each a key and a value with a hyphen between them, a suffix and
 an extension. Both validators report `ENTITY_WITH_NO_LABEL` for a name with any other part, such as

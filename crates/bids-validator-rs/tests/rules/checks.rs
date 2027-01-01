@@ -14,8 +14,14 @@ use std::fs;
 /// five. As cases they report independently, and the full ingest runs once per case either
 /// way. `sform` is 0 and `srow` absent throughout; only `qform` varies.
 #[rstest]
+#[case::negative_dimensions(
+    "sub-01/anat/sub-01_T2w.nii", [-8, 1, 1, 1, 1, 1, 1, 1], [1.0; 8], 2, 1, "NIFTI_DIMENSION"
+)]
 #[case::empty_shape(
     "sub-01/anat/sub-01_T2w.nii", [0, 1, 1, 1, 1, 1, 1, 1], [1.0; 8], 2, 1, "NIFTI_DIMENSION"
+)]
+#[case::too_many_dimensions(
+    "sub-01/anat/sub-01_T2w.nii", [8, 1, 1, 1, 1, 1, 1, 1], [1.0; 8], 2, 1, "NIFTI_HEADER_UNREADABLE"
 )]
 #[case::unknown_units(
     "sub-01/anat/sub-01_T2w.nii", [3, 2, 2, 2, 1, 1, 1, 1], [1.0; 8], 0, 1, "NIFTI_UNIT"
@@ -35,6 +41,13 @@ use std::fs;
 #[case::anat_is_4d(
     "sub-01/anat/sub-01_T1w.nii",
     [4, 2, 2, 2, 2, 1, 1, 1],
+    [1.0; 8],
+    2, 1, "T1W_FILE_WITH_TOO_MANY_DIMENSIONS"
+)]
+// 7 dimensions are the most that NIfTI has, so this header is read.
+#[case::anat_is_7d(
+    "sub-01/anat/sub-01_T1w.nii",
+    [7, 2, 2, 2, 2, 2, 2, 2],
     [1.0; 8],
     2, 1, "T1W_FILE_WITH_TOO_MANY_DIMENSIONS"
 )]
