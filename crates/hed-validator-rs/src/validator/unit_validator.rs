@@ -39,17 +39,13 @@ fn unit_matches(schema: &Schema, unit: &crate::schema::UnitEntry, unit_text: &st
             if modifier.is_symbol_modifier != unit.unit_symbol {
                 continue;
             }
-            let prefix_matches = if modifier.is_symbol_modifier {
-                unit_text.starts_with(modifier.name.as_str())
-            } else {
-                unit_text
-                    .to_lowercase()
-                    .starts_with(&modifier.name.to_lowercase())
+            // Checked, because a letter of the text can lie across that place.
+            let Some((prefix, rest)) = unit_text.split_at_checked(modifier.name.len()) else {
+                continue;
             };
-            if !prefix_matches {
+            if !matches_spelling(&modifier.name, prefix, modifier.is_symbol_modifier) {
                 continue;
             }
-            let rest = &unit_text[modifier.name.len()..];
             if matches_spelling(&unit.name, rest, unit.unit_symbol) {
                 return true;
             }

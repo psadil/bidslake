@@ -152,10 +152,10 @@ pub fn load_wiki_string(
     let library = header.get("library").cloned().unwrap_or_default();
     let version = header.get("version").cloned().unwrap_or_default();
     let unmerged = header.get("unmerged").cloned().unwrap_or_default();
-    let file_merged = unmerged.is_empty();
 
     let appending = append_into.is_some();
-    let mut loading_merged = true;
+    // By the file's own header, also when it joins a library that is already loaded.
+    let loading_merged = with_standard.is_empty() || unmerged.is_empty();
 
     let mut schema = match append_into {
         Some(mut base) => {
@@ -180,7 +180,7 @@ pub fn load_wiki_string(
             base
         }
         None => {
-            if !with_standard.is_empty() && !file_merged {
+            if !loading_merged {
                 // Partnered, unmerged library loaded standalone: parse the library's own
                 // lines into a copy of its partner standard schema.
                 let mut base = base_loader(&with_standard).map_err(|e| {
@@ -192,11 +192,9 @@ pub fn load_wiki_string(
                         ),
                     )
                 })?;
-                loading_merged = false;
                 base.version = version.clone();
                 base.library = library.clone();
                 base.with_standard = with_standard.clone();
-                base.merged = file_merged;
                 base.header_attributes = header.clone();
                 base
             } else {
@@ -204,7 +202,6 @@ pub fn load_wiki_string(
                     version: version.clone(),
                     library: library.clone(),
                     with_standard: with_standard.clone(),
-                    merged: file_merged,
                     header_attributes: header.clone(),
                     ..Default::default()
                 }
@@ -216,7 +213,6 @@ pub fn load_wiki_string(
         appending,
         loading_merged,
         library,
-        schema_merged: schema.merged,
         schema_with_standard: schema.with_standard.clone(),
     };
 
@@ -227,11 +223,10 @@ pub fn load_wiki_string(
 
 struct WikiContext {
     appending: bool,
+    /// Whether the file currently being parsed is a merged-format one.
     loading_merged: bool,
     /// Library name of the file currently being parsed.
     library: String,
-    /// Whether the target schema is a merged-format one.
-    schema_merged: bool,
     schema_with_standard: String,
 }
 
@@ -719,11 +714,11 @@ fn parse_entry_line(line_number: usize, line: &str, fatal: &mut FatalErrors) -> 
 /// should be skipped entirely; otherwise may stamp `inLibrary` onto it.
 fn admit_entry(attributes: &mut HashMap<String, Vec<String>>, ctx: &WikiContext) -> bool {
     let has_in_library = attributes.contains_key("inLibrary");
-    if !has_in_library && ctx.appending && ctx.schema_merged {
+    if !has_in_library && ctx.appending && ctx.loading_merged {
         return false;
     }
     if !ctx.library.is_empty()
-        && (ctx.schema_with_standard.is_empty() || !ctx.schema_merged)
+        && (ctx.schema_with_standard.is_empty() || !ctx.loading_merged)
         && !has_in_library
     {
         attributes.insert("inLibrary".to_string(), vec![ctx.library.clone()]);
@@ -802,6 +797,8 @@ fn read_flat_section(
                 }
             }
             sections::UNIT_MODIFIERS => {
+                // `m` is milli, and `M` is mega.
+                let key = parsed.name.clone();
                 if let Some(existing) = schema.unit_modifiers.get(&key) {
                     let spans = existing.entry.has_attribute("inLibrary")
                         != entry.has_attribute("inLibrary");
@@ -1312,6 +1309,36 @@ The end.
         let err = load_wiki_string(&text, None, &no_base).unwrap_err();
 
         assert_eq!(err.code, expected, "{}", err.message);
+    }
+
+    /// A merged file lists the standard tags too, and marks the library's own. The next file need
+    /// not be like it.
+    #[test]
+    fn an_unmerged_library_adds_its_tags_to_a_merged_one() {
+        let minimal = |_: &str| load_wiki_string(MINIMAL, None, &no_base);
+        let merged = MINIMAL.replace(
+            r#"HED version="1.0.0""#,
+            r#"HED version="2.0.0" library="merged" withStandard="1.0.0""#,
+        );
+        let unmerged = r#"HED version="3.0.0" library="unmerged" withStandard="1.0.0" unmerged="True"
+'''Prologue'''
+!# start schema
+'''Unmerged-tag'''
+!# end schema
+'''Unit classes'''
+'''Unit modifiers'''
+'''Value classes'''
+'''Schema attributes'''
+'''Properties'''
+'''Epilogue'''
+!# end hed"#;
+        let schema = load_wiki_string(&merged, None, &minimal).expect("the first should load");
+
+        let schema = load_wiki_string(unmerged, Some(schema), &minimal).expect("both should load");
+
+        let tag = schema.tag_entry_by_short_name("Unmerged-tag");
+        let library = tag.and_then(|tag| tag.attributes.get("inLibrary"));
+        assert_eq!(library, Some(&vec!["unmerged".to_string()]));
     }
 
     #[test]

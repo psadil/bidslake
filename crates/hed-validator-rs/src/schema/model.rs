@@ -12,7 +12,7 @@ pub enum SchemaError {
 /// A generic named entry in one of a schema's flat sections (value classes, units, unit
 /// classes, unit modifiers, schema attributes, properties). Tags use `SchemaNode` instead
 /// (they're a tree), but carry the same per-entry fields.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SchemaEntry {
     pub name: String,
     pub description: String,
@@ -39,7 +39,7 @@ impl SchemaEntry {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SchemaNode {
     pub name: String,
     pub description: String,
@@ -67,7 +67,7 @@ impl SchemaNode {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ValueClass {
     pub name: String,
     pub allowed_characters: Vec<String>,
@@ -75,7 +75,7 @@ pub struct ValueClass {
 }
 
 /// A single named unit (e.g. "m-per-s^2", "metre", "kg").
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UnitEntry {
     pub name: String,
     /// Whether this unit participates in SI-prefix combination at all.
@@ -89,7 +89,7 @@ pub struct UnitEntry {
 }
 
 /// An SI prefix modifier (e.g. "kilo"/"k", "milli"/"m").
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UnitModifier {
     pub name: String,
     /// True for symbol-style modifiers (combine only with symbol units, case-sensitive).
@@ -98,7 +98,7 @@ pub struct UnitModifier {
     pub entry: SchemaEntry,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct UnitClass {
     pub name: String,
     /// Exact spellings of the units belonging to this class; look these up in `Schema::units`.
@@ -111,7 +111,7 @@ pub struct UnitClass {
 /// boundary (one from the base standard schema, one merged in from a library) — that
 /// distinction changes the reported error code (SCHEMA_LIBRARY_INVALID vs
 /// SCHEMA_DUPLICATE_NODE).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DuplicateName {
     pub name: String,
     pub spans_library: bool,
@@ -129,16 +129,13 @@ pub mod sections {
     pub const PROPERTIES: &str = "properties";
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Schema {
     pub version: String,
     /// Library name(s), comma-joined after a merge ("" for a standard schema).
     pub library: String,
     /// The standard-schema version this library partners with ("" if unpartnered/standard).
     pub with_standard: String,
-    /// Whether this schema's source file already contains the merged standard tree
-    /// (i.e. the header did NOT say `unmerged="True"`).
-    pub merged: bool,
     /// The namespace prefix this schema answers to in a collection ("" or e.g. "sc:").
     pub namespace: String,
     /// Raw header attributes from the source (version/library/withStandard/unmerged/...).
@@ -217,12 +214,12 @@ impl Schema {
         version_at_least(effective, (8, 3, 0))
     }
 
-    /// (Re)builds `tag_index` from `root_nodes` and records duplicate short tag names.
-    /// Call after any structural change to the tag tree.
+    /// (Re)builds `tag_index` from `root_nodes`, hands `extensionAllowed` down to the tags below,
+    /// and records duplicate short tag names. Call after any structural change to the tag tree.
     pub fn finalize(&mut self) {
         self.tag_index.clear();
         let mut index: HashMap<String, Vec<String>> = HashMap::new();
-        for root_node in self.root_nodes.values() {
+        for root_node in self.root_nodes.values_mut() {
             Self::build_tag_index(root_node, "", &mut index);
         }
         let dups: Vec<DuplicateName> = index
@@ -268,9 +265,9 @@ impl Schema {
     }
 
     /// Recursively index every schema-defined tag by its lowercase short name -> full path
-    /// (excluding "#" placeholders).
+    /// (excluding "#" placeholders), and hand `extensionAllowed` down to the tags below.
     fn build_tag_index(
-        node: &SchemaNode,
+        node: &mut SchemaNode,
         current_path: &str,
         index: &mut HashMap<String, Vec<String>>,
     ) {
@@ -284,9 +281,16 @@ impl Schema {
             .or_default()
             .push(full_path.clone());
 
-        for (key, child) in &node.children {
+        let extensible = node.has_attribute("extensionAllowed");
+        for (key, child) in &mut node.children {
             if key == "#" {
                 continue;
+            }
+            // HED hands it down. The JSON repeats it on the tags below, and the mediawiki doesn't.
+            if extensible {
+                child
+                    .attributes
+                    .insert("extensionAllowed".to_string(), vec![]);
             }
             Self::build_tag_index(child, &full_path, index);
         }

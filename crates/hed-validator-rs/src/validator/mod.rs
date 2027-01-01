@@ -118,3 +118,57 @@ impl<'a> Validator<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse_hed_string;
+    use crate::schema::load_schema_version;
+    use proptest::prelude::*;
+    use proptest::sample::{Index, select};
+    use std::path::Path;
+    use std::sync::LazyLock;
+
+    static SCHEMAS: LazyLock<SchemaCollection> = LazyLock::new(|| {
+        let schema_dir = Path::new("tests/hed-schemas");
+        load_schema_version(&["8.4.0".to_string()], Some(schema_dir)).expect("should load")
+    });
+
+    /// A string that the parser or a check cuts into pieces, with any character in one place.
+    /// `İ` gets longer in lowercase, and the kelvin sign gets shorter.
+    fn text() -> impl Strategy<Value = String> {
+        let strings = vec![
+            "Weight/3 milligrams",
+            "Creation-date/2023-02-28T10:00:00",
+            "Car/Sedan",
+            "Red, Event), Sensory-event",
+        ];
+        let any_character = prop_oneof![any::<char>(), select(vec!['İ', '\u{212A}'])];
+        (select(strings), any::<Index>(), any_character).prop_map(|(string, place, character)| {
+            let mut characters: Vec<char> = string.chars().collect();
+            let place = place.index(characters.len());
+            characters[place] = character;
+            characters.into_iter().collect()
+        })
+    }
+
+    proptest! {
+        // One place and one letter have to meet, so this takes more cases than the default.
+        #![proptest_config(ProptestConfig { cases: 4096, ..ProptestConfig::default() })]
+
+        /// There is no assertion: a text that stops the validator is what fails.
+        #[test]
+        fn every_text_gets_an_answer(text in text()) {
+            let definitions = DefinitionMap::new();
+            let ctx = ValidationContext::new(
+                PlaceholderMode::Forbidden,
+                DefinitionSite::PlainString,
+                &definitions,
+            );
+
+            if let Ok(parsed) = parse_hed_string(&text) {
+                Validator::new(&SCHEMAS).validate(&parsed, &ctx);
+            }
+        }
+    }
+}

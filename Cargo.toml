@@ -54,6 +54,7 @@ clap = { version = "4.6", features = ["derive"] }
 thiserror = "2"
 futures = "0.3"
 anyhow = "1"
+chrono = { version = "0.4.42", default-features = false }
 # Shared by `bidslake` and the `bidslake-py` extension, and they must not drift: cargo builds
 # the vendored engine once only while version and features match, and the Arrow types have to
 # line up across the FFI boundary. That invariant used to live in a comment.

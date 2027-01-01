@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+chrono = { workspace = true }
 clap = { workspace = true }
 directories = "6.0.0"
 regex = { workspace = true }
@@ -22,6 +23,7 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 glob = "0.3.3"
+proptest = { workspace = true }
 rstest = { workspace = true }
 
 [lints]

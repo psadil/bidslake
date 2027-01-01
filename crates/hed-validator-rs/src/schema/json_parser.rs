@@ -295,7 +295,6 @@ impl Schema {
         let version = get_str("version");
         let library = get_str("library");
         let with_standard = get_str("withStandard");
-        let unmerged = get_str("unmerged");
 
         let mut header_attributes = HashMap::new();
         for key in ["version", "library", "withStandard", "unmerged"] {
@@ -360,7 +359,6 @@ impl Schema {
             version,
             library,
             with_standard,
-            merged: unmerged.is_empty(),
             namespace: String::new(),
             header_attributes,
             prologue: get_str("prologue"),
