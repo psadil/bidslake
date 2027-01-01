@@ -5,7 +5,8 @@ something and need to know what a constraint is protecting.
 
 Each follows the [PEP 12](https://peps.python.org/pep-0012/) template, reduced to the sections
 that carry weight for a design record: Abstract, Motivation, Rationale, Specification, Backwards
-Compatibility, Rejected Ideas, Open Issues. Start a new one from [`template.md`](template.md).
+Compatibility, Rejected Ideas, Open Issues. The last has one line per question, linking the GitHub
+issue where it is discussed. Start a new record from [`template.md`](template.md).
 
 PEP's *Reference Implementation* section is deliberately not among them. It exists to record
 whether a proposal has been built yet; a record here describes a system that already works, so

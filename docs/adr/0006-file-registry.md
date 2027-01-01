@@ -352,27 +352,13 @@ earn a view that could drift from `all_files`' concept expressions.
 
 ## Open Issues
 
-- **A same-shape narrower run silently strips concept columns off `all_files`.** The physical
-  cases are refused (`check_registry_shape`, both directions), but a run naming a *subset* of the
-  catalog's adapters that still writes `projected` redefines the view without the missing
-  adapter's concepts. Either union the incoming concept set with the catalog's stamped
-  `bidslake_schema`, or refuse such a run too; the first needs the stamp read back at
-  `create_tables` time, which nothing does.
-- **A row keyed by an entity can outlive its line in the file.** A participant who is taken out of
-  `participants.tsv` stays in `participants` after a re-index (§7). A column naming the file that a
-  row was read from would let the re-index clear it, at the price of a rebuild for every catalog,
-  and of a rule for a key that two roots both provide.
-- **Extending the foreign key to the 21 per-row tables**, once a per-row check on the bulk
-  `read_csv` path has been measured against the batched-ingest benchmark.
-- **Nothing enforces that a file's subject is a subject the dataset has.** `all_files.sub` and `ses`
-  are select items of a view rather than columns of a table, and a foreign key against a view is
-  refused, so the tie to `participants` is asserted by test instead — `test_adapter_freesurfer.rs`
-  checks that every registry `sub` resolves to a `participants` row. Materializing the concepts onto
-  `file_registry` is what would make them keyable, at the price of the retroactive fix the view
-  buys, plus reconciling `sub` (`01`) against `participants.participant_id` (`sub-01`) and accepting
-  that a file whose subject is absent becomes an ingest error rather than a queryable fact.
-- **A catalog cannot gain `projected` short of a rebuild.** The concepts widen retroactively because
-  they ride the view; `projected` is a physical column, so the refusal under *Backwards
-  Compatibility* is the whole of today's answer. Rebuilding in place — new table, copy, swap, most
-  of the machinery being in `compact.rs` — is the fuller fix, and has to carry the four foreign
-  keys aimed at `file_registry` across the swap.
+- [#137](https://github.com/psadil/bidslake/issues/137): a same-shape narrower run silently strips
+  concept columns off `all_files`.
+- [#135](https://github.com/psadil/bidslake/issues/135): a row keyed by an entity can outlive its
+  line in the file.
+- [#138](https://github.com/psadil/bidslake/issues/138): extending the foreign key to the 21 per-row
+  tables.
+- [#139](https://github.com/psadil/bidslake/issues/139): nothing enforces that a file's subject is a
+  subject the dataset has.
+- [#140](https://github.com/psadil/bidslake/issues/140): a catalog made without `projected` refuses
+  the runs that need it.

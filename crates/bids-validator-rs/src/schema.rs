@@ -23,8 +23,7 @@ use std::path::Path;
 ///
 /// This struct holds all of the definitions and rules needed to validate a BIDS dataset,
 /// including file rules, sidecar rules, entities, datatypes, and checks.
-/// TODO: that entities/modality portion of BidsSchema is messy. It may
-/// be best to figure out how to work from the metaschema directly.
+/// TODO: where the entity fields belong is open (psadil/bidslake#150).
 #[derive(Debug, Clone)]
 pub struct BidsSchema {
     /// The raw parsed JSON of the schema.

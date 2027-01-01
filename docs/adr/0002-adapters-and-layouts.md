@@ -605,8 +605,8 @@ Projection and the concepts derived from it stay in one relation
 
 **Rebuilding the registry in place instead of refusing a widening run.** It would lift the
 constraint entirely, and nothing here settles against it: the registry's shape belongs to
-[ADR 0006](0006-file-registry.md), which carries the rebuild as an open issue with the cost that
-keeps it open. What this record settles is that configuring an adapter does not attempt it.
+[ADR 0006](0006-file-registry.md), which carries the rebuild as an open issue. What this record
+settles is that configuring an adapter does not attempt it.
 
 **`$schema` fields on the artifacts.** The URIs are unhosted, so they help no IDE, and the BIDS
 metaschema's top-level `additionalProperties: false` forbids one on an overlay anyway.
@@ -649,28 +649,16 @@ need it is rejected above.
 
 ## Open Issues
 
-- BEP-043 has not settled between PCRE and `{var}`. If it settles on `{var}`, the bundled term maps
-  need a rewrite, versioned by `BIDSMapVersion`; the engine boundary is small.
-- **BEP-043 fills captures into values, and bidslake does not.** A `{NAME}` in a value of
-  `Entities`, `Concepts` or `Metadata` stands for what the template's group of that name captured.
-  bidslake takes such a value as it is written, and says nothing. A `desc` of
-  `{ALIGNMENT}{CLEANING}` could do the work of many of `hcp`'s 433 mappings. As matching is cheap
-  already, that would save lines in a file. What matters more is that a term map written for another
-  tool may need it.
-- Selecting the file that fills a role has no home. It cannot be the layout — a role describes its
-  destination, not its source (*On roles as destinations, not sources*) — and no other document
-  currently declares it.
-- `feat`, `freesurfer` and `hcp` are the only layouts. fMRIPrep, MRIQC and QSIPrep have read-side
-  artifacts but no write direction, so code producing files in their conventions still hardcodes
-  paths.
-- **A broad rule hides the adapters named after it, and nothing says so.** With `feat` before
-  `freesurfer` (§3), `freesurfer_aseg` is empty and the run reports no problem. `feat`'s last rule
-  could be limited to the paths of a FEAT tree, or a run could warn about a rule that an earlier one
-  leaves nothing to match.
-- **Reporting only the quietest surviving rule hides detail in the wrong-name case.** It is the
-  right trade for the corpus, but a file that misses several rules by a little reports as missing
-  one by a little. `ENTITY_NOT_IN_RULE` is now a code of its own, as it is upstream, but a missing
-  entity is still reported under the name of its rule. If `MISSING_REQUIRED_ENTITY` is ever split
-  out too, this is worth revisiting — reporting every survivor *except* where one fits cleanly would
-  get both.
-- A layout used to *produce* a dataset is not recorded as provenance anywhere.
+- [#122](https://github.com/psadil/bidslake/issues/122): BEP-043 has not settled between PCRE and
+  `{var}`.
+- [#123](https://github.com/psadil/bidslake/issues/123): BEP-043 fills captures into values, and
+  bidslake does not.
+- [#124](https://github.com/psadil/bidslake/issues/124): selecting the file that fills a role has no
+  home.
+- [#118](https://github.com/psadil/bidslake/issues/118): fMRIPrep, MRIQC and QSIPrep have no layout.
+- [#89](https://github.com/psadil/bidslake/issues/89): a broad rule hides the adapters named after
+  it, and nothing says so.
+- [#125](https://github.com/psadil/bidslake/issues/125): a missing entity is reported under the name
+  of one rule, the quietest that survives.
+- [#126](https://github.com/psadil/bidslake/issues/126): a layout used to *produce* a dataset is not
+  recorded as provenance anywhere.

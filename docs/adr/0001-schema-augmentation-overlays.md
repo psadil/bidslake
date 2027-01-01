@@ -198,7 +198,5 @@ let an overlay declare constructs BIDS has not adopted.
 
 ## Open Issues
 
-- **Should an adapter relax `.bidsignore` by itself?** Implying `--no-bidsignore`, or un-ignoring
-  only what the effective schema recognizes, would make the common case one flag: MRIQC's metrics
-  live in `*_T1w.json`/`*_bold.json` sidecars its `.bidsignore` hides, so `--adapter mriqc` reaches
-  none.
+- [#121](https://github.com/psadil/bidslake/issues/121): should an adapter relax `.bidsignore` by
+  itself?

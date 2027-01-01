@@ -154,5 +154,5 @@ two datasets, and the disagreement is warned about rather than enforced.
 
 ## Open Issues
 
-- No verb removes a root from a dataset or splits a merged one. A root registered under the wrong
-  `dataset_id` is separated only by rebuilding the catalog.
+- [#136](https://github.com/psadil/bidslake/issues/136): no verb removes a root from a dataset or
+  splits a merged one.

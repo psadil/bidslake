@@ -15,8 +15,8 @@ Copy this file to `NNNN-slug.md` and delete these comments as you fill each sect
 Three rules the whole set follows:
 
 1. Write it as a description of how the system works NOW. No dated amendments, no
-   "superseded by", no "this used to...", no commit SHAs, no tracker ids. When a decision
-   changes, rewrite the record — git is the history.
+   "superseded by", no "this used to...", no commit SHAs, no tracker ids outside Open Issues.
+   When a decision changes, rewrite the record — git is the history.
 2. Motivation is why the existing state is inadequate, including why the mechanisms that
    already exist do not cover the case. Rationale is why THIS design rather than another,
    with the evidence. Putting an argument about an existing mechanism's insufficiency into
@@ -73,4 +73,7 @@ the reason.
 
 ## Open Issues
 
-<!-- Genuinely unresolved design questions. Delete the section if there are none. -->
+<!--
+Genuinely unresolved design questions, one line each, linking the GitHub issue that has the
+details. Delete the section if there are none.
+-->
