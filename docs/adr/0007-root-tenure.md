@@ -205,11 +205,3 @@ managed root and withdraw the authority its rows carry.
 **Defaulting an unregistered root to `attached`.** Conflating "never indexed" with "indexed,
 promising only durability" is how a query about a tree nobody indexed comes back looking
 authoritative — the failure in Motivation, by another route.
-
-## Open Issues
-
-- [#15](https://github.com/psadil/bidslake/issues/15): a catalog snapshot id, so a claim about it
-  can be dated.
-- [#141](https://github.com/psadil/bidslake/issues/141): which managed verb is built first.
-- [#142](https://github.com/psadil/bidslake/issues/142): a rewrite that preserved size and mtime is
-  invisible to `verify`.

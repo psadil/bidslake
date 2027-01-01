@@ -450,18 +450,3 @@ and leaves it to every query to find out which columns mean the same.
 
 **BIDS's `motion` tables for head motion.** They are for a tracking system: the channels of a device,
 at its own sampling rate. What a pipeline estimates from an image is one row for each volume.
-
-## Open Issues
-
-- [#127](https://github.com/psadil/bidslake/issues/127): file-level provenance (`Sources`).
-- [#128](https://github.com/psadil/bidslake/issues/128): a `Name` collision merges two datasets.
-- [#129](https://github.com/psadil/bidslake/issues/129): `*_channels.tsv` should declare
-  `describes`.
-- [#130](https://github.com/psadil/bidslake/issues/130): one bundled table, `freesurfer_labels`,
-  does not follow §11.
-- [#131](https://github.com/psadil/bidslake/issues/131): a table from a dataset's own
-  `.bidslake/ingestion.json` leaves a shared view.
-- [#132](https://github.com/psadil/bidslake/issues/132): pseudo-files cannot be association sources
-  on S3.
-- [#138](https://github.com/psadil/bidslake/issues/138): per-row tables reference `file_registry` by
-  convention.
