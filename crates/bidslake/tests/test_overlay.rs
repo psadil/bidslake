@@ -12,7 +12,8 @@ mod common;
 use bidslake::db::BidsDb;
 use bidslake::schema::{AppliedOverlay, Ingestion, Schema};
 use common::{
-    Adapter, count, ingest_with_documents_into, ingest_with_schema, primary_key, texts, write,
+    Adapter, count, ingest_with_documents_into, ingest_with_schema, ingest_with_schema_into,
+    primary_key, texts, write,
 };
 use rstest::rstest;
 use serde_json::json;
@@ -1067,6 +1068,97 @@ async fn an_overlay_adds_its_column_to_the_table_an_adapter_names(
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     assert_eq!(scores, (7, 7));
+    Ok(())
+}
+
+/// An overlay's column stays in the catalog when the next dataset is indexed without the overlay.
+/// That dataset has no value there, and the first one keeps its own.
+#[rstest]
+#[case::participants(
+    "Participants",
+    "path == \"/participants.tsv\"",
+    "participants.tsv",
+    "participant_id\tgroup\nsub-01\t7\n"
+)]
+#[case::sessions(
+    "Sessions",
+    "suffix == \"sessions\"",
+    "sub-01/sub-01_sessions.tsv",
+    "session_id\tgroup\nses-1\t7\n"
+)]
+#[tokio::test]
+async fn a_dataset_without_the_overlay_joins_its_catalog(
+    #[case] rule: &str,
+    #[case] selector: &str,
+    #[case] file: &str,
+    #[case] tsv: &str,
+) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for dataset in ["with", "without"] {
+        let root = dir.path().join(dataset);
+        write(
+            &root,
+            "dataset_description.json",
+            format!(r#"{{"Name": "{dataset}", "BIDSVersion": "1.11.0"}}"#).as_bytes(),
+        );
+        write(&root, "sub-01/ses-1/anat/sub-01_ses-1_T1w.nii.gz", b"");
+        write(&root, "sub-02/ses-1/anat/sub-02_ses-1_T1w.nii.gz", b"");
+    }
+    write(&dir.path().join("with"), file, tsv.as_bytes());
+    let mut overlay = lab_score_overlay("alab", rule, &[selector]);
+    // A name that files use, and that SQL reserves.
+    overlay.content["objects"]["columns"]["lab_score"]["name"] = json!("group");
+    let schema = Schema::load_with_overlays(None, &[overlay])?;
+    let db = ingest_with_schema(dir.path().join("with"), schema).await?;
+
+    ingest_with_schema_into(&db, dir.path().join("without"), Schema::load(None)?).await?;
+
+    let rows = texts(
+        &db,
+        &format!(
+            "SELECT concat_ws(' ', dataset_id, participant_id, \"group\") FROM {} ORDER BY ALL",
+            rule.to_lowercase()
+        ),
+    )?;
+    assert_eq!(
+        rows,
+        [
+            "with sub-01 7",
+            "with sub-02",
+            "without sub-01",
+            "without sub-02"
+        ]
+    );
+    Ok(())
+}
+
+/// A table keeps the columns that the first run gave it. A run with an overlay that has one more
+/// stops there. If it went on, the rows of `participants.tsv` would be lost, with only a warning.
+#[tokio::test]
+async fn a_column_that_the_catalog_lacks_stops_the_run() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        "dataset_description.json",
+        br#"{"Name": "labtest", "BIDSVersion": "1.11.0"}"#,
+    );
+    write(dir.path(), "sub-01/anat/sub-01_T1w.nii.gz", b"");
+    write(
+        dir.path(),
+        "participants.tsv",
+        b"participant_id\tlab_score\nsub-01\t7\n",
+    );
+    let overlay = lab_score_overlay("alab", "Participants", &["path == \"/participants.tsv\""]);
+    let schema = Schema::load_with_overlays(None, &[overlay])?;
+    let db = BidsDb::new(":memory:")?;
+    db.create_tables(&Schema::load(None)?)?;
+
+    let error = ingest_with_schema_into(&db, dir.path(), schema)
+        .await
+        .expect_err("`participants` has no such column");
+
+    let error = format!("{error:#}");
+    assert!(error.contains("\"lab_score\""), "{error}");
     Ok(())
 }
 

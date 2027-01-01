@@ -827,10 +827,17 @@ impl BidsDb {
         if rows.is_empty() {
             return Ok(());
         }
+        // Named, because a run with another overlay may have made the table with a column that this
+        // one does not know. It stays NULL.
+        let columns: Vec<String> = schema
+            .write_columns(table_name)
+            .with_context(|| format!("table {table_name} not found in schema"))?
+            .iter()
+            .map(|column| quote_ident(column))
+            .collect();
         // Windowed so one statement's bind list stays a sane size; the row count per window is
         // whatever keeps `rows × columns` in the low tens of thousands.
-        let width = schema.row_values(table_name, &rows[0])?.len().max(1);
-        let per_window = (32_768 / width).clamp(1, 1_000);
+        let per_window = (32_768 / columns.len().max(1)).clamp(1, 1_000);
         for window in rows.chunks(per_window) {
             let mut params: Vec<Option<duckdb::types::Value>> = Vec::new();
             let mut tuples: Vec<String> = Vec::with_capacity(window.len());
@@ -845,7 +852,8 @@ impl BidsDb {
                 params.extend(values);
             }
             let sql = format!(
-                "INSERT OR IGNORE INTO {table_name} VALUES {}",
+                "INSERT OR IGNORE INTO {table_name} ({}) VALUES {}",
+                columns.join(", "),
                 tuples.join(", ")
             );
             let refs: Vec<&dyn duckdb::ToSql> =
