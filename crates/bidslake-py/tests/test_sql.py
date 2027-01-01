@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 
 import polars as pl
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from sqlalchemy import literal, select, text
 
 #: A value that would drop the registry if it were concatenated into the statement text
 #: rather than bound.
@@ -27,6 +29,53 @@ def test_sql_tstring_binds_interpolations(lake):
     df = lake.sql(t"SELECT count(*) AS n FROM all_files WHERE suffix = {suffix} AND task = {task}")
 
     assert df["n"][0] > 0
+
+
+SUB, WIDTH = 1, 4
+
+
+@pytest.mark.parametrize(
+    ("query", "field"),
+    [
+        (t"SELECT {SUB}, {SUB:0>2}, {SUB}", "{SUB:0>2}"),
+        (t"SELECT {SUB!s}", "{SUB!s}"),
+        (t"SELECT {SUB!a:>4}", "{SUB!a:>4}"),
+        (t"SELECT {SUB:0>{WIDTH}}", "{SUB:0>4}"),
+    ],
+)
+def test_a_formatted_value_in_a_tstring_is_refused(lake, query, field):
+    """It would always be bound as text, so the message says how to ask for that."""
+    instead = f'Write {{f"{field}"}} for the formatted text, or {{SUB}} for the value'
+
+    with pytest.raises(TypeError, match=re.escape(instead)):
+        lake.sql(query)
+
+
+def test_the_error_for_an_equals_sign_names_it(lake):
+    """Python turns `{SUB=}` into `SUB={SUB!r}`, so the message has a `!r` that nobody wrote."""
+    with pytest.raises(TypeError, match="no conversion, format or `=`"):
+        lake.sql(t"SELECT * FROM all_files WHERE {SUB=}")
+
+
+@pytest.mark.parametrize(
+    ("query", "instead"),
+    [
+        (t"SELECT {SUB}", "{sub} in a t-string"),
+        (select(literal(SUB)), "AllFiles.sub == sub in a SQLAlchemy statement"),
+        (text("SELECT :sub"), "text(...).bindparams(sub=sub)"),
+    ],
+    ids=["t-string", "SQLAlchemy", "text"],
+)
+def test_params_beside_a_query_that_holds_its_values_are_refused(lake, query, instead):
+    with pytest.raises(TypeError, match=re.escape(instead)):
+        lake.sql(query, [99])
+
+
+def test_empty_params_beside_a_tstring_are_allowed(lake):
+    """A function that passes its own `params=()` on needs no case for a t-string."""
+    bound = lake.sql(t"SELECT {SUB}", ())
+
+    assert bound.item() == SUB
 
 
 def test_an_injected_value_matches_nothing(lake):

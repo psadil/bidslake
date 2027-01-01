@@ -61,6 +61,30 @@ def test_sequence_filter_in_clause(lake):
     assert {f.sub for f in files} == {"01", "02"}
 
 
+@pytest.mark.parametrize("sub", [("01", None, "02"), {None}])
+def test_none_in_a_sequence_selects_the_files_without_a_value(lake, sub):
+    """Only among the `bold` files: without parentheses, the `OR` would undo the other filter."""
+    files = list(lake.get(suffix="bold", sub=sub))
+
+    assert {(f.suffix, f.sub) for f in files} == {("bold", value) for value in sub}
+
+
+def test_none_beside_a_file_id_adds_no_file(lake):
+    """DuckDB can lose a list with a NULL on the key of a join, and then finds the whole subject."""
+    one = next(lake.get(table="sidecars", sub="03")).file_id
+
+    files = list(lake.get(table="sidecars", sub="03", file_id=[one, None]))
+
+    assert [f.file_id for f in files] == [one]
+
+
+def test_false_is_a_value(lake):
+    """Only `None` stands for the files without one."""
+    files = lake.get(suffix="bold", pseudofile=False)
+
+    assert {f.entities["pseudofile"] for f in files} == {False}
+
+
 def test_empty_sequence_matches_nothing(lake):
     assert list(lake.get(suffix=[])) == []
 

@@ -50,54 +50,55 @@ class GetFilters(TypedDict, total=False):
     and `get` takes them as `**filters: Unpack[GetFilters]`, so a misspelled entity is a type
     error at the call site rather than a filter that quietly matches nothing.
 
-    A scalar matches by equality, a sequence by `IN (...)`, and `None` by `IS NULL`:
+    A scalar matches by equality, a sequence by `IN (...)`, and `None` by `IS NULL`, alone or in
+    a sequence:
 
-        lake.get(task="rest", suffix="bold", ses=None)
+        lake.get(task="rest", suffix="bold", ses=["01", None])
 
     Entity values are free text and so are typed `str`. `datatype`, `suffix` and `modality`
     are the `Literal` aliases above, so those are checked against the schema's own vocabulary.
     """
 
-    dataset_id: str | Sequence[str] | None
-    acq: str | Sequence[str] | None
-    atlas: str | Sequence[str] | None
-    ce: str | Sequence[str] | None
-    chunk: str | Sequence[str] | None
-    cohort: str | Sequence[str] | None
-    den: str | Sequence[str] | None
-    desc: str | Sequence[str] | None
-    dir: str | Sequence[str] | None
-    echo: str | Sequence[str] | None
-    flip: str | Sequence[str] | None
-    hemi: str | Sequence[str] | None
-    inv: str | Sequence[str] | None
-    label: str | Sequence[str] | None
-    mod: str | Sequence[str] | None
-    mt: str | Sequence[str] | None
-    nuc: str | Sequence[str] | None
-    part: str | Sequence[str] | None
-    proc: str | Sequence[str] | None
-    rec: str | Sequence[str] | None
-    recording: str | Sequence[str] | None
-    res: str | Sequence[str] | None
-    run: str | Sequence[str] | None
-    sample: str | Sequence[str] | None
-    scale: str | Sequence[str] | None
-    seg: str | Sequence[str] | None
-    ses: str | Sequence[str] | None
-    space: str | Sequence[str] | None
-    split: str | Sequence[str] | None
-    stain: str | Sequence[str] | None
-    sub: str | Sequence[str] | None
-    task: str | Sequence[str] | None
-    tpl: str | Sequence[str] | None
-    tracksys: str | Sequence[str] | None
-    trc: str | Sequence[str] | None
-    voi: str | Sequence[str] | None
-    datatype: Datatype | Sequence[Datatype] | None
-    suffix: Suffix | Sequence[Suffix] | None
-    extension: str | Sequence[str] | None
-    modality: Modality | Sequence[Modality] | None
+    dataset_id: str | Sequence[str | None] | None
+    acq: str | Sequence[str | None] | None
+    atlas: str | Sequence[str | None] | None
+    ce: str | Sequence[str | None] | None
+    chunk: str | Sequence[str | None] | None
+    cohort: str | Sequence[str | None] | None
+    den: str | Sequence[str | None] | None
+    desc: str | Sequence[str | None] | None
+    dir: str | Sequence[str | None] | None
+    echo: str | Sequence[str | None] | None
+    flip: str | Sequence[str | None] | None
+    hemi: str | Sequence[str | None] | None
+    inv: str | Sequence[str | None] | None
+    label: str | Sequence[str | None] | None
+    mod: str | Sequence[str | None] | None
+    mt: str | Sequence[str | None] | None
+    nuc: str | Sequence[str | None] | None
+    part: str | Sequence[str | None] | None
+    proc: str | Sequence[str | None] | None
+    rec: str | Sequence[str | None] | None
+    recording: str | Sequence[str | None] | None
+    res: str | Sequence[str | None] | None
+    run: str | Sequence[str | None] | None
+    sample: str | Sequence[str | None] | None
+    scale: str | Sequence[str | None] | None
+    seg: str | Sequence[str | None] | None
+    ses: str | Sequence[str | None] | None
+    space: str | Sequence[str | None] | None
+    split: str | Sequence[str | None] | None
+    stain: str | Sequence[str | None] | None
+    sub: str | Sequence[str | None] | None
+    task: str | Sequence[str | None] | None
+    tpl: str | Sequence[str | None] | None
+    tracksys: str | Sequence[str | None] | None
+    trc: str | Sequence[str | None] | None
+    voi: str | Sequence[str | None] | None
+    datatype: Datatype | Sequence[Datatype | None] | None
+    suffix: Suffix | Sequence[Suffix | None] | None
+    extension: str | Sequence[str | None] | None
+    modality: Modality | Sequence[Modality | None] | None
     pseudofile: bool | None
 
 

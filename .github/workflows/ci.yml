@@ -70,7 +70,7 @@ jobs:
       - name: pytest
         working-directory: crates/bidslake-py
         # Includes test_codegen.py (generated COLUMNS == the real DB) and
-        # test_typing.py (asserts `ty` rejects a bad-query fixture).
+        # test_typing.py (asserts `ty` rejects bad queries and accepts good ones).
         run: .venv/bin/python -m pytest
       - name: ty
         working-directory: crates/bidslake-py

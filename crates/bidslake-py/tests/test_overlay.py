@@ -128,6 +128,14 @@ from _bids_types import AllFiles, FmriprepConfounds, GetFilters
 # neither key exists.
 preproc: GetFilters = {"datatype": "func", "suffix": "bold", "desc": "preproc"}
 xfm: GetFilters = {"suffix": "xfm", "from": "boldref", "to": "T1w"}
+# `None` in a list selects the files without a value.
+unset: GetFilters = {
+    "from": ["boldref", None],
+    "datatype": ["func", None],
+    "suffix": ["xfm", None],
+    "extension": [".txt", None],
+    "modality": ["mri", None],
+}
 
 # The models the same catalog generated. `from` is a Python keyword, so its column
 # is reachable as `from_`; every other entity keeps its own name.

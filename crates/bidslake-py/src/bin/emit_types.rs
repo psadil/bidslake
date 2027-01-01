@@ -222,15 +222,16 @@ const GET_FILTERS_HEADER: &str = r#"class GetFilters(TypedDict, total=False):
     and `get` takes them as `**filters: Unpack[GetFilters]`, so a misspelled entity is a type
     error at the call site rather than a filter that quietly matches nothing.
 
-    A scalar matches by equality, a sequence by `IN (...)`, and `None` by `IS NULL`:
+    A scalar matches by equality, a sequence by `IN (...)`, and `None` by `IS NULL`, alone or in
+    a sequence:
 
-        lake.get(task="rest", suffix="bold", ses=None)
+        lake.get(task="rest", suffix="bold", ses=["01", None])
 
     Entity values are free text and so are typed `str`. `datatype`, `suffix` and `modality`
     are the `Literal` aliases above, so those are checked against the schema's own vocabulary.
     """
 
-    dataset_id: str | Sequence[str] | None
+    dataset_id: str | Sequence[str | None] | None
 "#;
 
 /// `C`'s class statement and docstring; the per-table nested classes follow.
@@ -398,12 +399,12 @@ fn main() -> Result<()> {
     // GetFilters: typed kwargs for `BidsLake.get`.
     o.push_str(GET_FILTERS_HEADER);
     for e in &entities {
-        o.push_str(&format!("    {e}: str | Sequence[str] | None\n"));
+        o.push_str(&format!("    {e}: str | Sequence[str | None] | None\n"));
     }
-    o.push_str("    datatype: Datatype | Sequence[Datatype] | None\n");
-    o.push_str("    suffix: Suffix | Sequence[Suffix] | None\n");
-    o.push_str("    extension: str | Sequence[str] | None\n");
-    o.push_str("    modality: Modality | Sequence[Modality] | None\n");
+    o.push_str("    datatype: Datatype | Sequence[Datatype | None] | None\n");
+    o.push_str("    suffix: Suffix | Sequence[Suffix | None] | None\n");
+    o.push_str("    extension: str | Sequence[str | None] | None\n");
+    o.push_str("    modality: Modality | Sequence[Modality | None] | None\n");
     o.push_str("    pseudofile: bool | None\n\n\n");
 
     // COLUMNS: runtime column->type map per table (backs validation/introspection).

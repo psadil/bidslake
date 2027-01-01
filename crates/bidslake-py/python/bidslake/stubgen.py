@@ -195,13 +195,13 @@ def render(
     # GetFilters: typed kwargs for BidsLake.get. Use the *functional* TypedDict form
     # so entity names that are Python keywords (e.g. fMRIPrep's `from`) are valid
     # field names. Values are string forward-refs, resolved by the type checker.
-    fields: dict[str, str] = {"dataset_id": "str | Sequence[str] | None"}
+    fields: dict[str, str] = {"dataset_id": "str | Sequence[str | None] | None"}
     for e in entities:
-        fields[e] = "str | Sequence[str] | None"
-    fields["datatype"] = "Datatype | Sequence[Datatype] | None"
-    fields["suffix"] = "Suffix | Sequence[Suffix] | None"
-    fields["extension"] = "str | Sequence[str] | None"
-    fields["modality"] = "Modality | Sequence[Modality] | None"
+        fields[e] = "str | Sequence[str | None] | None"
+    fields["datatype"] = "Datatype | Sequence[Datatype | None] | None"
+    fields["suffix"] = "Suffix | Sequence[Suffix | None] | None"
+    fields["extension"] = "str | Sequence[str | None] | None"
+    fields["modality"] = "Modality | Sequence[Modality | None] | None"
     fields["pseudofile"] = "bool | None"
     gf_lines = ["GetFilters = TypedDict(", '    "GetFilters",', "    {"]
     gf_lines += [f"        {json.dumps(k)}: {json.dumps(v)}," for k, v in fields.items()]
