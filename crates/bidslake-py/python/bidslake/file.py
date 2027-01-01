@@ -126,6 +126,7 @@ class BidsFile:
     def metadata(self) -> dict[str, Any]:
         """The merged JSON-sidecar metadata, keyed by BIDS field name (`RepetitionTime`, …).
 
+        A list or an object that `sidecars` holds as JSON, such as a `SliceTiming`, is parsed.
         The time zone that BIDS lets a date have is under a key of its own, so a `ScanDate` of
         `2023-06-01UTC` comes with a `ScanDate__timezone`. An empty dict if the file has no
         sidecar.

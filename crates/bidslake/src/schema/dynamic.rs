@@ -1323,17 +1323,21 @@ impl Schema {
             } else {
                 // A dedicated column has a fixed scalar type, but BIDS metadata is
                 // messy: numeric columns receive non-numeric strings (censored ages
-                // like "89+", ranges like "35-40") and even arrays (ASL
-                // PostLabelingDelay, some MRS fields can be scalar OR a list). None
-                // of those fit a numeric column, nor does `n/a` fit a date. Rather than
-                // let DuckDB's implicit cast abort the whole row insert — dropping every
-                // other field on that row — store NULL for the mismatched value and keep
-                // the row.
+                // like "89+", ranges like "35-40") and even lists (ASL
+                // PostLabelingDelay, some MRS fields can be scalar OR a list). A list
+                // with one number is that number. None of the others fit a numeric
+                // column, nor does `n/a` fit a date. Rather than let DuckDB's implicit
+                // cast abort the whole row insert — dropping every other field on that
+                // row — store NULL for the mismatched value and keep the row.
                 let is_numeric_col = matches!(
                     col_type.as_str(),
                     "DOUBLE" | "BIGINT" | "FLOAT" | "REAL" | "INTEGER" | "UBIGINT"
                 );
                 let is_bool_col = col_type == "BOOLEAN";
+                let val = match val {
+                    Some(Value::Array(list)) if is_numeric_col && list.len() == 1 => list.first(),
+                    _ => val,
+                };
                 match val {
                     Some(v) if is_temporal_type(col_type) => {
                         let read = v.as_str().and_then(|text| formats::read(text, col_type));

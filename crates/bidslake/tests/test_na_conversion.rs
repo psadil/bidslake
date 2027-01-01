@@ -72,6 +72,21 @@ fn catalog_of_one_image(schema: &Schema) -> anyhow::Result<(BidsDb, String)> {
     Ok((db, file_id))
 }
 
+/// What the catalog holds for a field of a sidecar, as text, and for the `EchoTime` beside it.
+fn stored(field: &str, value: Value) -> anyhow::Result<(Option<String>, Option<f64>)> {
+    let schema = Schema::load(None)?;
+    let (db, file_id) = catalog_of_one_image(&schema)?;
+
+    let sidecar = json!({ "file_id": file_id, field: value, "EchoTime": 0.03 });
+    db.append_rows(&schema, "sidecars", &[sidecar])?;
+
+    Ok(db.conn.query_row(
+        &format!("SELECT CAST({field} AS VARCHAR), EchoTime FROM sidecars"),
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?)
+}
+
 /// The Appender, which writes the `sidecars` of an index, stops the run at a value it cannot cast.
 #[rstest]
 #[case::number_for_a_date("ScanDate", json!(20230601))]
@@ -80,22 +95,37 @@ fn catalog_of_one_image(schema: &Schema) -> anyhow::Result<(BidsDb, String)> {
 #[case::infinity_for_an_integer("EEGChannelCount", json!("inf"))]
 #[case::fraction_past_64_bits("EEGChannelCount", json!(1e30))]
 #[case::integer_past_64_bits("EEGChannelCount", json!(9_223_372_036_854_775_808_u64))]
+#[case::empty_list_for_a_number("FlipAngle", json!([]))]
+#[case::two_numbers_for_one("FlipAngle", json!([12, 15]))]
+#[case::list_in_a_list("FlipAngle", json!([[12]]))]
+#[case::list_for_a_boolean("MTState", json!([true]))]
 fn a_value_its_column_cannot_hold_is_null(
     #[case] field: &str,
     #[case] value: Value,
 ) -> anyhow::Result<()> {
-    let schema = Schema::load(None)?;
-    let (db, file_id) = catalog_of_one_image(&schema)?;
+    let got = stored(field, value)?;
 
-    let sidecar = json!({ "file_id": file_id, field: value, "EchoTime": 0.03 });
-    db.append_rows(&schema, "sidecars", &[sidecar])?;
+    assert_eq!(got, (None, Some(0.03)));
+    Ok(())
+}
 
-    let stored: (Option<String>, Option<f64>) = db.conn.query_row(
-        &format!("SELECT CAST({field} AS VARCHAR), EchoTime FROM sidecars"),
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    assert_eq!(stored, (None, Some(0.03)));
+/// BIDS lets a field such as `FlipAngle` hold a number or a list of numbers. A field for a list or
+/// for text keeps the list.
+#[rstest]
+#[case::number("FlipAngle", json!([12.5]), "12.5")]
+#[case::number_as_text("FlipAngle", json!(["60"]), "60.0")]
+#[case::integer("EEGChannelCount", json!([64]), "64")]
+#[case::field_for_a_list("SliceTiming", json!([0.5]), "[0.5]")]
+#[case::field_for_an_object("Levels", json!([1]), "[1]")]
+#[case::field_for_text("Manufacturer", json!([1]), "[1]")]
+fn a_list_with_one_number_fills_a_numeric_column(
+    #[case] field: &str,
+    #[case] value: Value,
+    #[case] expected: &str,
+) -> anyhow::Result<()> {
+    let got = stored(field, value)?;
+
+    assert_eq!(got, (Some(expected.to_string()), Some(0.03)));
     Ok(())
 }
 
