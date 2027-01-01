@@ -1065,8 +1065,8 @@ fn func_allequal(args: &[Value]) -> Result<Value, String> {
     }
 }
 
-/// `exists(path, rule)` — check whether a path (or array of paths) exists in
-/// the dataset file tree, applying the given rule-specific path resolution.
+/// `exists(path, rule)` — how many of the paths (one, or an array of them) the dataset has. `rule`
+/// says what a path is relative to, or that it is a BIDS URI.
 fn func_exists(args: &[Value], ctx: &EvalContext) -> Result<Value, String> {
     require_args!(args, 2, "exists");
     // `exists` counts files, so a null operand names no files: the count is 0, not null
@@ -1074,97 +1074,49 @@ fn func_exists(args: &[Value], ctx: &EvalContext) -> Result<Value, String> {
     if args.iter().any(|a| a.is_null()) {
         return Ok(serde_json::json!(0));
     }
-
-    let rule = match &args[1] {
-        Value::String(s) => s.as_str(),
+    let Value::String(rule) = &args[1] else {
+        return Ok(Value::Null);
+    };
+    let paths: &[Value] = match &args[0] {
+        Value::String(_) => &args[..1],
+        Value::Array(paths) => paths,
         _ => return Ok(Value::Null),
     };
 
-    let tree = ctx
-        .get("dataset")
-        .and_then(|d| d.get("tree"))
-        .and_then(|t| t.as_array());
-
-    let resolve_path = |path: &str| -> Option<String> {
-        let mut p = path.to_string();
-
-        let is_bids_uri = p.starts_with("bids:");
-
-        if rule == "bids-uri" && !is_bids_uri {
-            return None;
-        }
-        if rule != "bids-uri" && is_bids_uri {
-            return None;
-        }
-
-        // Strip bids: / bids:: prefix
-        if p.starts_with("bids::") {
-            p = p["bids::".len()..].to_string();
-        } else if p.starts_with("bids:") {
-            p = p["bids:".len()..].to_string();
-        }
-
-        match rule {
-            "stimuli" => {
-                if !p.starts_with("stimuli/") && !p.starts_with("/stimuli/") {
-                    p = format!("/stimuli/{}", p.trim_start_matches('/'));
-                } else if !p.starts_with('/') {
-                    p = format!("/{}", p);
-                }
-            }
-            "subject" => {
-                if let Some(sub) = ctx
-                    .get("entities")
-                    .and_then(|e| e.get("subject"))
-                    .and_then(|s| s.as_str())
-                {
-                    let prefix = format!("sub-{}/", sub);
-                    if !p.starts_with(&prefix) && !p.starts_with(&format!("/{}", prefix)) {
-                        p = format!("/{}{}", prefix, p.trim_start_matches('/'));
-                    } else if !p.starts_with('/') {
-                        p = format!("/{}", p);
-                    }
-                } else if !p.starts_with('/') {
-                    p = format!("/{}", p);
-                }
-            }
-            "file" => {
-                let current_dir = ctx
-                    .get("path")
-                    .and_then(|p| p.as_str())
-                    .map(|s| s.rsplit_once('/').map_or("", |(dir, _)| dir))
-                    .unwrap_or("");
-                if !p.starts_with('/') {
-                    p = format!("{}/{}", current_dir, p);
-                }
-            }
-            // "dataset" and any other rule: ensure leading `/`.
-            _ => {
-                if !p.starts_with('/') {
-                    p = format!("/{}", p);
-                }
-            }
-        }
-        Some(p)
+    let tree = &ctx.dataset["tree"];
+    let links = &ctx.dataset["dataset_description"]["DatasetLinks"];
+    // Whether the dataset has `path`, which is relative to `dir` but may also start with it.
+    let in_dataset = |dir: &str, path: &str| {
+        let path = path.strip_prefix('/').unwrap_or(path);
+        let dir = if path.starts_with(dir) { "" } else { dir };
+        tree.get(format!("/{dir}{path}")).is_some()
     };
-
-    let count_matches = |paths: &[&str]| -> i64 {
-        let Some(tree_files) = tree else { return 0 };
-        paths
-            .iter()
-            .filter_map(|path| resolve_path(path))
-            .filter(|full| tree_files.iter().any(|v| v.as_str() == Some(full)))
-            .count() as i64
-    };
-
-    match &args[0] {
-        Value::String(path) => Ok(serde_json::json!(count_matches(&[path]))),
-        Value::Array(paths) => {
-            let path_strs: Vec<&str> = paths.iter().filter_map(|v| v.as_str()).collect();
-            Ok(serde_json::json!(count_matches(&path_strs)))
+    let exists = |path: &&str| match rule.as_str() {
+        // `bids:<name>:<path>`, where an empty name stands for this dataset. What another one has
+        // can't be checked, only that `DatasetLinks` names it.
+        "bids-uri" => match path.splitn(3, ':').collect::<Vec<_>>()[..] {
+            ["bids", "", path] => in_dataset("", path),
+            ["bids", name, _] => links.get(name).is_some(),
+            _ => false,
+        },
+        "stimuli" => in_dataset("stimuli/", path),
+        "subject" => match ctx.file["entities"]["subject"].as_str() {
+            Some(label) => in_dataset(&format!("sub-{label}/"), path),
+            None => in_dataset("", path),
+        },
+        "file" if !path.starts_with('/') => {
+            let file = ctx.file["path"].as_str().unwrap_or_default();
+            let dir = file.rsplit_once('/').map_or("", |(dir, _)| dir);
+            tree.get(format!("{dir}/{path}")).is_some()
         }
-        _ => Ok(Value::Null),
-    }
+        _ => in_dataset("", path),
+    };
+    let count = paths
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(exists)
+        .count();
+    Ok(serde_json::json!(count))
 }
 
 // ============================================================================
@@ -1429,6 +1381,60 @@ mod tests {
         let got = evaluate(expression, &ec(&Value::Null));
 
         assert_eq!(got, Ok(Value::String(expected.to_string())));
+    }
+
+    /// The rule says what a path is relative to.
+    ///
+    /// Of another dataset, only the name in `DatasetLinks` is known here. So a BIDS URI with that
+    /// name counts, whatever its path is.
+    #[rstest]
+    #[case::uri("bids::sub-01/anat/sub-01_T1w.nii", "bids-uri", 1)]
+    #[case::uri_of_a_missing_file("bids::sub-01/anat/sub-01_T2w.nii", "bids-uri", 0)]
+    #[case::uri_of_a_linked_dataset("bids:source:sub-09/x.nii", "bids-uri", 1)]
+    #[case::uri_of_an_unknown_dataset("bids:other:sub-01/anat/sub-01_T1w.nii", "bids-uri", 0)]
+    #[case::uri_without_its_second_colon("bids:sub-01/anat/sub-01_T1w.nii", "bids-uri", 0)]
+    #[case::uri_by_another_rule("bids::sub-01/anat/sub-01_T1w.nii", "dataset", 0)]
+    #[case::path_by_the_rule_for_uris("sub-01/anat/sub-01_T1w.nii", "bids-uri", 0)]
+    #[case::in_the_dataset("sub-01/anat/sub-01_T1w.nii", "dataset", 1)]
+    #[case::from_the_root("/sub-01/anat/sub-01_T1w.nii", "dataset", 1)]
+    #[case::in_the_subject("anat/sub-01_T1w.nii", "subject", 1)]
+    #[case::subject_written_out("sub-01/anat/sub-01_T1w.nii", "subject", 1)]
+    #[case::in_the_subject_after_two_slashes("//anat/sub-01_T1w.nii", "subject", 0)]
+    #[case::in_stimuli("cat.png", "stimuli", 1)]
+    #[case::stimuli_written_out("stimuli/cat.png", "stimuli", 1)]
+    #[case::beside_the_file("anat/sub-01_T1w.nii", "file", 1)]
+    #[case::not_beside_the_file("sub-01/anat/sub-01_T1w.nii", "file", 0)]
+    #[case::beside_the_file_but_from_the_root("/sub-01/anat/sub-01_T1w.nii", "file", 1)]
+    fn exists_looks_a_path_up_where_its_rule_says(
+        #[case] path: &str,
+        #[case] rule: &str,
+        #[case] expected: u8,
+    ) {
+        let dataset = json!({
+            "dataset_description": { "DatasetLinks": { "source": "../../" } },
+            "tree": {
+                "/sub-01/anat/sub-01_T1w.nii": null,
+                "/stimuli/cat.png": null,
+            },
+        });
+        let file = json!({ "path": "/sub-01/sub-01_scans.tsv", "entities": { "subject": "01" } });
+        let ctx = EvalContext::new(&file, &dataset, &NULL, &NULL);
+
+        let got = evaluate(&format!("exists('{path}', '{rule}')"), &ctx);
+
+        assert_eq!(got, Ok(json!(expected)));
+    }
+
+    /// A file of no subject, such as that of a template, names other files from the root.
+    #[test]
+    fn exists_looks_from_the_root_for_a_file_of_no_subject() {
+        let dataset = json!({ "tree": { "/tpl-X/anat/tpl-X_T1w.nii": null } });
+        let file = json!({ "path": "/tpl-X/anat/tpl-X_epi.nii", "entities": { "template": "X" } });
+        let ctx = EvalContext::new(&file, &dataset, &NULL, &NULL);
+
+        let got = evaluate("exists('tpl-X/anat/tpl-X_T1w.nii', 'subject')", &ctx);
+
+        assert_eq!(got, Ok(json!(1)));
     }
 
     proptest! {

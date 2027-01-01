@@ -378,6 +378,23 @@ machine-readable cases — chiefly around `null` handling — we replicate the r
 covers ordering comparisons with `null`, which neither source gets right (`null >= -60` is `true`, not
 `false`, because JavaScript coerces `null` to `0`).
 
+`exists(…, "bids-uri")` asks for more here than in the reference validator. `IntendedFor` and
+`AssociatedEmptyRoom` may name a file with a BIDS URI, which has the form
+`bids:<dataset-name>:<path>`. The reference accepts any text that starts with `bids:` (`exists` in
+its `src/schema/expressionLanguage.ts`). We check what this dataset can tell (`func_exists` in
+`crates/bids-schema/src/expression.rs`):
+
+| URI | Reference | This validator |
+| --- | --- | --- |
+| `bids::<path>`, and this dataset has no such file | accepts | reports |
+| `bids:source:<path>`, and `source` is a key of `DatasetLinks` | accepts | accepts |
+| `bids:source:<path>`, and it is not | accepts | reports |
+| `bids:<path>`, without the second colon | accepts | reports |
+
+BIDS requires `DatasetLinks` as soon as such URIs are used, and the names of other datasets are its
+keys. Neither validator checks that the other dataset has the file. No dataset in `bids-examples`
+shows this difference.
+
 One schema expression cannot be evaluated by any conforming interpreter:
 `rules.checks.anat.PDT2Echos` calls `len(...)`, a function that does not exist (it should be
 `length`). Rather than add a `len` alias, it is allowlisted in

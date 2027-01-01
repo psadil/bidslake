@@ -41,9 +41,6 @@ pub struct DatasetContext {
     pub subjects: SubjectsContext,
     /// e.g., "raw", "study", "derivatives"
     pub dataset_type: String,
-    /// Pre-computed list of all file and directory paths in the tree (for expression evaluation).
-    #[serde(skip)]
-    pub tree_paths: Vec<String>,
     /// HED schemas built once for the whole dataset from `HEDVersion`, if present.
     /// `None` when `HEDVersion` is absent or the build failed (see `hed_schema_error`).
     #[serde(skip)]
@@ -184,19 +181,13 @@ impl DatasetContext {
         };
 
         // Collect all datatypes present in the dataset
-        // and pre-compute tree paths in a single walk
         let mut datatypes = Vec::new();
-        let mut tree_paths = Vec::new();
         for file in tree.walk_files() {
-            tree_paths.push(file.path.clone());
             if let Some(dt) = schema.index.datatype(&file.path)
                 && !datatypes.iter().any(|d| d == dt)
             {
                 datatypes.push(dt.to_string());
             }
-        }
-        for dir in tree.walk_directories() {
-            tree_paths.push(dir.path.clone());
         }
 
         // Determine modalities from datatypes
@@ -230,7 +221,6 @@ impl DatasetContext {
                 participant_id,
             },
             dataset_type,
-            tree_paths,
             hed_schemas,
             hed_schema_error,
         }
@@ -506,14 +496,20 @@ impl DatasetContext {
     /// validator leaves them empty), so rules gated on them — e.g.
     /// `intersects(dataset.modalities, ["pet"])` → PETMRISequenceSpecifics — are enforced.
     /// This is a deliberate, stricter-than-TS reading of the schema.
+    ///
+    /// `dataset.tree` is an object, as `meta.context` declares it. Its keys are the paths of all
+    /// files and directories, for `exists` to look them up.
     pub fn dataset_context_value(&self) -> Value {
         let subjects_val = serde_json::json!({
             "sub_dirs": self.subjects.sub_dirs,
             "participant_id": self.subjects.participant_id,
         });
+        let files = self.tree.walk_files().map(|file| (&file.path, ()));
+        let directories = self.tree.walk_directories().map(|dir| (&dir.path, ()));
+        let tree: HashMap<_, _> = files.chain(directories).collect();
         serde_json::json!({
             "dataset_description": self.dataset_description,
-            "tree": self.tree_paths,
+            "tree": tree,
             "ignored": self.ignored,
             "datatypes": self.datatypes,
             "modalities": self.modalities,
