@@ -398,8 +398,8 @@ pub fn primary_key(db: &BidsDb, table: &str) -> Result<Vec<String>> {
 ///   `file_path`) and is not one of the [`bidslake::bids::COMPANION_EXTENSIONS`] — the same
 ///   list the walk's `is_primary_data` reads, imported rather than copied so the two cannot
 ///   drift;
-/// - plus the promoted metadata-only records (MRIQC-style): a `.json` that owns its own
-///   `sidecars` row is a record rather than a sidecar — an ordinary sidecar's `sidecars`
+/// - plus the metadata-only records (MRIQC's metrics, a `coordsystem.json`): a `.json` that owns
+///   its own `sidecars` row is a record rather than a sidecar — an ordinary sidecar's `sidecars`
 ///   row is keyed by the image it describes, never by the `.json` itself.
 ///
 /// The datatype set comes from the same schema the walk classifies with. Term-mapped

@@ -286,8 +286,8 @@ struct Collected {
     /// Separate from `imaging_files` rather than one mixed list because
     /// `promote_orphan_sidecars` builds its `by_dir` index with positions aligned to
     /// `imaging_files`; a mixed list would put sidecars and READMEs into the orphan check.
-    /// The two are merged at the flush, where a path in both (a promoted metadata-only
-    /// record) resolves to its data-file row.
+    /// The two are merged at the flush, where a path in both (a `.json` that is a record of its
+    /// own) resolves to its data-file row.
     registry_extra: Vec<RegistryEntry>,
     /// Size and mtime per dataset-relative path.
     ///
@@ -989,10 +989,11 @@ impl BidsParser {
     /// Every file of the part, as registry rows: the non-data files that were collected, then the
     /// data files.
     ///
-    /// A path in both lists is a **promoted** metadata-only record — a sidecar whose data file
-    /// the dataset does not ship (MRIQC), which `promote_orphan_sidecars` turns into a data
-    /// file after the walk already registered it. Only the data-file copy is written, because
-    /// both would have the same `file_id`.
+    /// A path in both lists is a `.json` that is a record of its own: one that other files can be
+    /// linked to ([`Self::process_json_file`]), or a **promoted** metadata-only record — a sidecar
+    /// whose data file the dataset does not ship (MRIQC), which `promote_orphan_sidecars` turns
+    /// into a data file after the walk already registered it. Only the data-file copy is written,
+    /// because both would have the same `file_id`.
     fn registry_rows(&self, dataset_id: &str) -> Vec<Value> {
         let data_paths: HashSet<&str> = self
             .part
@@ -1768,14 +1769,12 @@ impl BidsParser {
         if !keep_undeclared {
             sidecar_entry.retain(|k, _| self.schema.declares("sidecars", k));
         }
-        // The structural key, added only if the metadata does not already claim the name.
-        // That is the same precedence as before: it was inserted first and a sidecar key of
-        // the same name overwrote it, so the sidecar's value still wins. Note the key is the
-        // *data file*'s — a sidecars row is metadata about the file described, not about the
-        // `.json` it was read from, which has a registry row of its own.
-        sidecar_entry
-            .entry("file_id".to_string())
-            .or_insert_with(|| Value::String(self.file_key(dataset_id, file_path).to_string()));
+        // The key is the *data file*'s — a sidecars row is metadata about the file described, not
+        // about the `.json` it was read from, which has a registry row of its own.
+        sidecar_entry.insert(
+            crate::schema::dynamic::SIDECARS_FILE_ID.to_string(),
+            Value::String(self.file_key(dataset_id, file_path).to_string()),
+        );
         Some(Value::Object(sidecar_entry))
     }
 
@@ -1794,6 +1793,9 @@ impl BidsParser {
     /// indexed data file, sits in a datatype directory, and names a subject. That
     /// excludes inheritance templates (a dataset- or subject-level `task-nback_bold.json`),
     /// which describe files elsewhere and must never become records themselves.
+    ///
+    /// A `.json` that other files can be linked to is a record already
+    /// ([`Self::process_json_file`]). It is among the data files here, so it is not added twice.
     fn promote_orphan_sidecars(&mut self) {
         // Structural candidates first: a template — no subject, or outside a datatype
         // directory — can never be promoted, so an ordinary dataset usually stops here.
@@ -2619,6 +2621,16 @@ impl BidsParser {
         // value before it is moved into the sidecar store below).
         self.process_intended_for(dataset_id, rel_path, &json_value);
 
+        // Other files can be linked to this one, as electrodes are to their `coordsystem.json`. It
+        // is then a record of its own, whichever folder above them it lies in.
+        if bids_schema::associations::can_be_target(self.schema.associations(), file_name) {
+            self.part.imaging_files.push(ImagingFile {
+                dataset_id: dataset_id.to_string(),
+                file_path: rel_path.to_string(),
+                projected: None,
+            });
+        }
+
         // Store sidecar info for later inheritance processing.
         self.part.sidecars.push(SidecarInfo {
             dataset_id: dataset_id.to_string(),
@@ -2908,7 +2920,7 @@ impl BidsParser {
     /// The table that the schema's column rules (`rules.tabular_data`) give the rows of a TSV with
     /// a header.
     fn table_of(&self, rel_path: &str) -> Option<&TableSpec> {
-        let (suffix, extension) = split_suffix_ext(rel_path.rsplit('/').next().unwrap_or(rel_path));
+        let (suffix, extension) = split_suffix_ext(rel_path);
         // Datatype from the path, or — for a file above a datatype directory, like
         // a session-level channels.tsv — inferred from the datatype dirs beneath it.
         let datatype = self
@@ -3981,11 +3993,13 @@ fn is_description(rel_path: &str) -> bool {
 /// ingest win this path exists for.
 const BATCH_WINDOW_FILES: usize = 512;
 
-/// Split a tabular filename into its BIDS `(suffix, extension)` via the shared
-/// bids-core parser. The suffix is the trailing token (or the stem for
-/// `participants.tsv` / `samples.tsv`); the extension is `.tsv` or `.tsv.gz`.
-fn split_suffix_ext(file_name: &str) -> (String, String) {
-    let parts = read_entities(file_name);
+/// The BIDS `(suffix, extension)` of the file at `path`, via the shared bids-core parser. The
+/// suffix is the trailing token (or the stem for `participants.tsv` / `samples.tsv`).
+///
+/// The parser gets the file's name alone. It takes the first dot for the start of the extension,
+/// and a folder can have one too (`fmriprep-23.1.0/`).
+fn split_suffix_ext(path: &str) -> (String, String) {
+    let parts = read_entities(path.rsplit('/').next().unwrap_or(path));
     (parts.suffix, parts.extension)
 }
 

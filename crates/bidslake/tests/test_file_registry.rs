@@ -9,8 +9,10 @@
 mod common;
 
 use bidslake::db::BidsDb;
+use bidslake::fs::{BidsFileSystem, LocalFileSystem};
 use bidslake::schema::Schema;
 use rstest::rstest;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 fn fresh() -> anyhow::Result<BidsDb> {
@@ -426,6 +428,45 @@ async fn a_malformed_id_is_refused_by_the_engine() -> anyhow::Result<()> {
         common::count(&db, "file_registry")?,
         0,
         "and nothing may be stored"
+    );
+    Ok(())
+}
+
+/// A sidecar may have a key `file_id` as well, and means something else by it. So it is metadata
+/// like any other that BIDS does not know. The id of another file is the worst that it can hold:
+/// nothing would fail, and the metadata would be that file's.
+#[rstest]
+#[case::number(|_| json!(7))]
+#[case::text(|_| json!("scan-7"))]
+#[case::null(|_| Value::Null)]
+#[case::id_of_another_file(|other: Uuid| json!(other.to_string()))]
+#[tokio::test]
+async fn a_sidecar_does_not_choose_the_id_of_its_row(
+    #[case] value: fn(Uuid) -> Value,
+) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let image = "sub-01/anat/sub-01_T1w.nii.gz";
+    let other = "sub-01/anat/sub-01_T2w.nii.gz";
+    let root_uri = LocalFileSystem::new(dir.path().to_path_buf()).root();
+    let value = value(bidslake::bids::file_id("ds", &root_uri, other));
+    let metadata = json!({ "EchoTime": 0.03, "file_id": value }).to_string();
+    for (path, content) in [
+        (image, ""),
+        (other, ""),
+        ("sub-01/anat/sub-01_T1w.json", &metadata),
+    ] {
+        common::write(dir.path(), path, content.as_bytes());
+    }
+
+    let db = common::ingest_as(dir.path(), "ds").await?;
+
+    assert_eq!(
+        names(
+            &db,
+            "SELECT concat_ws(' ', file_path, EchoTime, other_data) \
+             FROM sidecars JOIN file_registry USING (file_id)"
+        )?,
+        [format!("{image} 0.03 {}", json!({ "file_id": value }))]
     );
     Ok(())
 }

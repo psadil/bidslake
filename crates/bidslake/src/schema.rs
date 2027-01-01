@@ -113,7 +113,10 @@
 //! - **`sidecars`** — the JSON-sidecar metadata for each imaging file after BIDS
 //!   inheritance (dataset-/subject-level sidecars merged, more-specific wins).
 //!   PK `file_id` referencing `file_registry` — the *data* file's id, not the sidecar's
-//!   (the sidecar has its own registry row, under its own path).
+//!   (the sidecar has its own registry row, under its own path). A `.json` has a row under its
+//!   own id if the dataset does not ship its data file, or if `file_associations` can link other
+//!   files to it, as it links electrodes to their `coordsystem.json`. A
+//!   `dataset_description.json` never has one.
 //!   A file that a term map named inherits nothing, because its name has no entities to
 //!   inherit by. It has the metadata of the `.json` beside it that shares its name, if
 //!   there is one.

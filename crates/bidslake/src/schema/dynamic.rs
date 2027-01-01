@@ -72,6 +72,11 @@ use uuid::Uuid;
 /// metaschema; its `objects.*` and `rules.*` sections drive table generation.
 const SCHEMA_JSON: &str = bids_schema::SCHEMA_JSON;
 
+/// The key of the row's own `file_id` in a row of `sidecars`. Its other keys are those of JSON
+/// files, and a `file_id` can be among them. That one goes to `other_data`, because this key ranks
+/// first for the column (see [`ColumnClaims`]).
+pub(crate) const SIDECARS_FILE_ID: &str = "sidecars.file_id";
+
 /// One overlay applied to the base schema. Its provenance is stamped into
 /// `bidslake_overlays` (see [`crate::db::BidsDb`]).
 #[derive(Clone, Debug)]
@@ -1032,7 +1037,7 @@ impl Schema {
         sidecar_fields.push((
             "file_id".to_string(),
             "UUID".to_string(),
-            "file_id".to_string(),
+            SIDECARS_FILE_ID.to_string(),
         ));
 
         // One column per entry of `objects.metadata`, so a field BIDS defines in two senses has
@@ -1993,13 +1998,15 @@ mod tests {
         assert_eq!(column("MiscChannelCount"), Some(("MiscChannelCount", 0)));
         assert_eq!(column("MISCChannelCount"), Some(("MiscChannelCount", 1)));
         assert_eq!(column("miscchannelcount"), None);
-        let aliased: Vec<&str> = claims
+        let mut aliased: Vec<&str> = claims
             .by_key
             .values()
             .filter(|(_, rank)| *rank > 0)
             .map(|(idx, _)| schema.table_columns["sidecars"][*idx].0.as_str())
             .collect();
-        assert_eq!(aliased, ["MiscChannelCount"]);
+        aliased.sort_unstable();
+        // `file_id` is no name of BIDS, but there can be one in a file: see `SIDECARS_FILE_ID`.
+        assert_eq!(aliased, ["MiscChannelCount", "file_id"]);
     }
 
     /// A two-column table, `Name` and `other_data`, where `Name` also answers to `aliases`.

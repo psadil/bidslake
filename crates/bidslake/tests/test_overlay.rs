@@ -414,10 +414,16 @@ async fn undeclared_when_scopes_sidecars_per_file() -> anyhow::Result<()> {
 /// table and its ingestion fragment keeps that table (and the confounds sidecar) from
 /// hoarding the ~1,800 columns the schema does not declare. This is what
 /// `--adapter fmriprep` gets a user, with no hand-written policy.
+#[rstest]
+#[case::the_dataset_itself("")]
+// A folder's name can have a dot in it. That is not where a file's extension starts.
+#[case::inside_another("derivatives/fmriprep-23.2.0")]
 #[tokio::test]
-async fn bundled_fmriprep_adapter_catalogs_undeclared_columns() -> anyhow::Result<()> {
+async fn bundled_fmriprep_adapter_catalogs_undeclared_columns(
+    #[case] folder: &str,
+) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    write_derivative_tree(dir.path());
+    write_derivative_tree(&dir.path().join(folder));
 
     let ingestion = Ingestion::from_sources(&[
         bids_schema::bundled_ingestion_source("base").expect("base ingestion"),
