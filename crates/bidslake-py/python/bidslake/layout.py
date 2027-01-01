@@ -53,8 +53,9 @@ class Table:
     def lazy(self) -> LazyFrame:
         """A Polars LazyFrame over the table.
 
-        Backed by a Polars IO source that pushes column projection into DuckDB and applies
-        predicates via Polars (see `_lazy`). Projection pushdown is the win for wide tables.
+        Backed by a Polars IO source that pushes column projection and limits into DuckDB and
+        applies predicates via Polars (see `_lazy`). Projection pushdown is the win for wide
+        tables.
         """
         return build_lazy(self._lake, self._base_sql())
 
@@ -198,6 +199,9 @@ class BidsLake:
         `sub`/path-prefix). Joined-table columns are namespaced
         `sidecar__*`/`participant__*`/`dataset__*`/`scan__*` (BIDS's own `__` convention) so
         they never collide with the registry's own columns.
+
+        The order of the rows is not defined, and it depends on the columns that a lazy query
+        reads. Sort them before you take a `head`.
         """
         return Table(self, "files", sql=self._files_sql())
 

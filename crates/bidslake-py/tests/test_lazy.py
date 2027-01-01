@@ -1,9 +1,11 @@
-"""Lazy table access via the Polars IO source (projection + correct predicates)."""
+"""Lazy table access via the Polars IO source (projection, limits + correct predicates)."""
 
 from __future__ import annotations
 
 import polars as pl
 import pytest
+
+BOLD = pl.col("suffix") == "bold"
 
 
 def test_lazy_matches_eager_with_predicate(lake):
@@ -17,6 +19,44 @@ def test_lazy_matches_eager_with_predicate(lake):
     lazy = lake.all_files.lazy().filter(pred).select(cols).sort("file_path").collect()
 
     assert eager.equals(lazy)
+
+
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        pytest.param(lambda files: files.head(20).filter(BOLD), id="limit, then filter"),
+        pytest.param(lambda files: files.filter(BOLD).head(20), id="filter, then limit"),
+        pytest.param(lambda files: files.sort("file_id").head(5), id="sort, then limit"),
+        pytest.param(lambda files: files.filter(BOLD).select("desc"), id="filter, then columns"),
+        pytest.param(lambda files: files.with_row_index("i").select("i"), id="row numbers alone"),
+    ],
+)
+def test_a_lazy_query_keeps_its_order_of_steps(lake, query, engine):
+    """Polars hands the source a limit and a filter at once, and the limit comes first.
+
+    The streaming engine drops a column that the query didn't ask for. The in-memory one keeps it.
+    """
+    eager = query(lake.all_files.pl())
+
+    lazy = query(lake.all_files.lazy()).collect(engine=engine)
+
+    assert lazy.equals(eager)
+
+
+def test_a_lazy_query_fetches_only_the_cells_it_needs(lake, monkeypatch):
+    fetched = []
+    query = lake._query
+
+    def recorded(sql, params):
+        fetched.append(query(sql, params))
+        return fetched[-1]
+
+    monkeypatch.setattr(lake, "_query", recorded)
+
+    lake.all_files.lazy().head(20).filter(BOLD).select("file_path").collect()
+
+    assert (fetched[-1].height, sorted(fetched[-1].columns)) == (20, ["file_path", "suffix"])
 
 
 @pytest.fixture(scope="module")

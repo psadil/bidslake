@@ -74,6 +74,7 @@ def test_the_difference_of_two_timestamps_is_the_one_python_gives(lake, a, b):
         ("[INTERVAL 1 HOUR, NULL]", [HOUR, None]),
         ("array_value(INTERVAL 1 HOUR)", [HOUR]),
         ("{'gaps': [INTERVAL 1 HOUR]}", {"gaps": [HOUR]}),
+        ("MAP {'gap': INTERVAL 1 HOUR}", {"gap": HOUR}),
     ],
 )
 def test_an_interval_is_a_timedelta_at_any_depth(lake, interval, expected):
@@ -81,13 +82,6 @@ def test_an_interval_is_a_timedelta_at_any_depth(lake, interval, expected):
     df = lake.sql(f"SELECT {interval} AS found")
 
     assert df.to_dicts() == [{"found": expected}]
-
-
-def test_an_interval_in_a_map_is_a_timedelta(lake):
-    """Polars 2 reads a map as a `dict`, and Polars 1 as a list of its entries."""
-    [found] = lake.sql("SELECT MAP {'gap': INTERVAL 1 HOUR} AS found").to_dicts()
-
-    assert found["found"] in ({"gap": HOUR}, [{"key": "gap", "value": HOUR}])
 
 
 def test_an_interval_column_without_rows_is_a_duration(lake):
