@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 
 /// Map each entity's abbreviation (`entity`, falling back to `name`) → its schema object-key,
 /// from `schema.objects.entities`. e.g. `"sub" → "subject"`. Used to lift a filename's raw
-/// entity keys into the schema's namespace, matching the reference validator.
+/// entity keys into the schema's namespace.
 pub fn entity_name_to_key(schema: &Value) -> HashMap<String, String> {
     let mut map = HashMap::new();
     if let Some(ents) = schema
@@ -37,6 +37,14 @@ pub fn entity_name_to_key(schema: &Value) -> HashMap<String, String> {
         }
     }
     map
+}
+
+/// The `entities` that an expression sees: every label under the entity's short name and under its
+/// key in `objects.entities`. The schema's rules use either, as in `"res" in entities` and
+/// `entities.resolution`.
+pub fn entities_value(short: &HashMap<String, String>, keyed: &HashMap<String, String>) -> Value {
+    let both = short.iter().chain(keyed);
+    both.map(|(name, label)| (name, label.as_str())).collect()
 }
 
 /// The schema-derived lookups [`FileContext::derive`] needs, in a form that answers in one hash
@@ -202,7 +210,7 @@ impl FileContext {
             "suffix": self.parts.suffix,
             "datatype": self.datatype,
             "modality": self.modality,
-            "entities": self.entities,
+            "entities": entities_value(&self.parts.entities, &self.entities),
         })
     }
 }
@@ -227,8 +235,8 @@ mod tests {
     }
 
     /// The selector context's shape is a contract with every `meta.associations` and
-    /// `rules.checks` selector in the schema: the key names, the fact that entities arrive in
-    /// the schema's *key* namespace (`subject`, not `sub`), and — for a file outside a datatype
+    /// `rules.checks` selector in the schema: the key names, the fact that an entity arrives under
+    /// both of its names (`sub` and `subject`), and — for a file outside a datatype
     /// directory — that `datatype`/`modality` are present and **null** rather than absent.
     /// `EvalContext::get` distinguishes those two (`Some(&Null)` vs `None`), and selectors such
     /// as `datatype == "func"` see different things, so the null case is pinned deliberately.
@@ -245,7 +253,7 @@ mod tests {
                 "suffix": "bold",
                 "datatype": "func",
                 "modality": "mri",
-                "entities": { "subject": "01", "task": "rest", "run": "01" },
+                "entities": { "sub": "01", "subject": "01", "task": "rest", "run": "01" },
             })
         );
 
@@ -272,7 +280,7 @@ mod tests {
                 "suffix": "dwi",
                 "datatype": "dwi",
                 "modality": "mri",
-                "entities": { "subject": "01" },
+                "entities": { "sub": "01", "subject": "01" },
             })
         );
     }
@@ -318,7 +326,7 @@ mod tests {
                 "suffix": "",
                 "datatype": null,
                 "modality": null,
-                "entities": { "subject": "01" },
+                "entities": { "sub": "01", "subject": "01" },
             })
         );
     }

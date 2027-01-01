@@ -16,7 +16,7 @@ use crate::inheritance::SidecarOverride;
 use crate::inheritance::read_sidecars;
 use crate::issues::DatasetIssues;
 use crate::schema::BidsSchema;
-use bids_schema::context::FileContext;
+use bids_schema::context::{FileContext, entities_value};
 use hed_validator_rs::schema::{SchemaCollection, load_schema_version};
 use serde::Serialize;
 use serde_json::Value;
@@ -463,8 +463,6 @@ impl BidsContext {
     /// [`DatasetContext::dataset_context_value`] and its siblings, which build them once
     /// per dataset.
     pub fn to_file_value(&self) -> Value {
-        let entities_val: Value = serde_json::to_value(&self.entities).unwrap_or(Value::Null);
-
         let columns_val: Value = {
             let mut map = serde_json::Map::new();
             for (key, values) in &self.columns {
@@ -479,7 +477,7 @@ impl BidsContext {
         serde_json::json!({
             "path": self.path,
             "size": self.size,
-            "entities": entities_val,
+            "entities": entities_value(&self.raw_entities, &self.entities),
             "datatype": self.datatype,
             "suffix": self.suffix,
             "extension": self.extension,
