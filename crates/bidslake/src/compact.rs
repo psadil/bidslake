@@ -22,7 +22,7 @@ use anyhow::{Context, Result};
 use duckdb::Connection;
 use std::collections::{HashMap, HashSet};
 
-use crate::schema::dynamic::quote_ident;
+use crate::schema::dynamic::{quote_ident, sql_lit};
 
 /// What a compaction did, for reporting. `bidslake compact` prints all four, turning the
 /// block pair into a percentage; `docs/roadmap.md` ("Reclaiming space after a re-index") says
@@ -107,8 +107,8 @@ fn fk_dependency_order(conn: &Connection, tables: &[String]) -> Result<Vec<Strin
 /// Empty for an empty table, which is why callers skip those.
 fn physical_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
     let sql = format!(
-        "SELECT DISTINCT column_name FROM pragma_storage_info('src.{}')",
-        table.replace('\'', "''")
+        "SELECT DISTINCT column_name FROM pragma_storage_info({})",
+        sql_lit(&format!("src.{table}"))
     );
     let mut stmt = conn.prepare(&sql)?;
     let cols = stmt
@@ -122,9 +122,9 @@ fn physical_columns(conn: &Connection, table: &str) -> Result<Vec<String>> {
 pub fn compact(src_path: &str, dst_path: &str) -> Result<CompactStats> {
     let conn = Connection::open_in_memory().context("opening working connection")?;
     conn.execute_batch(&format!(
-        "ATTACH '{}' AS src (READ_ONLY); ATTACH '{}' AS dst;",
-        src_path.replace('\'', "''"),
-        dst_path.replace('\'', "''"),
+        "ATTACH {} AS src (READ_ONLY); ATTACH {} AS dst;",
+        sql_lit(src_path),
+        sql_lit(dst_path),
     ))
     .context("attaching source and destination")?;
 

@@ -60,12 +60,13 @@ async fn build_churned_catalog(src: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Ingest to a file, compact it, and assert the copy is complete and smaller.
+/// Ingest to a file, compact it, and assert the copy is complete and smaller. Both names stand in
+/// SQL, where a quote has to be doubled.
 #[tokio::test]
 async fn compact_preserves_everything_and_reclaims_space() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let src = dir.path().join("catalog.duckdb");
-    let dst = dir.path().join("compacted.duckdb");
+    let src = dir.path().join("it's.duckdb");
+    let dst = dir.path().join("it's-compacted.duckdb");
     build_churned_catalog(&src).await?;
 
     let before = {

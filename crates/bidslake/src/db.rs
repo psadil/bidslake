@@ -221,8 +221,8 @@ impl BidsDb {
             .unwrap_or_else(std::env::temp_dir);
         conn.execute(
             &format!(
-                "SET temp_directory = '{}'",
-                temp_dir.display().to_string().replace('\'', "''")
+                "SET temp_directory = {}",
+                sql_lit(&temp_dir.display().to_string())
             ),
             [],
         )?;
