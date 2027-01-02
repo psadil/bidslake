@@ -50,7 +50,7 @@
 //!     "SELECT s.file_path \
 //!      FROM participants p \
 //!      JOIN all_files s ON s.dataset_id = p.dataset_id \
-//!                  AND s.file_path LIKE p.participant_id || '/%' \
+//!                  AND p.participant_id = 'sub-' || s.sub \
 //!      WHERE p.age < 30 AND s.suffix = 'T1w' \
 //!      ORDER BY s.file_path",
 //! )?;

@@ -1,8 +1,8 @@
 """Small shared SQL-building helpers.
 
-The one place identifier quoting lives, so `layout`, `_lazy`, and the wide-view
-builder all quote the same way. (BIDS TSV headers / metadata fields can be
-reserved words or mixed-case, so every identifier is double-quoted.)
+The one place identifier quoting lives, so `layout` and `_lazy` quote the same way.
+(BIDS TSV headers / metadata fields can be reserved words or mixed-case, so every
+identifier is double-quoted.)
 
 The registry's name and the SQLAlchemy compilation step live here for the same
 reason: both are shared, and neither can import `layout`, which imports this.

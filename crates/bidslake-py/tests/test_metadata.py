@@ -241,24 +241,25 @@ def test_associations_can_be_filtered_by_kind(ds001_bold):
 # -- the wide joined view ----------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def files_view_columns(lake):
-    return set(lake.files.pl().columns)
-
-
-def test_joined_columns_are_namespaced(files_view_columns):
-    expected = {"sidecar__RepetitionTime", "participant__age", "file_path", "task"}
-
-    assert expected <= files_view_columns
-
-
-def test_no_bare_metadata_column_leaks(files_view_columns):
-    """Namespaced on purpose.
+def test_joined_columns_are_namespaced(lake):
+    """Namespaced on purpose, and without the key of the join, which the file has already.
 
     An unprefixed `RepetitionTime` would collide with a same-named column from any other
     joined source.
     """
-    assert "RepetitionTime" not in files_view_columns
+    joined = [
+        f"{name}__{column}"
+        for name, table, key in [
+            ("scan", "scans", "file_id"),
+            ("sidecar", "sidecars", "file_id"),
+            ("participant", "participants", "dataset_id"),
+            ("dataset", "dataset_description", "dataset_id"),
+        ]
+        for column in lake.columns(table)
+        if column != key
+    ]
+
+    assert lake.files.pl().columns == [*lake.columns("all_files"), *joined]
 
 
 def test_files_spans_every_walked_file(lake):
