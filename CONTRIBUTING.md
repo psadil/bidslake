@@ -120,8 +120,8 @@ overlay, a change to the DDL model itself.
 
 - **rust** — `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
 - **python** — `pytest`, which includes `test_codegen.py` (the generated `COLUMNS` map equals the
-  real database) and `test_typing.py` (asserts `ty` *rejects* a fixture of bad queries — the one
-  typing check the `ty` hook cannot make); then `ty check python/bidslake`.
+  real database) and `test_typing.py` (asserts `ty` *rejects* a fixture of bad queries and accepts
+  the good ones, which the `ty` hook cannot check); then `ty check python/bidslake`.
 - **docs** — `cargo doc` with `RUSTDOCFLAGS="-D warnings"`, `cargo test --doc`, `mdbook build`, and
   a `lychee` link check over `docs/`, `README.md`, `CONTRIBUTING.md` and `crates/*/README.md` with
   the network on. The `prek` hook runs the same check offline, so a dead upstream URL fails in CI

@@ -423,8 +423,9 @@ class BidsLake:
             table: The table to iterate; the whole file registry by default.
             **filters: One keyword per column (BIDS entity, `datatype`/`suffix`/`extension`/
                 `modality`, or `dataset_id`). A scalar matches by equality, a sequence by
-                `IN (...)`, and `None` by `IS NULL` — so `ses=None` selects sessionless
-                files. With no filters, iterates the whole table across every dataset in the
+                `IN (...)`, and `None` by `IS NULL`, alone or in a sequence — so `ses=None`
+                selects sessionless files, and `ses=["01", None]` those of session 01 as well.
+                With no filters, iterates the whole table across every dataset in the
                 database.
 
         Yields:
@@ -485,11 +486,16 @@ class BidsLake:
         written in the query. Arithmetic between small ones is therefore 32-bit, and raises an
         error if the result does not fit: write `{4 * 1024**3}`, not `{4} * 1024 * 1024 * 1024`.
 
+        A t-string's value is bound as it is, so a number stays a number and a date stays a date.
+        A conversion or a format would turn it into text, so either raises an error. Where text
+        is meant, write `{f"{sub:0>2}"}` and not `{sub:0>2}`.
+
         Args:
             query: A plain SQL string; a PEP 750 t-string, whose interpolations are lowered
                 to DuckDB bind parameters — never string-concatenated — so values can't
                 inject SQL; or a SQLAlchemy statement.
-            params: Positional bind parameters, for the plain-string form.
+            params: Positional bind parameters, for the plain-string form only. The other two
+                hold their own values.
 
         Returns:
             The whole result set as a Polars DataFrame. An `INTERVAL`, such as the difference of
@@ -499,11 +505,18 @@ class BidsLake:
             TypeError: If a value has a type that cannot be bound, or is a `datetime` or `time`
                 with a time zone. A column holds the clock time that each file wrote, so its
                 rows can be in different zones, and there is no one zone to convert the value
-                to.
+                to. Also if an interpolation has a conversion or a format (`{sub=}` has one: it is
+                short for `sub={sub!r}`), or if `params` comes with a t-string or a statement.
             RuntimeError: If DuckDB refuses the query, or if an `INTERVAL` in the result has
                 months, because a month has no fixed length. `age(a, b)` gives months, and
                 `a - b` gives the exact time instead.
         """
+        if params and isinstance(query, (Template, ClauseElement)):
+            raise TypeError(
+                "params are for a plain SQL string only. Any other query holds its own values: "
+                "write {sub} in a t-string, AllFiles.sub == sub in a SQLAlchemy statement, and "
+                "text(...).bindparams(sub=sub)"
+            )
         if isinstance(query, ClauseElement):
             return self._query(*compile_statement(query))
         if isinstance(query, Template):
@@ -511,6 +524,15 @@ class BidsLake:
             values: list[Any] = []
             for item in query:
                 if isinstance(item, Interpolation):
+                    formatting = f"!{item.conversion}" if item.conversion else ""
+                    formatting += f":{item.format_spec}" if item.format_spec else ""
+                    if formatting:
+                        field = f"{{{item.expression}{formatting}}}"
+                        raise TypeError(
+                            f"unsupported SQL parameter {field}: a value is bound as it is, with "
+                            f'no conversion, format or `=`. Write {{f"{field}"}} for the formatted '
+                            f"text, or {{{item.expression}}} for the value"
+                        )
                     text_parts.append("?")
                     values.append(item.value)
                 else:
@@ -579,19 +601,14 @@ class BidsLake:
             if key not in cols:
                 raise KeyError(f"column {key!r} not in table {table!r}; available: {sorted(cols)}")
             ident = quote_ident(key)
-            if val is None:
-                clauses.append(f"{ident} IS NULL")
-            elif isinstance(val, (list, tuple, set, frozenset)):
-                vals = list(val)
-                if not vals:
-                    clauses.append("FALSE")  # `IN ()` matches nothing
-                else:
-                    placeholders = ", ".join("?" * len(vals))
-                    clauses.append(f"{ident} IN ({placeholders})")
-                    params.extend(vals)
-            else:
-                clauses.append(f"{ident} = ?")
-                params.append(val)
+            vals = val if isinstance(val, (list, tuple, set, frozenset)) else [val]
+            known = [v for v in vals if v is not None]
+            clause = f"{ident} IN ({', '.join('?' * len(known))})" if known else "FALSE"
+            if len(known) < len(vals):  # `IN` compares, and nothing equals a NULL
+                # Without `IS TRUE`, DuckDB 2.0.1 can lose the `IN` on the key of a join.
+                clause = f"({clause} OR {ident} IS NULL) IS TRUE"
+            clauses.append(clause)
+            params.extend(known)
         return " AND ".join(clauses), params
 
     def _resolve(self, dataset_id: str, root_uri: str | None, file_path: str) -> str:
