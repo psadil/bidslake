@@ -1278,8 +1278,14 @@ async fn an_inherited_file_goes_to_the_table_bids_names(
 /// rule's `index_columns` and not from the table's name. So the second row for group 2 adds
 /// none. The key here is a number under a header that SQL reserves, so it has to be typed and
 /// quoted like any other column, and a value that is no number leaves its row without a key.
+/// Where the other columns of the file are not stored, the table has no column but its key.
+#[rstest]
+#[case::with_other_data("store")]
+#[case::with_nothing_but_the_key("catalog")]
 #[tokio::test]
-async fn an_overlay_may_declare_a_table_keyed_by_its_index_columns() -> anyhow::Result<()> {
+async fn an_overlay_may_declare_a_table_keyed_by_its_index_columns(
+    #[case] undeclared: &str,
+) -> anyhow::Result<()> {
     let overlay = AppliedOverlay {
         source: "labtest".to_string(),
         content: serde_json::json!({
@@ -1307,7 +1313,14 @@ async fn an_overlay_may_declare_a_table_keyed_by_its_index_columns() -> anyhow::
             }
         }),
     };
-    let schema = Schema::load_with_overlays(None, &[overlay])?;
+    let ingestion = Ingestion::from_sources(&[
+        bids_schema::bundled_ingestion_source("base").unwrap(),
+        &format!(
+            r#"{{ "IngestionSchemaVersion": "0.1.0",
+                 "tables": {{ "groups": {{ "undeclared": "{undeclared}" }} }} }}"#
+        ),
+    ])?;
+    let schema = Schema::load_full(None, &[overlay], ingestion, &[])?;
     let dir = tempfile::tempdir()?;
     write(
         dir.path(),

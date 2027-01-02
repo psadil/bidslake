@@ -3024,10 +3024,19 @@ impl BidsParser {
         // Group by (table, column names). The batch declares the key's columns to one
         // `read_csv`, so every column resolves identically in every member. Borrowed from
         // `pending`, so a wide header is not copied once per file to key it.
-        let mut groups: HashMap<(&str, &[String]), Vec<usize>> = HashMap::new();
+        //
+        // Two files can list one session: one under `derivatives/`, and after it the dataset's own,
+        // which is to give it its row. Within one statement, chance would decide. So a subject's
+        // second file goes into a later group than its first.
+        let mut groups: BTreeMap<(usize, &str, &[String]), Vec<usize>> = BTreeMap::new();
+        let mut files_of: HashMap<&str, usize> = HashMap::new();
         for (i, p) in pending.iter().enumerate() {
+            let earlier = match p.table.as_str() {
+                "sessions" => *files_of.entry(&p.aux).and_modify(|n| *n += 1).or_insert(0),
+                _ => 0,
+            };
             groups
-                .entry((p.table.as_str(), p.columns.as_slice()))
+                .entry((earlier, p.table.as_str(), p.columns.as_slice()))
                 .or_default()
                 .push(i);
         }
@@ -3048,7 +3057,7 @@ impl BidsParser {
         // by `__src`, so it is already per file.
         //
         // The registry says already that the files are `ingested` (see `Collected::walk_status`).
-        for (&(table, columns), idxs) in &groups {
+        for (&(_, table, columns), idxs) in &groups {
             let Some(spec) = self.schema.tabular().table(table) else {
                 continue;
             };
@@ -3125,11 +3134,24 @@ impl BidsParser {
                 // `samples.tsv` too: the root indexed last wins. A per-row table has no key to
                 // collide on, and a re-index has cleared its earlier rows already (see
                 // `BidsDb::clear_files`).
-                let verb = match spec.identity {
-                    RowIdentity::PerRow => "INSERT",
-                    _ => "INSERT OR REPLACE",
+                //
+                // `OR REPLACE` leaves alone each column that the statement does not name. So the
+                // second `SELECT`, which has no rows, names those of the table, and one that the
+                // file lacks becomes NULL. The key is not among them: a file without it has to
+                // fail to bind, because a NULL in a key would abort the run. Only `dataset_id` is,
+                // which every row has, because a table can have nothing but its key.
+                let sql = match self.schema.primary_key(table) {
+                    [] => format!("INSERT INTO {table} BY NAME {select}"),
+                    key => format!(
+                        "INSERT OR REPLACE INTO {table} BY NAME {select} \
+                         UNION ALL BY NAME SELECT * EXCLUDE ({}) FROM {table} WHERE false",
+                        key.iter()
+                            .filter(|c| c.as_str() != "dataset_id")
+                            .map(|c| quote_ident(c))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
                 };
-                let sql = format!("{verb} INTO {} BY NAME {select}", spec.table);
                 // None of the batch's rows are written. Its files are recorded as `failed`, so
                 // that the registry tells them from those that were read and have no rows.
                 if let Err(e) = db.conn.execute(&sql, []) {

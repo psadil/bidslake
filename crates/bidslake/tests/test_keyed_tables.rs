@@ -8,8 +8,14 @@
 mod common;
 
 use anyhow::Result;
-use bidslake::{db::BidsDb, schema::Schema};
-use common::{count, ingest, primary_key, write};
+use bidslake::{
+    db::BidsDb,
+    schema::{AppliedOverlay, Schema},
+};
+use common::{
+    assert_same_contents, count, ingest, ingest_inferred_into, ingest_with_schema,
+    ingest_with_schema_into, primary_key, texts, write,
+};
 use rstest::rstest;
 use std::path::Path;
 use tempfile::TempDir;
@@ -278,6 +284,155 @@ async fn participants_tsv_wins_over_the_walk_stub() -> Result<()> {
     assert_eq!(rows[0].0, "sub-01");
     assert_eq!(rows[0].1, Some(34.0), "age from participants.tsv");
     assert_eq!(rows[0].2.as_deref(), Some("F"));
+    Ok(())
+}
+
+/// A column may have been taken out of a file because nobody else may see it. So a second index has
+/// to leave what a first one of the changed file does, and nothing of the old row.
+#[rstest]
+#[case::participants(
+    "participants.tsv",
+    "participant_id\tage\tgroup\nsub-01\t34\tpatient\n",
+    "participant_id\tsex\nsub-01\tF\n"
+)]
+#[case::sessions_date_and_time_zone(
+    "sub-01/sub-01_sessions.tsv",
+    "session_id\tacq_time\nses-1\t2026-08-01T10:00:00+02:00\n",
+    "session_id\tmood\nses-1\tgood\n"
+)]
+#[case::samples_all_but_the_key(
+    "samples.tsv",
+    "sample_id\tparticipant_id\tsample_type\tstain\nsample-A\tsub-01\ttissue\tNissl\n",
+    "sample_id\tparticipant_id\nsample-A\tsub-01\n"
+)]
+#[tokio::test]
+async fn a_reindex_clears_the_columns_that_a_file_has_lost(
+    #[case] path: &str,
+    #[case] before: &str,
+    #[case] after: &str,
+) -> Result<()> {
+    let dir = TempDir::new()?;
+    write(dir.path(), "dataset_description.json", DESCRIPTION);
+    write(dir.path(), path, before.as_bytes());
+    let db = ingest(dir.path()).await?;
+    write(dir.path(), path, after.as_bytes());
+
+    ingest_inferred_into(&db, dir.path()).await?;
+
+    assert_same_contents(&ingest(dir.path()).await?, &db)
+}
+
+/// An overlay that only one of two runs had gives `samples` a column that the schema of the other
+/// does not know. The columns to clear are those of the table in the catalog.
+#[rstest]
+#[case::only_the_first_run(true)]
+#[case::only_the_second_run(false)]
+#[tokio::test]
+async fn a_reindex_clears_lost_columns_whichever_run_had_an_overlay(
+    #[case] first_run_has_it: bool,
+) -> Result<()> {
+    let overlay = AppliedOverlay {
+        source: "lab".to_string(),
+        content: serde_json::json!({
+            "objects": { "columns": { "batch": {
+                "name": "batch",
+                "display_name": "Batch",
+                "description": "The batch in which the sample was stained.\n",
+                "type": "integer"
+            } } },
+            "rules": { "tabular_data": { "lab": { "LabSamples": {
+                "selectors": ["path == \"/samples.tsv\""],
+                "columns": { "batch": "optional" },
+                "additional_columns": "allowed"
+            } } } }
+        }),
+    };
+    let with_overlay = Schema::load_with_overlays(None, &[overlay])?;
+    let (first, second) = match first_run_has_it {
+        true => (with_overlay, Schema::load(None)?),
+        false => (Schema::load(None)?, with_overlay),
+    };
+    let dir = TempDir::new()?;
+    write(dir.path(), "dataset_description.json", DESCRIPTION);
+    write(
+        dir.path(),
+        "samples.tsv",
+        b"sample_id\tparticipant_id\tsample_type\tbatch\nsample-A\tsub-01\ttissue\t7\n",
+    );
+    let db = ingest_with_schema(dir.path(), first).await?;
+    write(
+        dir.path(),
+        "samples.tsv",
+        b"sample_id\tparticipant_id\nsample-A\tsub-01\n",
+    );
+
+    ingest_with_schema_into(&db, dir.path(), second).await?;
+
+    let rows = texts(&db, "SELECT concat_ws(' ', *COLUMNS(*)) FROM samples")?;
+    assert_eq!(rows, ["keyed sample-A sub-01"]);
+    Ok(())
+}
+
+/// A re-index clears the rows of `scans` that are about an image it finds. The row of an image that
+/// is gone is only replaced, by what the `scans.tsv` that still lists it says now.
+#[tokio::test]
+async fn a_reindex_clears_lost_columns_of_an_image_that_is_gone() -> Result<()> {
+    let (image, scans) = ("sub-01/anat/sub-01_T1w.nii.gz", "sub-01/sub-01_scans.tsv");
+    let dir = TempDir::new()?;
+    write(dir.path(), "dataset_description.json", DESCRIPTION);
+    write(dir.path(), image, b"");
+    write(
+        dir.path(),
+        scans,
+        b"filename\tacq_time\nanat/sub-01_T1w.nii.gz\t2020-01-01T10:00:00Z\n",
+    );
+    let db = ingest(dir.path()).await?;
+    std::fs::remove_file(dir.path().join(image))?;
+    write(
+        dir.path(),
+        scans,
+        b"filename\tnote\nanat/sub-01_T1w.nii.gz\tgood\n",
+    );
+
+    ingest_inferred_into(&db, dir.path()).await?;
+
+    let rows = texts(
+        &db,
+        "SELECT concat_ws(' ', *COLUMNS(* EXCLUDE (file_id))) FROM scans",
+    )?;
+    assert_eq!(rows, [r#"{"note":"good"}"#]);
+    Ok(())
+}
+
+/// Several files can list one session. Its row is what the last of them says, and nothing is left of
+/// the others, whether they have the same header or not. A session that only an earlier file lists
+/// has the row of that one. There are ten subjects with headers of their own, because chance would
+/// be right about some.
+#[tokio::test]
+async fn the_last_of_several_files_gives_a_session_its_whole_row() -> Result<()> {
+    let dir = TempDir::new()?;
+    write(dir.path(), "dataset_description.json", DESCRIPTION);
+    for sub in 10..20 {
+        let mood = format!("mood_{sub}");
+        for (folder, column, rows) in [
+            ("derivatives/a/", "pathology", "ses-1\tflu\nses-2\tflu\n"),
+            ("derivatives/b/", &mood, "ses-1\tsad\n"),
+            ("", &mood, "ses-1\tcalm\n"),
+        ] {
+            let path = format!("{folder}sub-{sub}/sub-{sub}_sessions.tsv");
+            let tsv = format!("session_id\t{column}\n{rows}");
+            write(dir.path(), &path, tsv.as_bytes());
+        }
+    }
+
+    let db = ingest(dir.path()).await?;
+
+    let rows = texts(
+        &db,
+        "SELECT DISTINCT concat_ws(' ', session_id, pathology, other_data->>'$.*') \
+         FROM sessions ORDER BY ALL",
+    )?;
+    assert_eq!(rows, ["ses-1 calm", "ses-2 flu"]);
     Ok(())
 }
 
