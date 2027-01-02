@@ -288,11 +288,12 @@
 //!            fmriprep_confounds and other pipelines' tables ⇒ timeseries
 //! ```
 //!
-//! The registry and `participants` aren't linked by an explicit column — a file
-//! belongs to a participant via its `file_path` prefix
-//! (`f.file_path LIKE p.participant_id || '/%'`). To filter sidecar metadata by
-//! concept, join `sidecars` to `all_files` on `file_id`; entity values are raw, so join
-//! to `participants` with `'sub-' || f.sub = p.participant_id`.
+//! The registry and `participants` aren't linked by an explicit column: a file belongs to
+//! the participant that its `sub` names. Entity values are raw, so the join is
+//! `p.participant_id = 'sub-' || f.sub`. With an id that BIDS doesn't allow, such as
+//! `sub-01_A`, it takes the file for one of `sub-01`. For those, compare the id with the
+//! folder, `split_part(f.file_path, '/', 1)`. To filter sidecar metadata by concept, join
+//! `sidecars` to `all_files` on `file_id`.
 
 mod described;
 mod description;

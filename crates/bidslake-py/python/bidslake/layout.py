@@ -25,6 +25,25 @@ from .paths import to_text, to_upath, to_uri
 from .relations import Relation
 from .schema._generated import SCHEMA_VERSION, GetFilters
 
+# One row per file with everything that belongs to it, as `<table>__<column>`.
+_FILES = r"""
+SELECT f.*,
+  COLUMNS(sn.* EXCLUDE (file_id)) AS 'scan__\0',
+  COLUMNS(sc.* EXCLUDE (file_id)) AS 'sidecar__\0',
+  COLUMNS(p.* EXCLUDE (dataset_id)) AS 'participant__\0',
+  COLUMNS(d.* EXCLUDE (dataset_id)) AS 'dataset__\0'
+FROM all_files f
+LEFT JOIN scans sn ON sn.file_id = f.file_id
+LEFT JOIN sidecars sc ON sc.file_id = f.file_id
+LEFT JOIN dataset_description d ON d.dataset_id = f.dataset_id
+-- The folder goes first, because the `sub` of `sub-01_A` is only `01`.
+LEFT JOIN participants own
+  ON own.dataset_id = f.dataset_id AND own.participant_id = split_part(f.file_path, '/', 1)
+LEFT JOIN participants p
+  ON p.dataset_id = f.dataset_id
+  AND p.participant_id = coalesce(own.participant_id, 'sub-' || f.sub)
+"""
+
 
 class Table:
     """A queryable view of one database table, materializable as Polars/Arrow.
@@ -206,15 +225,15 @@ class BidsLake:
         The whole registry — narrow with `extension` when you mean only the primary data
         files (`datatype` does not discriminate: a sidecar sits in the same datatype
         directory as its image; a non-data file's `sidecar__*`/`scan__*` columns are
-        simply NULL). Hides the joins (sidecars and scans by `file_id`; files↔participants by
-        `sub`/path-prefix). Joined-table columns are namespaced
+        simply NULL). Hides the joins (sidecars and scans by `file_id`; participants by the
+        first folder of the path, or else by `sub`). Joined-table columns are namespaced
         `sidecar__*`/`participant__*`/`dataset__*`/`scan__*` (BIDS's own `__` convention) so
         they never collide with the registry's own columns.
 
         The order of the rows is not defined, and it depends on the columns that a lazy query
         reads. Sort them before you take a `head`.
         """
-        return Table(self, "files", sql=self._files_sql())
+        return Table(self, "files", sql=_FILES)
 
     def table(self, name: str) -> Table:
         """A `Table` for any table in the database (validated).
@@ -814,30 +833,6 @@ class BidsLake:
                 )
             )
         return out
-
-    def _files_sql(self) -> str:
-        """Build the wide `files` SELECT, namespacing joined columns with `<table>__`."""
-
-        def namespaced(table: str, alias: str, prefix: str, exclude: set[str]) -> str:
-            cols = [c for c in self._columns(table) if c not in exclude]
-            return ", ".join(f"{alias}.{quote_ident(c)} AS {quote_ident(prefix + c)}" for c in cols)
-
-        # `file_id` is excluded from every joined table: it is the join key, so repeating it
-        # under four names would say the same thing four times.
-        sidecar_sel = namespaced("sidecars", "sc", "sidecar__", {"file_id"})
-        scan_sel = namespaced("scans", "sn", "scan__", {"file_id"})
-        participant_sel = namespaced("participants", "p", "participant__", {"dataset_id"})
-        dataset_sel = namespaced("dataset_description", "dd", "dataset__", {"dataset_id"})
-        parts = ["s.*", scan_sel, sidecar_sel, participant_sel, dataset_sel]
-        select = ", ".join(p for p in parts if p)
-        return (
-            f"SELECT {select} FROM (SELECT * FROM {ALL_FILES}) s "
-            "LEFT JOIN scans sn ON sn.file_id = s.file_id "
-            "LEFT JOIN sidecars sc ON sc.file_id = s.file_id "
-            "LEFT JOIN dataset_description dd ON dd.dataset_id = s.dataset_id "
-            "LEFT JOIN participants p ON p.dataset_id = s.dataset_id "
-            "AND ('sub-' || s.sub = p.participant_id OR s.file_path LIKE p.participant_id || '/%')"
-        )
 
     def _warn_on_version_mismatch(self) -> None:
         meta = self._lake.meta()

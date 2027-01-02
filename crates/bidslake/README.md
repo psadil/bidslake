@@ -57,7 +57,7 @@ FROM participants p
 JOIN all_files f
   ON f.dataset_id = p.dataset_id
  AND f.extension = '.nii.gz'
- AND f.file_path LIKE p.participant_id || '/%'
+ AND p.participant_id = 'sub-' || f.sub
 WHERE p.age < 30;
 ```
 
