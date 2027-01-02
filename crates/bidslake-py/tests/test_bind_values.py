@@ -38,7 +38,7 @@ import pytest
 from bidslake.schema.models import Scans
 from hypothesis import example, given
 from hypothesis import strategies as st
-from sqlalchemy import literal, select
+from sqlalchemy import func, literal, select
 
 #: DuckDB's ``UBIGINT`` is the unsigned 64-bit range, so everything in it has an exact
 #: representation and everything in it must survive the round trip.
@@ -87,15 +87,17 @@ def test_an_integer_binds_as_the_first_type_that_holds_it(lake, typed):
 
 @pytest.mark.parametrize(
     "query",
-    [("SELECT round(2.26::DOUBLE, ?)", [1]), (t"SELECT round(2.26::DOUBLE, {1})",)],
-    ids=["plain SQL", "t-string"],
+    [
+        ("SELECT round(2.26::DOUBLE, ?)", [1]),
+        (t"SELECT round(2.26::DOUBLE, {1})",),
+        (select(func.round(2.26, 1)),),
+    ],
+    ids=["plain SQL", "t-string", "SQLAlchemy"],
 )
 def test_a_small_integer_matches_a_function_that_takes_an_integer(lake, query):
     """The regression: DuckDB has no ``round(DOUBLE, BIGINT)``, and said so.
 
-    It widens an ``INTEGER`` to fit a function, but never narrows a ``BIGINT``. A SQLAlchemy
-    statement is not among the forms because it can write a cast of its own, ``?::INTEGER``, which
-    would hide the type bound here.
+    It widens an ``INTEGER`` to fit a function, but never narrows a ``BIGINT``.
     """
     rounded = lake.sql(*query)
 
