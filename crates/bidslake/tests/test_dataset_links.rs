@@ -11,8 +11,9 @@ use bidslake::bids::BidsParser;
 use bidslake::db::BidsDb;
 use bidslake::fs::LocalFileSystem;
 use bidslake::schema::Schema;
+use rstest::rstest;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Write a minimal derivative dataset: a `dataset_description.json` declaring the given
 /// `SourceDatasets` (each a `{"DOI": …}` entry), an optional `DatasetDOI`, and one data file.
@@ -84,6 +85,10 @@ fn count(db: &BidsDb, sql: &str) -> i64 {
 /// the *naming* half of `dataset_links` (`link_type='named'`).
 fn write_dataset_with_links(root: &Path, name: &str, links: &[(&str, &str)]) {
     write_dataset(root, name, &[], None);
+    add_links(root, links);
+}
+
+fn add_links(root: &Path, links: &[(&str, &str)]) {
     let path = root.join("dataset_description.json");
     let mut desc: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -106,6 +111,35 @@ fn link_targets(db: &BidsDb) -> Vec<(String, String, Option<String>)> {
         )
         .unwrap();
     stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Write `out-<subject>`, one root of a dataset that a pipeline was run on subject by subject:
+/// each run has its own FreeSurfer results, and its own DOI.
+fn write_subject_root(dir: &Path, subject: &str) -> PathBuf {
+    let root = dir.join(format!("out-{subject}"));
+    let doi = format!("10.1234/prep-{subject}");
+    write_dataset(&root, "prep", &["10.1234/raw"], Some(&doi));
+    add_links(&root, &[("fs", &format!("../fs-{subject}"))]);
+    root
+}
+
+/// Every row of `dataset_links` and `dataset_identity`, as `<root>: <kind> <identity>`, with the
+/// last part of each URI. The root is empty for a row that holds for every root.
+fn links_by_root(db: &BidsDb) -> Vec<String> {
+    let mut stmt = db
+        .conn
+        .prepare(
+            "SELECT concat(parse_filename(root_uri), ': ', kind, ' ', parse_filename(identity)) \
+             FROM (SELECT root_uri, link_type AS kind, identity FROM dataset_links \
+                   UNION ALL \
+                   SELECT root_uri, source, identity FROM dataset_identity) \
+             ORDER BY ALL",
+        )
+        .unwrap();
+    stmt.query_map([], |r| r.get(0))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
@@ -203,9 +237,7 @@ async fn shards_of_one_dataset_do_not_relate_to_each_other() -> anyhow::Result<(
 }
 
 /// Every root of a dataset is an identity it *is*, and re-indexing one must not drop the
-/// others. `clear_derived_links` wipes all of a dataset's identities before they are
-/// re-recorded, so this only holds because `record_links` re-reads `dataset_roots` rather
-/// than recording the single root the current run happens to be walking.
+/// others.
 #[tokio::test]
 async fn every_root_is_an_identity_and_survives_reindexing_another() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
@@ -235,6 +267,165 @@ async fn every_root_is_an_identity_and_survives_reindexing_another() -> anyhow::
         2,
         "re-indexing one root kept the other's identity"
     );
+    Ok(())
+}
+
+/// Each root has a description of its own, so a run of one root leaves the links of the others.
+/// What a user declares with `--source-dataset` is about the dataset.
+#[rstest]
+#[case::in_order(&["out-01", "out-02"])]
+#[case::in_reverse(&["out-02", "out-01"])]
+#[case::the_first_again(&["out-01", "out-02", "out-01"])]
+#[tokio::test]
+async fn every_root_keeps_its_own_links(#[case] runs: &[&str]) -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    write_subject_root(tmp.path(), "01");
+    write_subject_root(tmp.path(), "02");
+    let db = empty_db();
+
+    for root in runs {
+        ingest_into(&db, &tmp.path().join(root), "prep", &["10.1234/added"]).await;
+    }
+
+    assert_eq!(
+        links_by_root(&db),
+        [
+            ": declared added",
+            ": root_uri out-01",
+            ": root_uri out-02",
+            ": self dataset:prep",
+            "out-01: DatasetDOI prep-01",
+            "out-01: named fs-01",
+            "out-01: source raw",
+            "out-02: DatasetDOI prep-02",
+            "out-02: named fs-02",
+            "out-02: source raw",
+        ]
+    );
+    Ok(())
+}
+
+/// A root that stops declaring something loses it, and no other root does.
+#[rstest]
+#[case::a_description_without_links(Some(r#"{"Name": "prep", "BIDSVersion": "1.10.0"}"#))]
+#[case::no_description(None)]
+#[tokio::test]
+async fn a_root_loses_only_its_own_links(#[case] description: Option<&str>) -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let first = write_subject_root(tmp.path(), "01");
+    let second = write_subject_root(tmp.path(), "02");
+    let db = empty_db();
+    ingest_into(&db, &first, "prep", &[]).await;
+    ingest_into(&db, &second, "prep", &[]).await;
+    let path = second.join("dataset_description.json");
+    match description {
+        Some(text) => fs::write(&path, text)?,
+        None => fs::remove_file(&path)?,
+    }
+
+    ingest_into(&db, &second, "prep", &[]).await;
+
+    assert_eq!(
+        links_by_root(&db),
+        [
+            ": root_uri out-01",
+            ": root_uri out-02",
+            ": self dataset:prep",
+            "out-01: DatasetDOI prep-01",
+            "out-01: named fs-01",
+            "out-01: source raw",
+        ]
+    );
+    Ok(())
+}
+
+/// Links that were recorded before the catalog had `dataset_roots` tell no root. They go with the
+/// first run.
+#[tokio::test]
+async fn indexing_a_root_replaces_links_without_one() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = write_subject_root(tmp.path(), "01");
+    let old = bidslake::links::canonicalize("10.1234/old");
+    let db = empty_db();
+    db.record_dataset_link("prep", "", "named", "fs", "10.1234/old", &old)?;
+    db.record_dataset_identity("prep", "", &old, "DatasetDOI")?;
+
+    ingest_into(&db, &root, "prep", &[]).await;
+
+    assert_eq!(
+        links_by_root(&db),
+        [
+            ": root_uri out-01",
+            ": self dataset:prep",
+            "out-01: DatasetDOI prep-01",
+            "out-01: named fs-01",
+            "out-01: source raw",
+        ]
+    );
+    Ok(())
+}
+
+/// A catalog whose link tables are older than their `root_uri`. Its dataset `prep` has the roots
+/// `out-01` and `out-02` in `dir`, and links that a description declared and that the user added.
+/// Its dataset `raw` has a root and no links.
+fn older_catalog(dir: &Path) -> BidsDb {
+    let db = BidsDb::new(":memory:").unwrap();
+    let dir = format!("file://{}", dir.canonicalize().unwrap().display());
+    db.conn
+        .execute_batch(&format!(
+            "CREATE TABLE dataset_roots (dataset_id TEXT, root_uri TEXT, \
+                 tenure TEXT NOT NULL DEFAULT 'attached', PRIMARY KEY (dataset_id, root_uri)); \
+             CREATE TABLE dataset_links (dataset_id TEXT, link_type TEXT, link_name TEXT, \
+                 declared_ref TEXT, identity TEXT, identity_kind TEXT, identity_base TEXT, \
+                 PRIMARY KEY (dataset_id, link_type, link_name, identity)); \
+             CREATE TABLE dataset_identity (dataset_id TEXT, identity TEXT, identity_kind TEXT, \
+                 source TEXT, PRIMARY KEY (dataset_id, identity)); \
+             INSERT INTO dataset_roots (dataset_id, root_uri) VALUES \
+                 ('prep', '{dir}/out-01'), ('prep', '{dir}/out-02'), ('raw', '{dir}/raw'); \
+             INSERT INTO dataset_links (dataset_id, link_type, link_name, identity) VALUES \
+                 ('prep', 'source', '', 'doi:10.1234/old-raw'), \
+                 ('prep', 'named', 'fs', 'file:///data/old-fs'), \
+                 ('prep', 'declared', '', 'doi:10.1234/added'), \
+                 ('prep', 'alias', 'atlas', 'dataset:atlas'); \
+             INSERT INTO dataset_identity (dataset_id, identity, source) VALUES \
+                 ('prep', 'dataset:prep', 'self'), \
+                 ('prep', '{dir}/out-01', 'root_uri'), \
+                 ('prep', '{dir}/out-02', 'root_uri'), \
+                 ('prep', 'doi:10.1234/old-prep', 'DatasetDOI');"
+        ))
+        .unwrap();
+    db.create_tables(&Schema::load(None).unwrap()).unwrap();
+    db
+}
+
+/// What a description declared held for the whole dataset in an older catalog, so each of its
+/// roots keeps it until that root is indexed. What the user added holds for every root.
+#[tokio::test]
+async fn the_roots_of_an_older_catalog_keep_its_links() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = write_subject_root(tmp.path(), "01");
+    let db = older_catalog(tmp.path());
+
+    ingest_into(&db, &root, "prep", &[]).await;
+
+    assert_eq!(
+        links_by_root(&db),
+        [
+            ": alias dataset:atlas",
+            ": declared added",
+            ": root_uri out-01",
+            ": root_uri out-02",
+            ": self dataset:prep",
+            "out-01: DatasetDOI prep-01",
+            "out-01: named fs-01",
+            "out-01: source raw",
+            "out-02: DatasetDOI old-prep",
+            "out-02: named old-fs",
+            "out-02: source old-raw",
+        ]
+    );
+    let left_behind = "SELECT count(*) FROM duckdb_tables() WHERE table_name LIKE 'dataset%old'";
+    assert_eq!(count(&db, left_behind), 0);
     Ok(())
 }
 
@@ -468,6 +659,7 @@ async fn an_alias_survives_reindexing_and_makes_no_relation() -> anyhow::Result<
 
     db.record_dataset_link(
         "studyA",
+        "",
         "alias",
         "fs",
         "dataset:studyB",
@@ -514,6 +706,7 @@ async fn an_alias_may_name_a_target_indexed_later() -> anyhow::Result<()> {
     ingest_into(&db, &a, "studyA", &[]).await;
     db.record_dataset_link(
         "studyA",
+        "",
         "alias",
         "fs",
         "dataset:studyB",
@@ -536,6 +729,42 @@ async fn an_alias_may_name_a_target_indexed_later() -> anyhow::Result<()> {
             Some("studyB".to_string())
         )],
         "and resolves once the target is indexed, with nothing else re-run"
+    );
+    Ok(())
+}
+
+/// A dataset has no root before it is indexed, and its aliases are listed anyway.
+#[test]
+fn an_alias_may_be_made_before_its_own_dataset_is_indexed() -> anyhow::Result<()> {
+    let db = empty_db();
+    let target = bidslake::links::canonicalize("dataset:studyB");
+
+    db.record_dataset_link("studyA", "", "alias", "fs", "dataset:studyB", &target)?;
+
+    assert_eq!(
+        link_targets(&db),
+        [("studyA".to_string(), "fs".to_string(), None)]
+    );
+    Ok(())
+}
+
+/// A name leads to a dataset, not to each of its roots that declare the same DOI.
+#[tokio::test]
+async fn a_target_with_several_roots_resolves_once() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let roots = ["fs-01", "fs-02", "prep"].map(|root| tmp.path().join(root));
+    write_dataset(&roots[0], "fs", &[], Some("10.1234/fs"));
+    write_dataset(&roots[1], "fs", &[], Some("10.1234/fs"));
+    write_dataset_with_links(&roots[2], "prep", &[("fs", "https://doi.org/10.1234/fs")]);
+    let db = empty_db();
+
+    for (root, dataset_id) in roots.iter().zip(["fs", "fs", "prep"]) {
+        ingest_into(&db, root, dataset_id, &[]).await;
+    }
+
+    assert_eq!(
+        link_targets(&db),
+        [("prep".to_string(), "fs".to_string(), Some("fs".to_string()))]
     );
     Ok(())
 }

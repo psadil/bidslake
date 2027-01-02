@@ -158,7 +158,8 @@ The saving is the whole reason the dial exists: measured 2026-08 on a 1,800-scan
 these two.
 
 Datasets accumulate in one catalog, and a dataset may itself span several ingest roots: naming
-the same `--dataset-id` on a later run adds a root rather than being refused
+the same `--dataset-id` on a later run adds a root rather than being refused, and each root keeps
+the links that its own `dataset_description.json` declares
 ([ADR 0005](../../docs/adr/0005-multi-root-datasets.md)).
 
 **Name every adapter the catalog uses on every index run, not only the one for the dataset being

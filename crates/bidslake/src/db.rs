@@ -275,9 +275,7 @@ impl BidsDb {
             .execute(schema::ADD_DATASET_ROOTS_TENURE, [])
             .context("adding dataset_roots.tenure to an existing catalog")?;
         // Cross-dataset links (see docs/adr/0003).
-        self.conn.execute(schema::CREATE_DATASET_LINKS_TABLE, [])?;
-        self.conn
-            .execute(schema::CREATE_DATASET_IDENTITY_TABLE, [])?;
+        self.create_link_tables()?;
 
         // `descriptions` got its `dataset_id` later than the rest of its columns. Checked first,
         // because filling it in for the rows that a catalog has is needed only once.
@@ -726,11 +724,50 @@ impl BidsDb {
         })
     }
 
-    /// Record one cross-dataset link declaration (`dataset_links`). `INSERT OR REPLACE`
-    /// keeps re-indexing idempotent (see docs/adr/0003).
+    /// Create `dataset_links` and `dataset_identity`, and give those of an older catalog their
+    /// `root_uri`.
+    ///
+    /// The column is part of the primary key, which DuckDB cannot change, so the rows move to a
+    /// new table. What a description declared held for the whole dataset there, so each of its
+    /// roots gets a copy, until a run of that root replaces it. Call this inside a transaction:
+    /// between two of its statements, the links that the user added are not in `dataset_links`.
+    pub fn create_link_tables(&self) -> Result<()> {
+        for (table, create, declared) in [
+            (
+                "dataset_links",
+                schema::CREATE_DATASET_LINKS_TABLE,
+                "link_type IN ('source', 'named')",
+            ),
+            (
+                "dataset_identity",
+                schema::CREATE_DATASET_IDENTITY_TABLE,
+                "source = 'DatasetDOI'",
+            ),
+        ] {
+            self.conn.execute(create, [])?;
+            if !self.has_column(table, "root_uri")? {
+                self.conn
+                    .execute_batch(&format!(
+                        "ALTER TABLE {table} RENAME TO {table}_old; {create} \
+                         INSERT INTO {table} BY NAME \
+                         SELECT coalesce(r.root_uri, '') AS root_uri, o.* FROM {table}_old o \
+                         LEFT JOIN dataset_roots r ON r.dataset_id = o.dataset_id AND {declared}; \
+                         DROP TABLE {table}_old;"
+                    ))
+                    .map_err(duck)
+                    .with_context(|| format!("adding {table}.root_uri to an existing catalog"))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Record one cross-dataset link declaration (`dataset_links`), for the root that makes it,
+    /// or with an empty `root_uri` for every root of the dataset. `INSERT OR REPLACE` keeps
+    /// re-indexing idempotent (see docs/adr/0003).
     pub fn record_dataset_link(
         &self,
         dataset_id: &str,
+        root_uri: &str,
         link_type: &str,
         link_name: &str,
         declared_ref: &str,
@@ -738,11 +775,13 @@ impl BidsDb {
     ) -> Result<()> {
         let mut stmt = self.conn.prepare_cached(
             "INSERT OR REPLACE INTO dataset_links \
-             (dataset_id, link_type, link_name, declared_ref, identity, identity_kind, identity_base) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+             (dataset_id, root_uri, link_type, link_name, declared_ref, identity, identity_kind, \
+              identity_base) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )?;
         stmt.execute(params![
             dataset_id,
+            root_uri,
             link_type,
             link_name,
             declared_ref,
@@ -754,19 +793,23 @@ impl BidsDb {
     }
 
     /// Record one identity a dataset *is* (`dataset_identity`). `source` is its provenance
-    /// (`self`/`DatasetDOI`/`root_uri`). `INSERT OR REPLACE` for idempotent re-indexing.
+    /// (`self`/`DatasetDOI`/`root_uri`), and `root_uri` the root that declares it, empty if none
+    /// does. `INSERT OR REPLACE` for idempotent re-indexing.
     pub fn record_dataset_identity(
         &self,
         dataset_id: &str,
+        root_uri: &str,
         identity: &Identity,
         source: &str,
     ) -> Result<()> {
         let mut stmt = self.conn.prepare_cached(
-            "INSERT OR REPLACE INTO dataset_identity (dataset_id, identity, identity_kind, source) \
-             VALUES (?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO dataset_identity \
+             (dataset_id, root_uri, identity, identity_kind, source) \
+             VALUES (?, ?, ?, ?, ?)",
         )?;
         stmt.execute(params![
             dataset_id,
+            root_uri,
             &identity.value,
             identity.kind.as_str(),
             source
@@ -774,23 +817,27 @@ impl BidsDb {
         Ok(())
     }
 
-    /// Drop a dataset's ingest-derived links and all its identities before re-recording
-    /// them, so a re-index reflects the current `dataset_description.json`.
+    /// Drop the links and the DOI that the description of one root declared before re-recording
+    /// them, so a re-index reflects the current `dataset_description.json`. The other roots of
+    /// the dataset keep theirs. Those without a root go too: they are older than the dataset's rows
+    /// in `dataset_roots`.
     ///
-    /// The cut is *where the statement came from*, not what it says: `source` and `named`
-    /// are both read out of `dataset_description.json`, so they must track the file, while
+    /// The cut is *where the statement came from*, not what it says: `source`, `named` and
+    /// `DatasetDOI` are read out of `dataset_description.json`, so they must track the file, while
     /// `declared` (`--source-dataset`, `bidslake link add`) and `alias`
     /// (`bidslake link alias`) are the user's and are never cleared here. That is one
     /// column of the 2x2 documented on `CREATE_DATASET_LINKS_TABLE`, which is why `alias`
     /// needs no rule of its own — it is simply not in the list.
-    pub fn clear_derived_links(&self, dataset_id: &str) -> Result<()> {
+    pub fn clear_derived_links(&self, dataset_id: &str, root_uri: &str) -> Result<()> {
         self.conn.execute(
-            "DELETE FROM dataset_links WHERE dataset_id = ? AND link_type IN ('source', 'named')",
-            params![dataset_id],
+            "DELETE FROM dataset_links WHERE dataset_id = ? AND root_uri IN ('', ?) \
+             AND link_type IN ('source', 'named')",
+            params![dataset_id, root_uri],
         )?;
         self.conn.execute(
-            "DELETE FROM dataset_identity WHERE dataset_id = ?",
-            params![dataset_id],
+            "DELETE FROM dataset_identity WHERE dataset_id = ? AND root_uri IN ('', ?) \
+             AND source = 'DatasetDOI'",
+            params![dataset_id, root_uri],
         )?;
         Ok(())
     }

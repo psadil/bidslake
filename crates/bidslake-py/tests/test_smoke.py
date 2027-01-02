@@ -5,10 +5,13 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import bidslake
 import pytest
 from bidslake.paths import to_local_path
+from bidslake.schema.models import AllFiles
+from sqlalchemy import select, true
 
 #: The concepts live once, on the registry view; the satellites key on `file_id`.
 CONCEPTS = {"sub", "ses", "task", "run", "datatype", "suffix", "extension", "modality"}
@@ -111,33 +114,32 @@ def test_to_uri_matches_what_the_catalog_stored(roots):
     assert round_tripped == {uri: uri for uri in stored}
 
 
-# -- reading a catalog older than the `tenure` column -------------------------
+# -- reading a catalog older than one of its columns --------------------------
 
 
-@pytest.fixture(scope="module")
-def pre_tenure_roots(tmp_path_factory: pytest.TempPathFactory):
-    """`roots()` over a catalog whose `dataset_roots` predates the `tenure` column.
+def _older_catalog(db: Path, sql: str) -> bidslake.BidsLake:
+    """Open a catalog that `sql` makes.
 
     Fabricated with the `duckdb` CLI, because the old shape predates anything this package
     can write: `bidslake.open` is read-only, and `index` would build the current schema.
     """
     cli = shutil.which("duckdb")
     if cli is None:
-        pytest.skip("no duckdb CLI to fabricate a pre-tenure catalog with")
+        pytest.skip("no duckdb CLI to fabricate an older catalog with")
+    subprocess.run([cli, str(db)], input=sql, text=True, check=True, capture_output=True)
+    return bidslake.open(str(db))
 
-    db = tmp_path_factory.mktemp("pre-tenure") / "old.duckdb"
-    subprocess.run(
-        [cli, str(db)],
-        input=(
-            "CREATE TABLE dataset_roots (dataset_id TEXT, root_uri TEXT, "
-            "PRIMARY KEY (dataset_id, root_uri));"
-            "INSERT INTO dataset_roots VALUES ('study', 'file:///data/study');"
-        ),
-        text=True,
-        check=True,
-        capture_output=True,
+
+@pytest.fixture(scope="module")
+def pre_tenure_roots(tmp_path_factory: pytest.TempPathFactory):
+    """`roots()` over a catalog whose `dataset_roots` predates the `tenure` column."""
+    lake = _older_catalog(
+        tmp_path_factory.mktemp("pre-tenure") / "old.duckdb",
+        "CREATE TABLE dataset_roots (dataset_id TEXT, root_uri TEXT, "
+        "PRIMARY KEY (dataset_id, root_uri));"
+        "INSERT INTO dataset_roots VALUES ('study', 'file:///data/study');",
     )
-    return bidslake.open(str(db)).roots()
+    return lake.roots()
 
 
 def test_a_pre_tenure_catalog_still_opens(pre_tenure_roots):
@@ -155,3 +157,26 @@ def test_a_pre_tenure_root_reads_as_attached(pre_tenure_roots):
     given it.
     """
     assert pre_tenure_roots["tenure"].to_list() == ["attached"]
+
+
+def test_following_a_link_says_that_the_catalog_is_too_old(tmp_path):
+    """DuckDB's own message is about a table that is there."""
+    lake = _older_catalog(
+        tmp_path / "old.duckdb",
+        "CREATE TABLE all_files (dataset_id TEXT, root_uri TEXT, file_path TEXT, sub TEXT);"
+        "CREATE TABLE dataset_link_targets "
+        "(from_dataset_id TEXT, link_name TEXT, target_dataset_id TEXT);",
+    )
+    a = AllFiles.__table__.alias("a")
+    lateral, _ = bidslake.sibling(a, "anat", ("sub",), via="freesurfer")
+    query = select(a.c.file_path).select_from(a.outerjoin(lateral, true()))
+
+    with pytest.raises(RuntimeError, match="an older bidslake made this catalog"):
+        lake.sql(query)
+
+
+def test_another_error_says_nothing_about_the_age_of_the_catalog(lake):
+    with pytest.raises(RuntimeError) as error:
+        lake.sql("SELECT nothing FROM all_files")
+
+    assert not hasattr(error.value, "__notes__")

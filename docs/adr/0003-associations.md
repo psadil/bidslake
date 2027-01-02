@@ -269,7 +269,8 @@ gradient file whose image is missing keeps its rows and describes nothing.
 
 ### 7. Across datasets, declarations are stored and the relation is a query-time view
 
-Two tables, each keyed by a single `dataset_id`, so each ingest writes only its own rows.
+Two tables, each keyed by a `dataset_id` and the root that declares the row
+([ADR 0005](0005-multi-root-datasets.md)), so each ingest writes only its own rows.
 **`dataset_links`** is what a dataset *declares* — one row per `SourceDatasets` entry
 (`link_type='source'`), per `--source-dataset` flag (`'declared'`), per `DatasetLinks` mapping
 (`'named'`), per `bidslake link alias` (`'alias'`) — carrying the verbatim `declared_ref` and the
@@ -299,11 +300,11 @@ unrecognizable reference becomes `opaque:<verbatim>`. Versions are part of the i
 and `…v2.0.0` do not auto-link — and `identity_base` is stored only so `bidslake link list` can
 warn about drift.
 
-A `DatasetLinks` value is resolved against the dataset root by `links::canonicalize_relative_to`,
-because BIDS writes those relative (`derivatives/fmriprep`, `../freesurfer`) far more often than
-absolute; without it a relative value canonicalizes to `dataset:derivatives/fmriprep`, a `Dataset`
-identity no `dataset_identity` row can ever equal, so the link is stored and never resolves.
-Absolute forms pass through untouched.
+A `DatasetLinks` value is resolved against the root that declares it by
+`links::canonicalize_relative_to`, because BIDS writes those relative (`derivatives/fmriprep`,
+`../freesurfer`) far more often than absolute; without it a relative value canonicalizes to
+`dataset:derivatives/fmriprep`, a `Dataset` identity no `dataset_identity` row can ever equal, so
+the link is stored and never resolves. Absolute forms pass through untouched.
 
 ### 9. A link is either provenance or naming, and a query names a link, never a relation
 
@@ -312,8 +313,8 @@ Absolute forms pass through untouched.
 | **provenance** — "came from S" | `source` (`SourceDatasets`) | `declared` |
 | **naming** — "here, N refers to L" | `named` (`DatasetLinks`) | `alias` |
 
-`clear_derived_links` deletes exactly the left column on every re-index, so rows read out of the
-description track the file and the user's survive.
+`clear_derived_links` deletes exactly the left column on every re-index, for the root being indexed,
+so rows read out of a description track the file and the user's survive.
 
 Every arm of `dataset_relations` filters to the provenance types; **naming never produces a
 relation**. Naming is resolved separately by **`dataset_link_targets`** (`link_name` →
@@ -322,9 +323,10 @@ indexed that" from "you misspelled the name". Self-references are kept there, un
 `dataset_relations`: a dataset naming itself is the only way a scope-by-name can mean "my own
 dataset".
 
-**A name is resolved relative to the dataset that declared it**, which is what BIDS `DatasetLinks`
+**A name is resolved relative to the root that declared it**, which is what BIDS `DatasetLinks`
 already means. `sibling(..., via="freesurfer")` joins `dataset_link_targets` on the anchor's own
-`dataset_id`; a link declared in a neighbouring dataset is out of scope.
+`dataset_id` and `root_uri`. An alias holds for every root of its dataset, so the view has it once
+for each. A link declared in a neighbouring dataset is out of scope.
 
 ### 10. Links can be declared by hand, on an existing catalog
 

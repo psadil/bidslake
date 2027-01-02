@@ -200,7 +200,8 @@
 //!   rather than being dropped (ADR 0003).
 //! - **`dataset_links`** — what a dataset declares it came from, one row per
 //!   `SourceDatasets` entry / `--source-dataset` flag / `DatasetLinks` mapping:
-//!   `link_type`, `link_name`, `declared_ref`, and the canonicalized
+//!   `root_uri` (the root that says it, or empty if it holds for every root), `link_type`,
+//!   `link_name`, `declared_ref`, and the canonicalized
 //!   `identity`/`identity_kind`/`identity_base` (see `links.rs`).
 //! - **`dataset_identity`** — what identities a dataset *is* (`self`, `DatasetDOI`,
 //!   `root_uri`), so a present source can be matched as a parent.
@@ -448,9 +449,9 @@ CREATE TABLE IF NOT EXISTS file_associations (
 ///
 /// A `file_path` is relative to the `root_uri` it was walked from, so the two together
 /// address a file: two roots of one dataset can hold the same relative path without
-/// colliding, and everything dataset-scoped (`dataset_description`, `participants`,
-/// `dataset_links`, `dataset_identity`) stays single. The root's URI is its own identifier,
-/// with no separate short label to derive, disambiguate and keep stable (ADR 0005).
+/// colliding, and everything dataset-scoped (`dataset_description`, `participants`) stays
+/// single. The root's URI is its own identifier, with no separate short label to derive,
+/// disambiguate and keep stable (ADR 0005).
 ///
 /// Explicit rather than `SELECT DISTINCT root_uri FROM file_registry` because it is
 /// authoritative for a root that contributed no rows at all — an ingest that found nothing,
@@ -528,16 +529,21 @@ impl Tenure {
 
 // Cross-dataset association (ADR 0003). The dataset-to-dataset relation is deliberately
 // NOT stored — it is resolved at query time by the `dataset_relations` view over these two
-// tables. Each table stays keyed by a single `dataset_id`, so each ingest writes only its
-// own rows, and neither takes foreign keys: a declared source absent from the catalog, the
-// usual case for a derivative, is kept rather than dropped.
+// tables. Each table is keyed by a `dataset_id` and one of its roots, so each ingest writes
+// only its own rows, and neither takes foreign keys: a declared source absent from the
+// catalog, the usual case for a derivative, is kept rather than dropped.
 
 /// DDL for `dataset_links`: what a dataset declares about other datasets. One row per
 /// `SourceDatasets` entry, per `--source-dataset` flag, per `DatasetLinks` mapping, and per
-/// `bidslake link alias`; PK `(dataset_id, link_type, link_name, identity)`. `declared_ref`
-/// keeps the reference verbatim as it was written, for reporting; the canonicalized
-/// `identity`/`identity_kind`/`identity_base` beside it are [`crate::links::Identity`]'s three
-/// fields, and string equality on `identity` alone is the entire matching mechanism.
+/// `bidslake link alias`; PK `(dataset_id, root_uri, link_type, link_name, identity)`.
+/// `declared_ref` keeps the reference verbatim as it was written, for reporting; the
+/// canonicalized `identity`/`identity_kind`/`identity_base` beside it are
+/// [`crate::links::Identity`]'s three fields, and string equality on `identity` alone is the
+/// entire matching mechanism.
+///
+/// `root_uri` is the root whose `dataset_description.json` declares the link. The roots of one
+/// dataset can differ there, when each subject's fMRIPrep output names its own FreeSurfer
+/// results. It is empty for a link that the user asserted, which holds for every root.
 ///
 /// The table holds two **different kinds of statement**, distinguished by `link_type`, and
 /// they are worth naming because only one of them is provenance:
@@ -556,8 +562,9 @@ impl Tenure {
 /// ```
 ///
 /// [`crate::db::BidsDb::clear_derived_links`] deletes exactly the left column on every
-/// re-index, so the derived rows track the file while the user's survive. That is why
-/// `alias` is grouped with `declared` rather than being given a rule of its own.
+/// re-index, for the root being indexed, so the derived rows track the file while the user's
+/// survive. That is why `alias` is grouped with `declared` rather than being given a rule of
+/// its own.
 ///
 /// A naming link never produces a provenance edge: every arm of
 /// [`CREATE_DATASET_RELATIONS_VIEW`] filters both naming types out (ADR 0003).
@@ -567,39 +574,40 @@ impl Tenure {
 pub const CREATE_DATASET_LINKS_TABLE: &str = "
 CREATE TABLE IF NOT EXISTS dataset_links (
     dataset_id TEXT,
+    root_uri TEXT,
     link_type TEXT,
     link_name TEXT,
     declared_ref TEXT,
     identity TEXT,
     identity_kind TEXT,
     identity_base TEXT,
-    PRIMARY KEY (dataset_id, link_type, link_name, identity)
+    PRIMARY KEY (dataset_id, root_uri, link_type, link_name, identity)
 );
 ";
 
-/// DDL for `dataset_identity`: the identities a dataset *is*, PK `(dataset_id, identity)`,
-/// so a source dataset that **is** present in the catalog can be matched as the parent of the
-/// datasets that declare it. The mirror of [`CREATE_DATASET_LINKS_TABLE`], which records what
-/// a dataset points *at*, in the same canonicalized [`crate::links::Identity`] vocabulary.
+/// DDL for `dataset_identity`: the identities a dataset *is*, PK
+/// `(dataset_id, root_uri, identity)`, so a source dataset that **is** present in the catalog
+/// can be matched as the parent of the datasets that declare it. The mirror of
+/// [`CREATE_DATASET_LINKS_TABLE`], which records what a dataset points *at*, in the same
+/// canonicalized [`crate::links::Identity`] vocabulary.
 ///
 /// `source` says which fact produced the row, and takes exactly three values: `self` (the
 /// dataset's own `dataset:<id>`), `root_uri` (one row per registered root), and `DatasetDOI`.
 /// The first two are unconditional — even a dataset ingested through a layout adapter, with no
 /// `dataset_description.json` at all, is identifiable — while `DatasetDOI` appears only when
-/// the root description declares one. Every row is derived, and
-/// [`crate::db::BidsDb::clear_derived_links`] drops the lot on each re-index before they are
-/// rewritten, which is why the roots are read back from `dataset_roots` rather than from the
-/// run in progress.
+/// the root description declares one. `root_uri` is the root of that description, and empty for
+/// the first two, which no description says.
 ///
 /// A missing row is not an error: an absent source dataset simply has no identity here, so
 /// `derived_from`/`source_of` cannot fire for it while `shares_source` still can.
 pub const CREATE_DATASET_IDENTITY_TABLE: &str = "
 CREATE TABLE IF NOT EXISTS dataset_identity (
     dataset_id TEXT,
+    root_uri TEXT,
     identity TEXT,
     identity_kind TEXT,
     source TEXT,
-    PRIMARY KEY (dataset_id, identity)
+    PRIMARY KEY (dataset_id, root_uri, identity)
 );
 ";
 
@@ -623,24 +631,27 @@ CREATE TABLE IF NOT EXISTS dataset_identity (
 /// statements — "here, this word refers to that dataset" — and a reference is not a
 /// derivation (ADR 0003). Naming is resolved separately, by
 /// [`CREATE_DATASET_LINK_TARGETS_VIEW`].
+///
+/// `sources` has each declaration of a dataset once, not once per root. Two datasets with a
+/// root per subject would otherwise pair every root of one with every root of the other.
 pub const CREATE_DATASET_RELATIONS_VIEW: &str = "
 CREATE OR REPLACE VIEW dataset_relations AS
+  WITH sources AS (
+    SELECT DISTINCT dataset_id, identity FROM dataset_links
+    WHERE link_type IN ('source', 'declared')
+  )
   SELECT a.dataset_id AS from_dataset_id, b.dataset_id AS to_dataset_id,
          'shares_source' AS relation, a.identity AS via_identity
-  FROM dataset_links a JOIN dataset_links b ON a.identity = b.identity
+  FROM sources a JOIN sources b ON a.identity = b.identity
   WHERE a.dataset_id <> b.dataset_id
-    AND a.link_type IN ('source', 'declared')
-    AND b.link_type IN ('source', 'declared')
   UNION
   SELECT l.dataset_id, i.dataset_id, 'derived_from', l.identity
-  FROM dataset_links l JOIN dataset_identity i ON i.identity = l.identity
+  FROM sources l JOIN dataset_identity i ON i.identity = l.identity
   WHERE l.dataset_id <> i.dataset_id
-    AND l.link_type IN ('source', 'declared')
   UNION
   SELECT i.dataset_id, l.dataset_id, 'source_of', l.identity
-  FROM dataset_links l JOIN dataset_identity i ON i.identity = l.identity
+  FROM sources l JOIN dataset_identity i ON i.identity = l.identity
   WHERE l.dataset_id <> i.dataset_id
-    AND l.link_type IN ('source', 'declared')
 ;
 ";
 
@@ -659,18 +670,27 @@ CREATE OR REPLACE VIEW dataset_relations AS
 /// a path relative to the dataset root only resolves because the identity was canonicalized
 /// against that root at ingest (see [`crate::links::canonicalize_relative_to`]).
 ///
+/// `from_root_uri` is the root whose files the name holds for, so one name can lead to a
+/// different dataset for each root. A link that holds for every root is there once for each of
+/// them. The `CASE` is NULL for the other links, so that DuckDB doesn't compare each of them
+/// with each root. A target is there once, however many of its own roots declare the identity.
+///
 /// Self-references are kept, unlike in the relations view: a dataset *naming* itself is the
 /// only way a query scoped by name can mean "my own dataset".
 pub const CREATE_DATASET_LINK_TARGETS_VIEW: &str = "
 CREATE OR REPLACE VIEW dataset_link_targets AS
   SELECT l.dataset_id AS from_dataset_id,
+         coalesce(r.root_uri, l.root_uri) AS from_root_uri,
          l.link_name,
          i.dataset_id AS target_dataset_id,
          l.link_type,
          l.declared_ref,
          l.identity AS via_identity
   FROM dataset_links l
-  LEFT JOIN dataset_identity i ON i.identity = l.identity
+  LEFT JOIN dataset_roots r
+    ON r.dataset_id = CASE WHEN l.root_uri = '' THEN l.dataset_id END
+  LEFT JOIN (SELECT DISTINCT dataset_id, identity FROM dataset_identity) i
+    ON i.identity = l.identity
   WHERE l.link_type IN ('named', 'alias')
     AND l.link_name <> ''
 ;

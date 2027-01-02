@@ -13,6 +13,8 @@ result rather than re-running the query per assertion.
 
 from __future__ import annotations
 
+import json
+
 import bidslake
 import pytest
 from bidslake.schema.models import AllFiles
@@ -269,6 +271,61 @@ def test_via_finds_nothing_when_the_link_is_not_declared_here(via_undeclared):
     The name is resolved in the anchor's dataset, which is what BIDS `DatasetLinks` means.
     """
     assert via_undeclared["far__n"].to_list() == [0, 0]
+
+
+#: The `DatasetLinks` of each folder. `out-01` and `out-02` were processed one by one.
+LINKS_BY_ROOT = {
+    "out-01": {"fs": "../fs-01", "both": "../fs-01", "only_here": "../fs-02"},
+    "out-02": {"fs": "../fs-02", "both": "../fs-01"},
+    "fs-01": {},
+    "fs-02": {},
+}
+
+
+@pytest.fixture(scope="module")
+def two_roots(tmp_path_factory, bidslake_cli):
+    """`prep` has two roots and the aliases `both` and `atlas`, and `again` has one of the roots.
+
+    All folders have the same image, so nothing but the link tells which one belongs to a file.
+    """
+    base = tmp_path_factory.mktemp("two-roots")
+    db = base / "cat.duckdb"
+    for folder, links in LINKS_BY_ROOT.items():
+        anat = base / folder / "sub-01" / "anat"
+        anat.mkdir(parents=True)
+        (anat / "sub-01_T1w.nii.gz").touch()
+        description = {"Name": folder, "BIDSVersion": "1.10.0", "DatasetLinks": links}
+        (base / folder / "dataset_description.json").write_text(json.dumps(description))
+    for folder, dataset_id in [
+        ("out-01", "prep"),
+        ("out-02", "prep"),
+        ("out-01", "again"),
+        ("fs-01", "fs-01"),
+        ("fs-02", "fs-02"),
+    ]:
+        bidslake_cli("index", "--input", base / folder, "--output", db, "--dataset-id", dataset_id)
+    for name in ("both", "atlas"):
+        alias = ("--dataset", "prep", "--as", name, "--target", "dataset:fs-01")
+        bidslake_cli("link", "alias", "--database", db, *alias)
+    return bidslake.open(str(db))
+
+
+@pytest.mark.parametrize(
+    ("dataset_id", "via", "expected"),
+    [
+        ("prep", "fs", [("fs-01", 1), ("fs-02", 1)]),
+        ("prep", "only_here", [("fs-02", 1), (None, 0)]),
+        # An alias holds for every root of its dataset, but not for another dataset's files there.
+        ("prep", "atlas", [("fs-01", 1), ("fs-01", 1)]),
+        ("again", "atlas", [(None, 0)]),
+        # The alias says what each root says too, which still makes one file.
+        ("prep", "both", [("fs-01", 1), ("fs-01", 1)]),
+    ],
+)
+def test_via_follows_the_links_of_the_files_own_root(two_roots, dataset_id, via, expected):
+    units = _units(two_roots, ("t1", (), {"suffix": "T1w"}, via), dataset_id=dataset_id)
+
+    assert units.sort("root_uri").select("t1__dataset_id", "t1__n").rows() == expected
 
 
 def test_many_siblings_are_still_one_query(lake):

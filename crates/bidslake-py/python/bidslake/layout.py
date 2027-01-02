@@ -558,7 +558,16 @@ class BidsLake:
     # -- internals ---------------------------------------------------------
 
     def _query(self, sql: str, params: list[Any]) -> DataFrame:
-        return ipc_to_df(self._lake.query_ipc(sql, params))
+        try:
+            return ipc_to_df(self._lake.query_ipc(sql, params))
+        except RuntimeError as error:
+            # `sibling(via=…)` reads this column. Without it, DuckDB says that a table is missing.
+            if "from_root_uri" in str(error):
+                error.add_note(
+                    "If an older bidslake made this catalog, the next `bidslake index` into it "
+                    "brings it up to date."
+                )
+            raise
 
     def _columns(self, table: str) -> dict[str, str]:
         cached = self._col_cache.get(table)

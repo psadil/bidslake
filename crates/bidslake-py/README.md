@@ -215,10 +215,11 @@ works against any catalog defining the name, which a hardcoded `dataset_id` cann
 are free text, and a study processed one subject at a time has one dataset *per subject*
 (`sub-01-freesurfer`, …) with no single id to write down.
 
-The name is resolved **in the anchor's own dataset**, which is what BIDS `DatasetLinks`
-already means. So a sharded study needs no ceremony — each shard's description already
-says which tree is its own — and, deliberately, a link declared in a *neighbouring*
-dataset is not in scope.
+The name is resolved **in the anchor's own dataset and root**, which is what BIDS
+`DatasetLinks` already means. So a sharded study needs no ceremony — each shard's
+description already says which tree is its own, under one `dataset_id` or several — and,
+deliberately, a link declared in a *neighbouring* dataset is not in scope. An alias holds
+for every root of its dataset.
 
 ```bash
 bidslake link alias -d study.duckdb --dataset fmriprep --as freesurfer --target ../freesurfer
