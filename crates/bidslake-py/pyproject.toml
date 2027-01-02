@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 license = { text = "MIT" }
 dependencies = [
-    "polars>=1.9",
+    "polars>=2.0",
     # Query building only. Statements are compiled to a string and run by the Rust engine
     # that owns the connection, so this pulls in no database driver and opens nothing.
     "sqlalchemy>=2.1",
