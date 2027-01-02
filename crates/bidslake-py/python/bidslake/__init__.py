@@ -37,6 +37,8 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
+from upath import UPath
+
 from ._bidslake import file_id
 from .file import BidsFile
 from .layout import BidsLake, Table
@@ -74,16 +76,17 @@ __all__ = [
 
 
 def open(
-    path: str,
+    path: str | os.PathLike[str] | UPath,
     *,
     read_only: bool = True,
-    base_dir: str | os.PathLike[str] | None = None,
-    root_override: Mapping[str, str | os.PathLike[str]] | None = None,
+    base_dir: str | os.PathLike[str] | UPath | None = None,
+    root_override: Mapping[str, str | os.PathLike[str] | UPath] | None = None,
 ) -> BidsLake:
     """Open the bidslake DuckDB database at `path` (read-only by default).
 
     A dataset's `root_uri` is stored as the ingesting host saw it, so both rebasing
-    arguments exist for querying a dataset that has moved since it was indexed.
+    arguments exist for querying a dataset that has moved since it was indexed. Of a `UPath`,
+    they keep only the URI, and not its storage options.
 
     Args:
         path: The DuckDB catalog to open.
@@ -91,7 +94,8 @@ def open(
             contend with a writer.
         base_dir: Rebases every dataset's stored `root_uri` under a new parent, keeping its
             directory name.
-        root_override: Maps specific `dataset_id`s to explicit new roots. Wins over
-            `base_dir`, per dataset.
+        root_override: Maps specific `dataset_id`s, or single roots by their `root_uri`, to
+            explicit new roots. Wins over `base_dir`, per dataset or root. The key of a local
+            root is `to_uri` of its path, because a plain path would be taken for an id.
     """
     return BidsLake(path, read_only=read_only, base_dir=base_dir, root_override=root_override)
