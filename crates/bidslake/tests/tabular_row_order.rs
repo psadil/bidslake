@@ -26,7 +26,7 @@
 mod common;
 
 use bidslake::db::BidsDb;
-use common::{bids_example, count, ingest, walk_tabular, write};
+use common::{bids_example, count, ingest, texts, walk_tabular, write};
 use std::path::Path;
 
 /// Parse a raw TSV: `(header, data_rows)`, each row split on tab.
@@ -206,6 +206,25 @@ async fn trailing_tab_header_still_ingests() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The header of fMRIPrep's confounds has about 25 KB, and this one 100 KB.
+#[tokio::test]
+async fn a_long_header_names_all_of_its_columns() -> anyhow::Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    let names: Vec<String> = (0..100).map(|i| format!("{i:01000}")).collect();
+    let zeros = "\t0".repeat(names.len());
+    write(
+        dir.path(),
+        "sub-01/func/sub-01_task-rest_events.tsv",
+        format!("onset\tduration\t{}\n1\t1{zeros}\n", names.join("\t")).as_bytes(),
+    );
+
+    let db = ingest(dir.path()).await?;
+
+    let stored = texts(&db, "SELECT unnest(json_keys(other_data)) FROM events")?;
+    assert!(stored == names, "{} of {}", stored.len(), names.len());
+    Ok(())
+}
+
 /// Positional tables (`*_channels`/`*_electrodes`/`*_optodes`) must keep TSV line
 /// order in `row_idx` — the channel/sensor order maps to a recording's columns, so
 /// each file's rows are numbered in line order (unlike events), although the batch is
@@ -315,8 +334,8 @@ async fn xeeg_mixed_line_endings_batch_correctly() -> anyhow::Result<()> {
 }
 
 /// Files whose headers name the same columns share one batch whatever their line endings, and
-/// whether or not they start with a BOM (psadil/bidslake#56), so one `read_csv` reads CRLF, LF
-/// and BOM-prefixed files together. Each must read as it would alone: every row once, the
+/// whether or not they start with a BOM (psadil/bidslake#56), so one `read_csv` reads CRLF, LF,
+/// bare CR and BOM-prefixed files together. Each must read as it would alone: every row once, the
 /// header never a row, and no `\r` left in its last column, where a file read under another
 /// file's line ending would keep it.
 ///
@@ -324,10 +343,11 @@ async fn xeeg_mixed_line_endings_batch_correctly() -> anyhow::Result<()> {
 /// are listed in path order). One header ends in a declared text column, read back as itself,
 /// and the other in an undeclared one, read back from `other_data`.
 #[tokio::test]
-async fn a_batch_reads_crlf_lf_and_bom_files_alike() -> anyhow::Result<()> {
+async fn a_batch_reads_crlf_lf_cr_and_bom_files_alike() -> anyhow::Result<()> {
     // Line endings for (header, first row, second row).
     const CRLF: [&str; 3] = ["\r\n"; 3];
     const LF: [&str; 3] = ["\n"; 3];
+    const CR: [&str; 3] = ["\r"; 3];
     // CRLF lines and then a bare LF, as in `xeeg_hed_score`'s electrodes file.
     const MIXED: [&str; 3] = ["\r\n", "\r\n", "\n"];
     // (task, last column, how to read it back, files in run order as (BOM?, line endings)).
@@ -342,6 +362,8 @@ async fn a_batch_reads_crlf_lf_and_bom_files_alike() -> anyhow::Result<()> {
                 (true, CRLF),
                 (true, LF),
                 (false, MIXED),
+                (false, CR),
+                (true, CR),
             ],
         ),
         (
@@ -354,6 +376,8 @@ async fn a_batch_reads_crlf_lf_and_bom_files_alike() -> anyhow::Result<()> {
                 (true, LF),
                 (true, CRLF),
                 (false, MIXED),
+                (false, CR),
+                (true, CR),
             ],
         ),
     ];
@@ -391,7 +415,7 @@ async fn a_batch_reads_crlf_lf_and_bom_files_alike() -> anyhow::Result<()> {
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    assert_eq!(n, 10, "every events file must be recorded");
+    assert_eq!(n, 14, "every events file must be recorded");
     assert_eq!(failed, 0, "mixed line endings must not fail the batch");
     for (task, _, read_back, files) in &batches {
         for run in 1..=files.len() {

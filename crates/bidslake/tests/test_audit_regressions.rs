@@ -6,6 +6,7 @@
 mod common;
 
 use common::{bids_example, ingest};
+use rstest::rstest;
 
 /// A file is never its own association.
 ///
@@ -102,38 +103,31 @@ async fn the_schema_stamp_stays_a_single_row_across_runs() -> anyhow::Result<()>
     Ok(())
 }
 
-/// `read_head` returns a *complete* first line, however many reads that takes.
+/// `read_first_line` returns a *complete* first line, however many reads that takes, and nothing of
+/// its ending. `read` may legally return fewer bytes than asked for, and does so routinely over
+/// NFS. The batched tabular ingest groups files by this line and takes the column names from it,
+/// so a part of it would make a wrong catalog rather than an error.
 ///
-/// It issued a single `file.read(&mut buf)` and truncated to whatever came back. `read` may
-/// legally return fewer bytes than asked for and does so routinely over NFS, so the header
-/// line came back truncated — and the header line is not incidental: the batched tabular
-/// ingest groups files by its exact bytes and takes the column names from it, so a short read
-/// produced a wrong catalog rather than an error.
-///
-/// A wide header is the realistic case: an fMRIPrep `desc-confounds_timeseries.tsv` at the
-/// measured 1,841 columns runs past 25 KB, well beyond any single chunk.
+/// The lengths are those at which a buffer of 8 KiB ends before, in and after the line ending, and
+/// one that no buffer holds.
+#[rstest]
 #[tokio::test]
-async fn read_head_returns_a_whole_header_line() -> anyhow::Result<()> {
+async fn read_first_line_returns_the_whole_line(
+    #[values("\n0\t1\n", "\r\n0\t1\r\n", "\r0\t1\r", "")] rest: &str,
+    #[values(0, 1, 8190, 8191, 8192, 100_000)] length: usize,
+) -> anyhow::Result<()> {
     use bidslake::fs::{BidsFileSystem, LocalFileSystem};
 
     let dir = tempfile::tempdir()?;
-    let columns: Vec<String> = (0..1841).map(|i| format!("a_comp_cor_{i:05}")).collect();
-    let header = columns.join("\t");
-    std::fs::write(
-        dir.path().join("wide.tsv"),
-        format!("{header}\n0\t1\t2\n").as_bytes(),
-    )?;
-
+    let line: String = ('a'..='z').cycle().take(length).collect();
+    std::fs::write(dir.path().join("events.tsv"), format!("{line}{rest}"))?;
     let fs = LocalFileSystem::new(dir.path().to_path_buf());
-    let head = fs
-        .read_head(std::path::Path::new("wide.tsv"), 64 * 1024, None)
+
+    let read = fs
+        .read_first_line(std::path::Path::new("events.tsv"), None)
         .await?;
 
-    assert_eq!(
-        head.lines().next().unwrap_or_default(),
-        header,
-        "the first line came back truncated"
-    );
+    assert!(read == line, "{} bytes instead of {length}", read.len());
     Ok(())
 }
 

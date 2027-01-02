@@ -165,19 +165,18 @@ async fn sizes_are_the_same_in_several_listings() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `read_head` returns exactly the leading bytes a ranged GET did, and the whole object
-/// when it is shorter than the limit, whether the file's size is known already or not.
+/// `read_first_line` returns the line alone, whether the file's size is known already or not.
 #[tokio::test]
 #[ignore = "network: hits s3://openneuro.org"]
-async fn read_head_is_the_leading_bytes() -> anyhow::Result<()> {
+async fn read_first_line_stops_at_the_line_ending() -> anyhow::Result<()> {
     let (_db, fs) = open(BUCKET, "ds000001").await?;
     let path = Path::new("participants.tsv");
     let whole = fs.read_to_string(path).await?;
     let stat = fs.stat_many(&[path.to_path_buf()]).await?[0];
     assert!(stat.is_some());
     for stat in [stat, None] {
-        assert_eq!(fs.read_head(path, 10, stat).await?, whole[..10]);
-        assert_eq!(fs.read_head(path, 64 * 1024, stat).await?, whole);
+        let line = fs.read_first_line(path, stat).await?;
+        assert_eq!(Some(line.as_str()), whole.lines().next());
     }
     Ok(())
 }
@@ -235,7 +234,7 @@ async fn keys_are_read_literally() -> anyhow::Result<()> {
     for pattern in ["*.json", "[dt]*.json", "?articipants.tsv"] {
         for read in [
             fs.read_to_string(Path::new(pattern)),
-            fs.read_head(Path::new(pattern), 10, None),
+            fs.read_first_line(Path::new(pattern), None),
         ] {
             assert!(
                 read.await.is_err(),

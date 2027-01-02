@@ -12,10 +12,12 @@
 
 mod common;
 
-use common::{count, count_data_files, ingest};
+use bidslake::db::BidsDb;
+use common::{count, count_data_files, ingest, texts, write};
 use rstest::rstest;
 use std::fs;
 use std::os::unix::fs as unix_fs;
+use std::process::Command;
 
 /// Build a dataset of symlinks into a sibling content store, with one broken link.
 fn write_annexed_dataset(root: &std::path::Path) -> std::io::Result<()> {
@@ -89,6 +91,48 @@ async fn symlinked_dataset_ingests_like_a_real_one() -> anyhow::Result<()> {
     )?;
     assert_eq!(tr, Some(2.0), "sidecar metadata should be inherited");
 
+    Ok(())
+}
+
+/// A table that was never fetched has rows that the catalog lacks, so its status and a warning say
+/// that it could not be read. An empty one lacks nothing.
+#[test]
+fn a_table_whose_link_is_broken_is_reported_as_failed() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let ds = tmp.path().join("ds");
+    let never_fetched = [
+        "participants.tsv",
+        "sessions.tsv",
+        "sub-01/func/sub-01_task-rest_events.tsv",
+        "sub-01/motion/sub-01_task-walk_tracksys-imu_motion.tsv",
+        "sub-01/sub-01_scans.tsv",
+    ];
+    let channels = "sub-01/motion/sub-01_task-walk_tracksys-imu_channels.tsv";
+    write(&ds, channels, b"name\nacc_x\n");
+    write(&ds, "sub-01/func/sub-01_task-go_events.tsv", b"");
+    for table in never_fetched {
+        unix_fs::symlink(ds.join("absent"), ds.join(table))?;
+    }
+    let catalog = tmp.path().join("catalog.duckdb");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_bidslake"))
+        .args(["index", "--input"])
+        .arg(&ds)
+        .arg("--output")
+        .arg(&catalog)
+        .output()?;
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let db = BidsDb::new(&catalog.to_string_lossy())?;
+    let failed = "SELECT file_path FROM file_registry WHERE status = 'failed' ORDER BY file_path";
+    assert_eq!(texts(&db, failed)?, never_fetched);
+    for table in never_fetched {
+        assert!(
+            stderr.contains(table),
+            "nothing about {table} in:\n{stderr}"
+        );
+    }
     Ok(())
 }
 

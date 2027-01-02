@@ -137,7 +137,7 @@ fn bench_ingest_s3(c: &mut Criterion) {
 }
 
 /// A [`LocalFileSystem`] that sleeps `delay` before each Rust-side read
-/// (`read_to_string` / `read_head` — the reads the prefetch parallelizes) and before each
+/// (`read_to_string` / `read_first_line` — the reads the prefetch parallelizes) and before each
 /// stat, simulating network round-trip latency deterministically. `read_csv_source`
 /// (DuckDB's read, not the prefetch's) delegates without delay.
 ///
@@ -207,10 +207,9 @@ impl BidsFileSystem for SlowFs {
         })
     }
 
-    fn read_head(
+    fn read_first_line(
         &self,
         path: &Path,
-        max_bytes: usize,
         stat: Option<bidslake::fs::FileStat>,
     ) -> BoxFuture<'_, Result<String>> {
         let delay = self.delay;
@@ -218,7 +217,7 @@ impl BidsFileSystem for SlowFs {
         let path = path.to_path_buf();
         Box::pin(async move {
             tokio::time::sleep(delay).await;
-            inner.read_head(&path, max_bytes, stat).await
+            inner.read_first_line(&path, stat).await
         })
     }
 
