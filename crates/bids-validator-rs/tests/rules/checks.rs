@@ -1,8 +1,10 @@
 use super::super::common::{
-    create_minimal_dataset, create_nifti1_header, tempdir, validate_dataset, validate_dataset_with,
+    create_minimal_dataset, create_nifti1_header, dataset_with, tempdir, validate_dataset,
+    validate_dataset_with,
 };
 use bids_validator_rs::schema::BidsSchema;
 use rstest::rstest;
+use serde_json::{Value, json};
 use std::fs;
 
 /// One malformed NIfTI header per case: write it into an otherwise-valid dataset, validate,
@@ -185,6 +187,50 @@ async fn an_ieeg_recording_needs_an_electrodes_file(
         .map(|i| i.location.as_str())
         .collect();
     assert_eq!(reported_on, expected);
+}
+
+/// `IntendedFor` may name a file in another dataset, if `DatasetLinks` has the name of that dataset.
+#[rstest]
+#[case::linked(json!("bids:source:sub-09/anat/sub-09_T1w.nii"), false)]
+#[case::linked_and_local(json!(["bids:source:sub-09/x.nii", "anat/sub-01_T1w.nii"]), false)]
+#[case::linked_and_missing(json!(["bids:source:sub-09/x.nii", "anat/sub-01_T2w.nii"]), true)]
+#[case::not_linked(json!("bids:other:sub-09/anat/sub-09_T1w.nii"), true)]
+#[tokio::test]
+async fn intended_for_reaches_into_a_dataset_of_datasetlinks(
+    #[case] intended_for: Value,
+    #[case] expected: bool,
+) {
+    let image = "sub-01/fmap/sub-01_dir-AP_epi.nii";
+    let root = dataset_with("raw", &["sub-01/anat/sub-01_T1w.nii", image]);
+    fs::write(
+        root.join("dataset_description.json"),
+        r#"{"Name": "Test", "BIDSVersion": "1.11.1", "DatasetLinks": {"source": "../../"}}"#,
+    )
+    .unwrap();
+    let sidecar = json!({ "IntendedFor": intended_for });
+    fs::write(root.join(image).with_extension("json"), sidecar.to_string()).unwrap();
+
+    let issues = validate_dataset(&root).await;
+
+    let reported = issues.issues.iter().any(|i| i.code == "INTENDED_FOR");
+    assert_eq!(reported, expected);
+}
+
+/// `scans.tsv` may list a recording that is a directory, as those of a BTi system are.
+#[rstest]
+#[case::there("meg/sub-01_task-rest_meg", false)]
+#[case::missing("meg/sub-01_task-nback_meg", true)]
+#[tokio::test]
+async fn scans_may_list_a_directory(#[case] listed: &str, #[case] expected: bool) {
+    let root = dataset_with("raw", &["sub-01/meg/sub-01_task-rest_meg/config"]);
+    let scans = format!("filename\n{listed}\n");
+    fs::write(root.join("sub-01/sub-01_scans.tsv"), scans).unwrap();
+
+    let issues = validate_dataset(&root).await;
+
+    let code = "SCANS_FILENAME_NOT_MATCH_DATASET";
+    let reported = issues.issues.iter().any(|i| i.code == code);
+    assert_eq!(reported, expected);
 }
 
 #[tokio::test]
