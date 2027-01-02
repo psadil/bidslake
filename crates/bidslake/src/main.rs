@@ -877,7 +877,7 @@ struct AdapterBundle {
 /// DuckDB never returned to the OS.
 ///
 /// Writes to a temporary sibling and renames over the original when `output` is absent,
-/// so an interrupted compaction leaves the catalog untouched rather than truncated.
+/// so an interrupted compaction leaves the catalog complete rather than truncated.
 fn run_compact(database: &str, output: Option<&str>) -> Result<()> {
     use anyhow::Context as _;
 
@@ -893,6 +893,16 @@ fn run_compact(database: &str, output: Option<&str>) -> Result<()> {
     };
     if dst_path.exists() {
         anyhow::bail!("{} already exists", dst_path.display());
+    }
+    // A program that was killed may have left its log beside the catalog. DuckDB doesn't open a
+    // file beside the log of another one. With a catalog from DuckDB 1.5 it can't tell, and applies
+    // the log a second time. So the log has to be gone before the file is replaced. The checkpoint
+    // is forced, because DuckDB skips it for a log without a finished transaction.
+    let log = format!("{database}.wal");
+    if in_place && std::path::Path::new(&log).exists() {
+        duckdb::Connection::open(database)
+            .and_then(|db| db.execute_batch("PRAGMA force_checkpoint; CHECKPOINT"))
+            .with_context(|| format!("applying {log} to the catalog"))?;
     }
 
     let stats =
