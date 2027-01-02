@@ -925,8 +925,7 @@ impl Schema {
         let mut cols: Vec<ConceptColumn> = Vec::new();
 
         // One column per BIDS entity, keyed by its short `name`. Entity set comes
-        // from the shared `bids-schema` owner (already sorted for deterministic
-        // DDL), so it can't diverge from the Python-generated `Entity` Literal.
+        // from the shared `bids-schema` owner (already sorted for deterministic DDL).
         for e in bids_schema::datatypes::entities(&self.schema) {
             let valpat = if e.format.as_deref() == Some("index") {
                 "[0-9]+"

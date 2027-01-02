@@ -23,8 +23,8 @@ pub struct SchemaEntity {
 }
 
 /// Every entity in `objects.entities`, sorted by `name` and de-duplicated by name.
-/// The single source of truth for the set of BIDS entities, shared by bidslake's
-/// generated columns and the Python type codegen so they cannot disagree.
+/// The single source of truth for the set of BIDS entities, which bidslake's generated columns
+/// come from.
 pub fn entities(schema: &Value) -> Vec<SchemaEntity> {
     let mut v: Vec<SchemaEntity> = schema
         .get("objects")

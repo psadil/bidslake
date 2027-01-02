@@ -69,8 +69,8 @@ jobs:
         run: .venv/bin/maturin develop
       - name: pytest
         working-directory: crates/bidslake-py
-        # Includes test_codegen.py (generated COLUMNS == the real DB) and
-        # test_typing.py (asserts `ty` rejects bad queries and accepts good ones).
+        # Includes test_codegen.py (the shipped types == those of a catalog this build makes)
+        # and test_typing.py (asserts `ty` rejects bad queries and accepts good ones).
         run: .venv/bin/python -m pytest
       - name: ty
         working-directory: crates/bidslake-py
@@ -107,23 +107,3 @@ jobs:
         with:
           args: --no-progress docs/ README.md CONTRIBUTING.md 'crates/*/README.md'
           fail: true
-
-  codegen-drift:
-    name: codegen drift (emit-types == committed)
-    runs-on: ubuntu-latest
-    # No property tests here, but no job should be able to hang the queue either.
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
-      - name: Create venv (Python 3.14)
-        working-directory: crates/bidslake-py
-        run: uv venv --python 3.14
-      - name: Regenerate the typed schema module
-        # PYO3_PYTHON points cargo's link step at the venv interpreter.
-        run: PYO3_PYTHON=$PWD/crates/bidslake-py/.venv/bin/python cargo run -p bidslake-py --bin emit-types
-      - name: Fail if the generated schema modules drifted from the schema
-        run: git diff --exit-code crates/bidslake-py/python/bidslake/schema/

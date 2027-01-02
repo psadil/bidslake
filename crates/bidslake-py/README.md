@@ -70,7 +70,7 @@ lake.table("tabular_undeclared_columns").pl()
 
 # And the values, from the file itself.
 row = (lake.all_files.pl()
-       .filter(pl.col("file_path").str.contains("confounds.tsv"))
+       .filter(pl.col("file_path").str.contains("confounds_timeseries.tsv"))
        .row(0, named=True))
 path = lake.resolve(row["dataset_id"], row["file_path"], row["root_uri"])
 full = pl.read_csv(path.open("rb"), separator="\t", null_values="n/a")
@@ -124,8 +124,9 @@ any other `INTERVAL` in a result. One with months raises a `RuntimeError`, becau
 fixed length: use `a - b`, which gives the exact time, and not `age(a, b)`, which gives months.
 
 One model per table and per view, `all_files` and `dataset_link_targets` included, named
-in CamelCase (`fmriprep_confounds` → `FmriprepConfounds`). A column whose name is a
-Python keyword — fMRIPrep's `from` — is reachable as `from_` and still emits `"from"`.
+in CamelCase (`fmriprep_confounds` → `FmriprepConfounds`). A column whose name Python can't
+use gets one that it can: fMRIPrep's `from` is `from_`, and a `reaction-time` is `reaction_time`.
+The SQL has the real name.
 
 ### Units of work
 
@@ -239,7 +240,7 @@ so a second query rather than another lateral column, and still one query for th
 study:
 
 ```python
-from bidslake.schema.models import FileAssociations, FmriprepConfounds
+from _bids_types import FileAssociations, FmriprepConfounds   # from stubgen, see below
 
 MOTION = ("rot_x", "rot_y", "rot_z", "trans_x", "trans_y", "trans_z")
 fa, t = FileAssociations.__table__.alias("fa"), FmriprepConfounds.__table__.alias("t")
@@ -369,11 +370,11 @@ FEAT's own copy is; the entity that would *select* an fMRIPrep T1w to fill that 
   version to keep in sync. Polars reads the Arrow.
 - **No ORM.** Polars is the query builder; `get()` is a thin typed convenience
   layer over it.
-- **Static-first typing.** `schema/_generated.py` (emitted from the Rust schema
-  model, committed) provides `Literal`s for entities/datatypes/suffixes/
-  modalities (and value-`Literal`s for `sex`/`handedness`), a `GetFilters`
-  `TypedDict` for `get()`, and a `COLUMNS` map. Runtime `information_schema`
-  validation is the backstop.
+- **Static-first typing.** `schema/_generated.py` is what `bidslake.stubgen` writes for a
+  catalog without adapters. It has a `Literal` for the entities, datatypes, suffixes and
+  modalities, and one for each column of a TSV file whose values BIDS lists, such as `Sex`
+  or `TypeChannels`. It also has `GetFilters`, a `TypedDict` for `get()`, and `C` and a
+  model for each table. At runtime, a name is looked up in the catalog itself.
 
 ## Develop
 

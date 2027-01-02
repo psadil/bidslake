@@ -36,18 +36,15 @@ module-name = "bidslake._bidslake"
 python-source = "python"
 bindings = "pyo3"
 # Enable the extension-module feature only under maturin; plain cargo builds
-# keep it off so the `emit-types` bin (and cargo test) link normally.
+# keep it off, so they link normally.
 features = ["extension-module"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py314"
-# Machine-emitted (their own formatting); don't lint or format them. Reformatting a
-# generated file makes the `codegen-drift` CI job fail on the next regeneration.
-extend-exclude = [
-    "python/bidslake/schema/_generated.py",
-    "python/bidslake/schema/models.py",
-]
+# Machine-emitted (its own formatting); don't lint or format it. `test_codegen.py` fails if it
+# isn't exactly what `bidslake.stubgen` writes.
+extend-exclude = ["python/bidslake/schema/_generated.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "C4", "RUF", "D"]

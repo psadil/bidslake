@@ -165,11 +165,7 @@ def test_the_id_is_stable_across_two_reads(lake):
 
 
 def test_the_catalog_stores_the_id_as_uuid(lake):
-    """The concrete type, which is the regression this file exists for.
-
-    That the *generated* `COLUMNS` agrees with the catalog is `test_codegen`'s job, for
-    every column of every table; asserting it again for this one would only duplicate it.
-    """
+    """The concrete type, which is the regression this file exists for."""
     assert lake.columns("file_registry")["file_id"] == "UUID"
 
 

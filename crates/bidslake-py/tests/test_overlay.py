@@ -4,11 +4,6 @@ Builds a tiny fMRIPrep-style derivative database with the bundled `fmriprep`
 overlay, then checks that augmented columns are queryable at runtime with no extra
 step, that the overlay provenance and effective schema are recoverable, and that the
 opt-in stubgen types the augmented schema.
-
-This file is also the only place the model layer's keyword-column rule is exercised: a
-column named `from` cannot be a Python attribute and is emitted as `from_`. The bundled
-BIDS schema declares no such column, so it can only be pinned against a catalog whose
-overlay adds one — see `GOOD_QUERY` below.
 """
 
 from __future__ import annotations

@@ -123,7 +123,7 @@ Annotating the models `Mapped[uuid.UUID]` — describing the engine's type rathe
 layer's — was tried and reverted, and the reason it is worth recording is that **nothing catches the
 difference statically**. polars is not generic over its schema, so `df["file_id"][0]` is `Any` and a
 type checker sees no conflict with a `uuid.UUID` on the other side; the mismatch surfaces only as a
-comparison that is quietly always false. `COLUMNS` records the DuckDB type, which is where an
+comparison that is quietly always false. `BidsLake.columns` gives the DuckDB type, which is where an
 engine-level fact belongs. Note also that polars elides strings at 31 characters, so a 36-character
 id needs `pl.Config.set_fmt_str_lengths(40)` to print in full.
 

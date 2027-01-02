@@ -6,14 +6,12 @@ publish = false
 
 [lib]
 name = "_bidslake"
-# cdylib: the Python extension module. rlib: so a future `emit-types` bin and
-# unit tests can link the crate as a normal Rust library.
-crate-type = ["cdylib", "rlib"]
+crate-type = ["cdylib"]
 
 [features]
 # Enabled only by maturin (see pyproject) when building the Python extension.
-# Kept off for plain `cargo build`/`run`/`test` so the cdylib links normally and
-# the `emit-types` bin builds without maturin's dynamic-lookup linker args.
+# Kept off for plain `cargo build`/`test`, which link without maturin's dynamic-lookup
+# arguments.
 extension-module = ["pyo3/extension-module"]
 
 [dependencies]
@@ -31,20 +29,11 @@ duckdb = { workspace = true }
 # The major must be duckdb's own, or two arrows build and its `RecordBatch` is not ours.
 arrow = { version = "60", features = ["ipc"] }
 anyhow = { workspace = true }
-# Used by the `emit-types` bin to reuse the exact schema/DDL model (no Python
-# port of the naming/type logic). `default-features = false` so no CLI default
-# ever rides into a Python build: this crate only queries, and ingestion is the
-# CLI's job.
+# For `file_id` and `FileStat`, which the ingest uses too. `default-features = false` so no CLI
+# default ever rides into a Python build: this crate only queries, and ingestion is the CLI's job.
 bidslake = { path = "../bidslake", default-features = false }
 bids-schema = { path = "../bids-schema" }
-serde_json = { workspace = true }
 uuid = { workspace = true }
-
-# `emit-types` renders python/bidslake/schema/_generated.py from the bidslake
-# schema model. Plain Rust bin (no pyo3) — run via `cargo run -p bidslake-py --bin emit-types`.
-[[bin]]
-name = "emit-types"
-path = "src/bin/emit_types.rs"
 
 [lints]
 workspace = true
