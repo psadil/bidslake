@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 
@@ -11,6 +12,15 @@ from bidslake.paths import to_local_path
 
 #: The concepts live once, on the registry view; the satellites key on `file_id`.
 CONCEPTS = {"sub", "ses", "task", "run", "datatype", "suffix", "extension", "modality"}
+
+
+def test_a_catalog_opens_from_any_path_like(lake_db):
+    """An `os.DirEntry` is one, and its `str` is not its path."""
+    entry = next(entry for entry in os.scandir(lake_db.parent) if entry.name == lake_db.name)
+
+    lake = bidslake.open(entry)
+
+    assert "all_files" in lake.tables()
 
 
 def test_tables_present(lake):

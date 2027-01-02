@@ -20,7 +20,7 @@ from ._arrow import ipc_to_df
 from ._lazy import build_lazy
 from ._sql import ALL_FILES, compile_statement, quote_ident
 from .file import BidsFile
-from .paths import to_upath, to_uri
+from .paths import to_text, to_upath, to_uri
 from .relations import Relation
 from .schema._generated import SCHEMA_VERSION, GetFilters
 
@@ -76,11 +76,11 @@ class BidsLake:
 
     def __init__(
         self,
-        path: str,
+        path: str | os.PathLike[str] | UPath,
         *,
         read_only: bool = True,
-        base_dir: str | os.PathLike[str] | None = None,
-        root_override: Mapping[str, str | os.PathLike[str]] | None = None,
+        base_dir: str | os.PathLike[str] | UPath | None = None,
+        root_override: Mapping[str, str | os.PathLike[str] | UPath] | None = None,
     ) -> None:
         """Open the catalog at `path`.
 
@@ -90,19 +90,28 @@ class BidsLake:
                 writable handle holds that lock until `close`.
             base_dir: Rebase every root under this parent, keeping the root's own directory
                 name.
-            root_override: Redirect one root, keyed by its `root_uri`, or a whole dataset,
-                keyed by `dataset_id`. A per-root entry wins over a per-dataset one, and
-                either wins over `base_dir`.
+            root_override: Redirect one root, keyed by its `root_uri` with or without a slash at
+                the end, or a whole dataset, keyed by `dataset_id`. A per-root entry wins over a
+                per-dataset one, and either wins over `base_dir`. The key of a local root is
+                `to_uri` of its path, because a plain path would be taken for an id.
         """
-        self._lake = _bidslake.PyLake(str(path), read_only)
-        self._path = str(path)
+        self._path = to_text(path)
+        self._lake = _bidslake.PyLake(self._path, read_only)
         self._col_cache: dict[str, dict[str, str]] = {}
         self._root_uris: dict[str, list[str]] | None = None
         self._sense_fields: dict[str, str] | None = None
         # Path rebasing: a stored `root_uri` is absolute to the ingest host, so a
         # moved dataset (or another machine) needs it redirected at query time.
         self._base_dir = to_uri(base_dir) if base_dir is not None else None
-        self._root_override = {k: to_uri(v) for k, v in (root_override or {}).items()}
+        overrides = {k: to_uri(v) for k, v in (root_override or {}).items()}
+        for key in overrides:
+            if not isinstance(key, str):
+                raise TypeError(
+                    f"a key of root_override is a dataset's id or `to_uri` of a root, not {key!r}"
+                )
+        # A root is looked up as the catalog spells it. The key as given stays as well, because
+        # it can be the id of a dataset, which is free text and may contain a URI.
+        self._root_override = {to_uri(k): v for k, v in overrides.items() if "://" in k} | overrides
         self._warn_on_version_mismatch()
 
     # -- lifecycle ---------------------------------------------------------
@@ -625,7 +634,8 @@ class BidsLake:
             return self._root_override[dataset_id]
         if self._base_dir is not None and root_uri is not None:
             name = root_uri.rstrip("/").rsplit("/", 1)[-1]
-            return f"{self._base_dir}/{name}"
+            # The URI of an S3 folder ends in a slash already, and so does that of `/`.
+            return f"{self._base_dir.removesuffix('/')}/{name}"
         return root_uri
 
     def _original_roots(self) -> dict[str, list[str]]:

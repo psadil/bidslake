@@ -34,8 +34,11 @@ from __future__ import annotations
 import argparse
 import json
 import keyword
+import os
 import sys
 from typing import Any
+
+from upath import UPath
 
 from . import open as open_lake
 
@@ -238,7 +241,7 @@ def render(
     return "\n".join(out) + "\n"
 
 
-def generate(db_path: str) -> str:
+def generate(db_path: str | os.PathLike[str] | UPath) -> str:
     """Open `db_path` and render its typed module.
 
     Raises:

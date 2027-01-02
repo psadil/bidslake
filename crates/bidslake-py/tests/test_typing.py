@@ -7,6 +7,9 @@ passing prove the API is still typed: regressing `get()` to `**filters: Any`, or
 `suffix` from `Suffix` to `str`, would keep the hook green while silently
 dropping the safety. These invoke `ty` on a fixture of deliberately-bad
 queries and assert they are flagged — so a loosened type surface fails CI.
+
+Types that are too strict would keep the hook green as well, because the package
+hardly calls its own API. So `ty` has to accept the calls in `typecheck/valid_usage`.
 """
 
 from __future__ import annotations
@@ -19,7 +22,8 @@ import pytest
 
 CRATE = Path(__file__).resolve().parents[1]
 INVALID_USAGE = CRATE / "tests" / "typecheck" / "invalid_usage.py"
-VENV = Path(sys.executable).resolve().parents[1]
+VALID_USAGE = CRATE / "tests" / "typecheck" / "valid_usage"
+VENV = Path(sys.prefix)
 
 #: The value-level `Literal`s. `ty` names the offending value in its diagnostic, so the
 #: presence of each token is what proves the *value* was rejected and not merely the call.
@@ -52,6 +56,12 @@ def test_bad_queries_are_rejected(ty_output: str) -> None:
 @pytest.mark.parametrize("value", BAD_VALUES)
 def test_the_rejected_value_is_named(ty_output: str, value: str) -> None:
     assert value in ty_output
+
+
+def test_valid_usage_is_accepted() -> None:
+    result = _run_ty(VALID_USAGE)
+
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.xfail(

@@ -2,7 +2,7 @@
 
 `root_uri` (one row per ingest root in `dataset_roots` — a dataset may have
 several; see `docs/adr/0005`) is `file:///abs/path` for a locally-ingested
-dataset or `s3://bucket/prefix` for an S3 one. The join itself is done in Rust
+dataset or `s3://bucket/prefix/` for an S3 one. The join itself is done in Rust
 (`_bidslake.resolve_uri`) so it matches exactly how the ingester formats those
 URIs; this module wraps the result in a `upath.UPath` so callers get one
 handle that works for local and remote alike.
@@ -20,8 +20,18 @@ class RemotePathError(RuntimeError):
     """Raised when a local filesystem path is requested for a remote URI."""
 
 
-def to_uri(location: str | os.PathLike[str]) -> str:
-    """Normalize a filesystem path or URI to a URI (no trailing slash).
+def to_text(location: str | os.PathLike[str] | UPath) -> str:
+    """`location` as text: its path, or the URI of a remote `UPath`.
+
+    `os.fspath` refuses a remote `UPath`, and `str` of an `os.DirEntry` is not its path.
+    """
+    if isinstance(location, UPath) and not isinstance(location, os.PathLike):
+        return str(location)
+    return os.fspath(location)
+
+
+def to_uri(location: str | os.PathLike[str] | UPath) -> str:
+    """Normalize a folder's path or URI to the `root_uri` that the catalog stores for it.
 
     Used to rebase `root_uri` when a dataset has moved (`open(..., base_dir=/root_override=)`).
     Also the write direction of `to_local_path`, and the thing to reach for when a query must
@@ -31,15 +41,24 @@ def to_uri(location: str | os.PathLike[str]) -> str:
     (`docs/adr/0007`).
 
     Args:
-        location: A value with a scheme (`file://`, `s3://`) is returned as-is; a bare
-            filesystem path becomes an absolute `file://` URI, with symlinks resolved to
-            match how the ingester canonicalizes a root before recording it. On macOS `/tmp`
-            is `/private/tmp`, so the two spellings are not interchangeable and the
-            unresolved one matches no row at all.
+        location: An `s3://` URI gets a slash at its end if it has none, as the ingester
+            records it. Any other URI is returned without one. A bare filesystem path becomes
+            an absolute `file://` URI, with symlinks resolved to match how the ingester
+            canonicalizes a root before recording it. On macOS `/tmp` is `/private/tmp`, so
+            the two spellings are not interchangeable and the unresolved one matches no row
+            at all.
+
+    Raises:
+        ValueError: For an S3 URI that went through `pathlib.Path`, which drops one of its
+            slashes. What is left would read as a local folder named `s3:`.
     """
-    text = os.fspath(location)
+    text = to_text(location)
+    if text.startswith("s3://"):
+        return text if text.endswith("/") else f"{text}/"
     if "://" in text:
         return text.rstrip("/")
+    if text.startswith("s3:/"):
+        raise ValueError(f"{text!r} is not an S3 URI; use a `str` or a `UPath`, not a `Path`")
     return "file://" + str(Path(text).resolve())
 
 
