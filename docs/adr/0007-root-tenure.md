@@ -106,10 +106,10 @@ fMRIPrep calls derivatives reuse **experimental** and enumerates no accepted set
 Both tiers are permanent. Nothing in the read path depends on tenure; only conclusions do.
 
 Reading tenure back neither requires the column to exist nor trusts its domain.
-`BidsDb::dataset_root_tenure` and `BidsLake.roots` consult `duckdb_columns()` first and report
-`attached` when `dataset_roots` has no `tenure` column, so such a catalog opens instead of failing
-with a `Binder Error`, and `roots()` selects `'attached' AS tenure` so the frame's shape is the same
-either way. The token mapping is asymmetric on purpose: `managed` is recognized and anything else —
+`BidsDb::dataset_root_tenure` and `BidsLake.roots` first look whether `dataset_roots` has a `tenure`
+column, and report `attached` when it has none, so such a catalog opens instead of failing with a
+`Binder Error`, and `roots()` selects `'attached' AS tenure` so the frame's shape is the same either
+way. The token mapping is asymmetric on purpose: `managed` is recognized and anything else —
 a hand-edited value, or one the migration below added without the `CHECK` — degrades to `attached`
 rather than failing the query.
 

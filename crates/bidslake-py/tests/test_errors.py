@@ -1,43 +1,38 @@
 """What a failed query tells you.
 
-`PyLake` is the only way to run a statement, and `sibling()`-shaped queries are wide and
-hand-composed, so a SQL error is the message a user meets most often. It used to be
-`RuntimeError: preparing query` for every one of them -- the `.context()` replaced DuckDB's
-diagnostic rather than adding to it, because `anyhow::Error`'s plain `Display` prints only
-the outermost link.
-
-These pin both halves of the fix: the engine's message survives, and the FFI leaf below it
-(`Error code 1: Unknown error code`, appended to *everything* and never informative) does
-not.
+`sibling()`-shaped queries are wide and hand-composed, so a SQL error is the message a user meets
+most often. DuckDB says in it what is wrong, and where. These pin that its text survives, and that
+it comes as a `RuntimeError`: the classes of DuckDB's client are no part of this package.
 """
 
 from __future__ import annotations
 
-import re
-
 import bidslake
 import pytest
-
-#: The `duckdb::Error` source that carries no information. Never worth showing. Matched as a
-#: pattern rather than a literal so *any* bare code is caught, not just the one seen so far.
-FFI_LEAF = re.compile(r"Error code \d+")
 
 #: One mistake per case, with the fragments its message must carry. Each fragment is
 #: asserted on its own so a message that loses one still reports what it kept.
 BAD_SQL = {
     # The context saying what bidslake was doing, *and* the engine's message naming the table.
-    "missing table": ("SELECT * FROM nosuchtable", ["preparing query", "nosuchtable"]),
+    "missing table": ("SELECT * FROM nosuchtable", ["running the query", "nosuchtable"]),
     # DuckDB offers near-misses, which is most of the value of forwarding its text.
-    "unknown column": ("SELECT nosuchcolumn FROM all_files", ["nosuchcolumn", "Binder Error"]),
-    "syntax": ("SELECT * FROM all_files WHERE", ["Parser Error"]),
-    # DuckDB answers these three, and the error is bidslake's: no duration can hold the answer.
-    "months": (
-        "SELECT INTERVAL 1 MONTH AS gap",
-        ['column "gap"', "no fixed length", "a - b", "epoch("],
+    "unknown column": (
+        "SELECT nosuchcolumn FROM all_files",
+        ["nosuchcolumn", "Binder Error", "LINE 1:"],
     ),
-    "too many days": ("SELECT to_days(2147483647) AS days", ['column "days"', "too long"]),
-    # DuckDB overflows here, on the way to Arrow: 293 years would arrive as minus 292.
-    "too many hours": ("SELECT to_hours(293 * 365 * 24) AS hours", ['column "hours"', "too long"]),
+    "syntax": ("SELECT * FROM all_files WHERE", ["Parser Error"]),
+    # A join with `SELECT *` has two columns of one name, which a data frame can't have.
+    "two columns of one name": ("SELECT 1 AS a, 2 AS a", ["'a'", "more than one"]),
+    # Polars panics here, and `except Exception` doesn't catch a panic.
+    "a type that Polars lacks": ("SELECT union_value(a := 1) AS u", ["Union", "not supported"]),
+    # DuckDB answers this one, and the error is bidslake's: no duration can hold the answer.
+    "months": (
+        """SELECT INTERVAL 1 MONTH AS "subject's gap\"""",
+        ['column "subject\'s gap"', "no fixed length", "a - b", "epoch("],
+    ),
+    "years": ("SELECT INTERVAL 1 YEAR AS gap", ["no fixed length"]),
+    # Almost six million years, where a `Duration` ends at 292,271.
+    "too many days": ("SELECT to_days(2147483647) AS days", ["Day to Microseconds"]),
 }
 
 MESSAGE_FRAGMENTS = [(case, frag) for case, (_, frags) in BAD_SQL.items() for frag in frags]
@@ -64,15 +59,15 @@ def test_the_message_carries_the_engines_diagnostic(sql_error_messages, case, fr
     assert fragment in sql_error_messages[case]
 
 
-@pytest.mark.parametrize("case", list(BAD_SQL))
-def test_no_message_ends_in_a_bare_error_code(sql_error_messages, case):
-    """Nothing should trail off into the FFI leaf, whatever the failure."""
-    assert not FFI_LEAF.search(sql_error_messages[case])
+def test_an_error_in_a_transaction_says_that_it_needs_a_rollback(tmp_path):
+    """For a query of a view, `sql` of DuckDB's client says "Interrupted!" and nothing else."""
+    with bidslake.open(tmp_path / "new.duckdb", read_only=False) as lake:
+        lake.sql("CREATE VIEW one AS SELECT 1 AS x; BEGIN")
+        with pytest.raises(RuntimeError, match="no such number"):
+            lake.sql("SELECT error('no such number')")
 
-
-def test_different_mistakes_give_different_messages(sql_error_messages):
-    """The regression itself: these were once byte-identical."""
-    assert len(set(sql_error_messages.values())) == len(BAD_SQL)
+        with pytest.raises(RuntimeError, match="please ROLLBACK"):
+            lake.table("one").pl()
 
 
 # -- failures that are not a query -------------------------------------------
@@ -99,12 +94,6 @@ def test_open_failure_says_what_it_was_doing(open_failure):
     assert "opening DuckDB database" in message
 
 
-def test_open_failure_ends_in_no_bare_error_code(open_failure):
-    _, message = open_failure
-
-    assert not FFI_LEAF.search(message)
-
-
 def test_closed_handle_is_its_own_message(lake_db):
     lake = bidslake.open(str(lake_db))
     lake.close()
@@ -113,18 +102,14 @@ def test_closed_handle_is_its_own_message(lake_db):
         lake.sql("SELECT 1")
 
 
-# -- the typed accessor, which was already good at this ----------------------
+# -- the typed accessors ------------------------------------------------------
 
 
-@pytest.fixture(scope="module")
-def unknown_table_message(lake) -> str:
-    """`table()` never reaches DuckDB with a bad name.
-
-    Worth pinning because it is the counter-example: the typed accessors were already good
-    at this, which is part of why the raw-SQL path's silence went unnoticed.
-    """
+@pytest.fixture(scope="module", params=["table", "columns"])
+def unknown_table_message(request: pytest.FixtureRequest, lake) -> str:
+    """Neither `table()` nor `columns()` reaches DuckDB with a bad name."""
     with pytest.raises(KeyError) as exc:
-        lake.table("nosuchtable")
+        getattr(lake, request.param)("nosuchtable")
     return str(exc.value)
 
 

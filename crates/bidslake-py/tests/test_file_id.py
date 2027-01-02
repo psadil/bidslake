@@ -133,11 +133,7 @@ def test_an_id_binds_back_as_a_query_parameter(lake, one_file):
 
 
 def test_a_uuid_object_binds_back_too(lake, one_file):
-    """The other spelling: what `BidsFile.file_id` hands you, without a `str()` in between.
-
-    Without the `uuid::Uuid` arm in `py_to_duck_value` this fell past every arm to a
-    `TypeError`, so the two spellings of the same value did not behave the same.
-    """
+    """The other spelling of the same value, as Python's own `uuid` module has it."""
     back = lake.sql(
         "SELECT file_path FROM all_files WHERE file_id = ?",
         [uuid.UUID(one_file["file_id"])],

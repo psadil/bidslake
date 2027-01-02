@@ -51,6 +51,12 @@ lake.files.pl()                      # registry + sidecar__*/participant__*/data
 lake.sql(t"SELECT count(*) FROM all_files WHERE suffix = {suffix}")
 ```
 
+In one Python process, a catalog can be open several times for reading or once for writing, and not
+both. So call `lake.close()` before you open it with `read_only=False`, or use
+`with bidslake.open("study.duckdb") as lake:` from the start. Beside a read-only lake, your own
+`duckdb.connect` needs `read_only=True`. To query a second catalog in the same lake, use
+`ATTACH 'other.duckdb' (READ_ONLY)`: without `(READ_ONLY)`, DuckDB opens that file for writing.
+
 ## Reading what the catalog did not store
 
 A catalog holds what its schema declares it holds. A table whose ingestion policy is
@@ -107,11 +113,13 @@ lake.sql(
 )
 ```
 
-The statement is *compiled* here and executed by the same Rust engine as the other two
-`sql()` forms, so it opens no second connection and comes back over the same Arrow
-bridge as Polars. `sqlalchemy` is a hard dependency; `duckdb-engine` deliberately is
-not, since it would pull in a second embedded DuckDB beside the one the extension
-bundles.
+The statement is only *compiled* by SQLAlchemy. It runs on the lake's own connection, like the
+other two forms of `sql()`, and its result is a Polars frame as well. So `sqlalchemy` is a
+dependency, and `duckdb-engine`, which would run it for SQLAlchemy, isn't.
+
+Without an `ORDER BY`, the rows of a join, a `GROUP BY` or a `DISTINCT` have no fixed order. That
+includes `lake.files` and the views with a row for each volume, such as `timeseries` and
+`diffusion`: sort those by `volume_idx`, or the volumes of an image can be mixed up.
 
 Dates, times and durations are Python's own `date`, `datetime`, `time` and `timedelta`, both in a
 result and as a value in any of the three forms, so what one query returns can filter the next:
@@ -166,7 +174,7 @@ for name, (join, via, where) in ROLES.items():
 units = lake.sql(select(*cols).select_from(frm).where(
     a.c.extension == ".nii.gz", a.c.datatype == "func", a.c.suffix == "bold",
     a.c.desc == "preproc", a.c.space.is_(None),
-))
+).order_by(a.c.dataset_id, a.c.root_uri, a.c.file_path))
 ```
 
 `where` is a mapping rather than keyword arguments because `from` is a Python keyword and
@@ -296,7 +304,8 @@ select(AllFiles.file_path).where(AllFiles.from_ == "T1w", AllFiles.to == "MNI152
 ### Scheduling
 
 A query is only a query; bidslake schedules nothing. The same statement drives a `for`
-loop, a process pool, a SLURM array, or a Snakemake input function:
+loop, a process pool, a SLURM array, or a Snakemake input function. If each job of an array
+runs it again and takes the row with its own number, it needs the `order_by` above:
 
 ```python
 import submitit
@@ -364,10 +373,11 @@ FEAT's own copy is; the entity that would *select* an fMRIPrep T1w to fill that 
 
 ## Design
 
-- **Rust owns the connection.** The compiled extension (`bidslake._bidslake`,
-  PyO3/maturin) opens the file with the bundled DuckDB engine and returns results
-  as Arrow IPC — so there is **no `duckdb` Python dependency** and no engine
-  version to keep in sync. Polars reads the Arrow.
+- **DuckDB's own Python client** runs the queries, and Polars reads the results over Arrow. The
+  client has to be at least as new as the DuckDB that wrote the catalog, so the package asks for
+  `duckdb>=2.0.1` ([ADR 0008](../../docs/adr/0008-duckdb-python-client.md)). The compiled extension
+  (`bidslake._bidslake`, PyO3/maturin) holds what Python and the index have to agree on: the id of
+  a file, and the layouts.
 - **No ORM.** Polars is the query builder; `get()` is a thin typed convenience
   layer over it.
 - **Static-first typing.** `schema/_generated.py` is what `bidslake.stubgen` writes for a

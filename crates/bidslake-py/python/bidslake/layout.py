@@ -17,7 +17,7 @@ from sqlalchemy.sql import ClauseElement
 from upath import UPath
 
 from . import _bidslake
-from ._arrow import ipc_to_df
+from ._engine import Engine
 from ._lazy import build_lazy
 from ._sql import ALL_FILES, compile_statement, quote_ident
 from .file import BidsFile
@@ -89,7 +89,8 @@ class BidsLake:
         Args:
             path: The DuckDB database to open.
             read_only: Open without taking DuckDB's write lock, which is the default; a
-                writable handle holds that lock until `close`.
+                writable handle holds that lock until `close`. In one process, a catalog can be
+                open several times for reading or once for writing, and not both.
             base_dir: Rebase every root under this parent, keeping the root's own directory
                 name.
             root_override: Redirect one root, keyed by its `root_uri` with or without a slash at
@@ -98,7 +99,6 @@ class BidsLake:
                 `to_uri` of its path, because a plain path would be taken for an id.
         """
         self._path = to_text(path)
-        self._lake = _bidslake.PyLake(self._path, read_only)
         self._col_cache: dict[str, dict[str, str]] = {}
         self._root_uris: dict[str, list[str]] | None = None
         self._sense_fields: dict[str, str] | None = None
@@ -114,7 +114,13 @@ class BidsLake:
         # A root is looked up as the catalog spells it. The key as given stays as well, because
         # it can be the id of a dataset, which is free text and may contain a URI.
         self._root_override = {to_uri(k): v for k, v in overrides.items() if "://" in k} | overrides
-        self._warn_on_version_mismatch()
+        self._lake = Engine()
+        try:
+            self._lake.open(self._path, read_only)
+            self._warn_on_version_mismatch()
+        except BaseException:  # or the traceback, which a notebook keeps, would keep it open
+            self.close()
+            raise
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -229,7 +235,12 @@ class BidsLake:
 
     def tables(self) -> list[str]:
         """Every base table and view in the database."""
-        return self._lake.list_tables()
+        names = self._rows(
+            "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+            # The temporary ones too, but not those of another catalog that is attached.
+            " AND table_catalog IN (current_database(), 'temp')"
+        )
+        return sorted({name for (name,) in names})
 
     def resolve(self, dataset_id: str, file_path: str, root_uri: str | None = None) -> UPath:
         r"""One handle that opens the file a registry row names.
@@ -302,25 +313,11 @@ class BidsLake:
         """
         # Selected as a literal when absent, so the shape of the frame does not depend on how
         # old the catalog is; a caller can always read `tenure`.
-        tenure = "tenure" if self._has_column("dataset_roots", "tenure") else "'attached' AS tenure"
+        tenure = "tenure" if "tenure" in self._columns("dataset_roots") else "'attached' AS tenure"
         sql = f"SELECT dataset_id, root_uri, {tenure} FROM dataset_roots"
         if dataset_id is None:
             return self._query(f"{sql} ORDER BY dataset_id, root_uri", [])
         return self._query(f"{sql} WHERE dataset_id = ? ORDER BY root_uri", [dataset_id])
-
-    def _has_column(self, table: str, column: str) -> bool:
-        """Does `table` carry `column` in *this* catalog?
-
-        Catalogs outlive the schema that built them, and a column added to an existing table
-        only reaches an old file through `index`'s DDL. Read paths therefore cannot assume
-        the current shape — asking is cheaper than the alternative, which is a `Binder Error`
-        surfaced to someone whose only mistake was not re-indexing.
-        """
-        df = self._query(
-            "SELECT 1 FROM duckdb_columns() WHERE table_name = ? AND column_name = ? LIMIT 1",
-            [table, column],
-        )
-        return df.height > 0
 
     def dataset_relations(self) -> DataFrame:
         """The resolved dataset-to-dataset relations.
@@ -330,7 +327,7 @@ class BidsLake:
         `SourceDatasets` — order of ingest does not matter.
         """
         self._require_relations()
-        return self._query("SELECT * FROM dataset_relations", [])
+        return self._query("SELECT * FROM dataset_relations ORDER BY ALL", [])
 
     def related_datasets(
         self, dataset_id: str, relation: Relation | str | None = None
@@ -378,7 +375,7 @@ class BidsLake:
         typing of augmented columns, generate a project-local module with
         `python -m bidslake.stubgen`.
         """
-        return self._lake.overlays()
+        return self._provenance("overlays")
 
     @property
     def term_maps(self) -> list[tuple[int, str, str]]:
@@ -391,7 +388,7 @@ class BidsLake:
         tables are queryable with no extra step (`lake.table("freesurfer_aparc")`); this is
         for provenance/introspection.
         """
-        return self._lake.term_maps()
+        return self._provenance("term_maps")
 
     @property
     def ingestion(self) -> list[tuple[int, str, str]]:
@@ -399,7 +396,7 @@ class BidsLake:
 
         `(index, source, sha256)` in application order — empty if none.
         """
-        return self._lake.ingestion()
+        return self._provenance("ingestion")
 
     def effective_schema(self) -> dict[str, Any] | None:
         """The full effective (base + overlays) BIDS schema stamped into the database.
@@ -410,8 +407,9 @@ class BidsLake:
         Returns:
             The schema as parsed JSON, or `None` for a database that predates the stamp.
         """
-        raw = self._lake.effective_schema()
-        return json.loads(raw) if raw is not None else None
+        for (schema,) in self._stamp("bidslake_schema", "effective_schema::VARCHAR"):
+            return json.loads(schema)
+        return None
 
     # -- the headline iterator --------------------------------------------
 
@@ -444,10 +442,8 @@ class BidsLake:
             already resolved through `base_dir`/`root_override`.
 
         Note:
-            The result set is materialized in full (the Arrow-IPC buffer is read into a
-            Polars frame) before any row is yielded, so peak memory is the whole result set —
-            the generator form is for ergonomics, not streaming. Genuine streaming awaits the
-            PyCapsule bridge (see `src/lib.rs`).
+            `get` loads the whole result before it yields the first file, so a loop over it
+            doesn't save memory.
         """
         where, params = self._compile_filters(table, filters)
         sql = f"SELECT * FROM {self._relation(table)}"
@@ -468,13 +464,14 @@ class BidsLake:
     # -- escape hatch ------------------------------------------------------
 
     def sql(
-        self, query: str | Template | ClauseElement, params: Sequence[Any] | None = None
+        self,
+        query: str | Template | ClauseElement,
+        params: Sequence[Any] | Mapping[str, Any] | None = None,
     ) -> DataFrame:
         """Run a query and return the result as Polars.
 
-        The two non-string forms are lowered here and executed by the same Rust engine as a
-        plain string, so a query built either way opens no second connection and comes back
-        over the same Arrow bridge:
+        The two non-string forms are lowered here and run on the same connection as a plain
+        string:
 
             lake.sql(t"SELECT * FROM all_files WHERE suffix = {suffix}")
 
@@ -501,12 +498,15 @@ class BidsLake:
         A conversion or a format would turn it into text, so either raises an error. Where text
         is meant, write `{f"{sub:0>2}"}` and not `{sub:0>2}`.
 
+        Without an `ORDER BY`, the rows of a join, a `GROUP BY` or a `DISTINCT` have no fixed
+        order. A view such as `timeseries` is a join too, so sort it by `volume_idx`.
+
         Args:
             query: A plain SQL string; a PEP 750 t-string, whose interpolations are lowered
                 to DuckDB bind parameters — never string-concatenated — so values can't
                 inject SQL; or a SQLAlchemy statement.
-            params: Positional bind parameters, for the plain-string form only. The other two
-                hold their own values.
+            params: The values for a plain string: a sequence for `?` and `$1`, a mapping for
+                `$name`. The other two forms hold their own values.
 
         Returns:
             The whole result set as a Polars DataFrame. An `INTERVAL`, such as the difference of
@@ -549,7 +549,7 @@ class BidsLake:
                 else:
                     text_parts.append(item)
             return self._query("".join(text_parts), values)
-        return self._query(query, list(params) if params else [])
+        return self._query(query, params or [])
 
     def columns(self, table: str) -> dict[str, str]:
         """The `{column_name: duckdb_type}` mapping of `table`."""
@@ -557,9 +557,9 @@ class BidsLake:
 
     # -- internals ---------------------------------------------------------
 
-    def _query(self, sql: str, params: list[Any]) -> DataFrame:
+    def _query(self, sql: str, params: Sequence[Any] | Mapping[str, Any]) -> DataFrame:
         try:
-            return ipc_to_df(self._lake.query_ipc(sql, params))
+            return self._lake.query(sql, params)
         except RuntimeError as error:
             # `sibling(via=…)` reads this column. Without it, DuckDB says that a table is missing.
             if "from_root_uri" in str(error):
@@ -569,15 +569,23 @@ class BidsLake:
                 )
             raise
 
+    def _rows(self, sql: str) -> list[tuple]:
+        return self._query(sql, []).rows()
+
+    def _stamp(self, table: str, columns: str) -> list[tuple]:
+        """What the index wrote about itself, or nothing if this catalog has no such table."""
+        return self._rows(f"SELECT {columns} FROM {table}") if table in self.tables() else []
+
+    def _provenance(self, kind: str) -> list[tuple[int, str, str]]:
+        return sorted(self._stamp(f"bidslake_{kind}", "idx, source, sha256"))
+
     def _columns(self, table: str) -> dict[str, str]:
         cached = self._col_cache.get(table)
         if cached is None:
-            # A synthetic relation has no columns of its own to introspect — it has
-            # exactly the view's.
-            cols = self._lake.columns(table)
-            if not cols:
+            if table not in self.tables():
                 raise KeyError(f"no table {table!r}; available: {sorted(self.tables())}")
-            cached = dict(cols)
+            described = f"SELECT column_name, column_type FROM (DESCRIBE {quote_ident(table)})"
+            cached = dict(self._rows(described))
             self._col_cache[table] = cached
         return cached
 
@@ -840,16 +848,14 @@ class BidsLake:
         )
 
     def _warn_on_version_mismatch(self) -> None:
-        meta = self._lake.meta()
-        if meta is None:
-            return
-        schema_version, _bids_version, _bidslake_version = meta
-        if schema_version != SCHEMA_VERSION:
+        stamp = self._stamp("bidslake_meta", "schema_version")
+        if stamp and stamp[0][0] != SCHEMA_VERSION:
+            schema_version = stamp[0][0]
             # Overlays add columns/tables beyond the base types this build ships; the
             # runtime introspection covers them, but static typing wants a regen.
             augmented = (
                 " (augmented; run `python -m bidslake.stubgen` for static types)"
-                if self._lake.overlays()
+                if self.overlays
                 else ""
             )
             warnings.warn(

@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import os
-import shutil
-import subprocess
 from pathlib import Path
 
 import bidslake
+import duckdb
 import pytest
 from bidslake.paths import to_local_path
 from bidslake.schema.models import AllFiles
@@ -118,16 +117,10 @@ def test_to_uri_matches_what_the_catalog_stored(roots):
 
 
 def _older_catalog(db: Path, sql: str) -> bidslake.BidsLake:
-    """Open a catalog that `sql` makes.
-
-    Fabricated with the `duckdb` CLI, because the old shape predates anything this package
-    can write: `bidslake.open` is read-only, and `index` would build the current schema.
-    """
-    cli = shutil.which("duckdb")
-    if cli is None:
-        pytest.skip("no duckdb CLI to fabricate an older catalog with")
-    subprocess.run([cli, str(db)], input=sql, text=True, check=True, capture_output=True)
-    return bidslake.open(str(db))
+    """Open a catalog that `sql` makes, because `index` would build the current schema."""
+    with duckdb.connect(db) as con:
+        con.execute(sql)
+    return bidslake.open(db)
 
 
 @pytest.fixture(scope="module")
@@ -173,6 +166,27 @@ def test_following_a_link_says_that_the_catalog_is_too_old(tmp_path):
 
     with pytest.raises(RuntimeError, match="an older bidslake made this catalog"):
         lake.sql(query)
+
+
+def test_a_catalog_of_another_bids_version_opens_with_a_warning(tmp_path):
+    """The shipped types may lack some of its columns, or have some that it lacks."""
+    with pytest.warns(UserWarning, match="indexed with BIDS schema 0.0.1"):
+        _older_catalog(
+            tmp_path / "old.duckdb",
+            "CREATE TABLE bidslake_meta AS SELECT '0.0.1' AS schema_version",
+        )
+
+
+def test_overlays_come_in_the_order_in_which_they_were_applied(tmp_path):
+    lake = _older_catalog(
+        tmp_path / "old.duckdb",
+        "CREATE TABLE bidslake_overlays (idx INTEGER, source TEXT, sha256 TEXT);"
+        "INSERT INTO bidslake_overlays VALUES (1, 'a', 'f00'), (0, 'b', 'ba5')",
+    )
+
+    overlays = lake.overlays
+
+    assert overlays == [(0, "b", "ba5"), (1, "a", "f00")]
 
 
 def test_another_error_says_nothing_about_the_age_of_the_catalog(lake):

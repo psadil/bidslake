@@ -10,6 +10,9 @@ ignore = { workspace = true }
 # that reads a dataset builds on this crate, so all of them have the feature. In the workspace's
 # manifest, DuckDB's build script would get it too, and cargo would compile DuckDB again.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+# For `file_id`, which the index and the Python package need, and the validators don't.
+sha2 = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
 # Optional, gated by the `proptest` feature below, so a plain `cargo build -p bids-core`
 # compiles neither this nor `src/strategy.rs`. It is here rather than only in dev-dependencies
 # because `strategy` has to be reachable from *other* crates' tests, and a dev-dependency is
@@ -24,6 +27,7 @@ rstest = { workspace = true }
 proptest = { workspace = true }
 
 [features]
+file-id = ["dep:sha2", "dep:uuid"]
 # Exposes `bids_core::strategy`. Off by default; a crate above opts in from its own
 # dev-dependencies: `bids-core = { path = "../bids-core", features = ["proptest"] }`.
 # Under `resolver = "3"` a feature reached only through a dev-dependency is not unified into a

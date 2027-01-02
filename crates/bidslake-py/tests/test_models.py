@@ -1,8 +1,8 @@
 """The generated SQLAlchemy models, and `lake.sql` taking a statement.
 
 These exist for the queries `get()` deliberately cannot express — joins, `OR`,
-comparisons, subqueries. The statement is compiled to a string and run by the same Rust
-engine as every other query, so none of this opens a second connection.
+comparisons, subqueries. The statement is compiled to a string and run like every other query,
+so none of this opens a second connection.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ def bold_paths_two_ways(lake):
     return from_stmt, from_text
 
 
-def test_a_statement_runs_through_the_rust_engine(bold_paths_two_ways) -> None:
+def test_a_statement_finds_what_its_text_finds(bold_paths_two_ways) -> None:
     """`lake.sql(select(...))` is the same path as `lake.sql("...")`, not a second one.
 
     That the two agree is the claim, so the pair of calls is one Act.
