@@ -180,13 +180,8 @@ pub fn validate_tag(
 
             for class_name in value_classes {
                 if !char_validator::is_valid_for_value_class(schema, class_name, value_to_check) {
-                    let code = if class_name.eq_ignore_ascii_case("numericClass") {
-                        codes::VALUE_INVALID
-                    } else {
-                        codes::CHARACTER_INVALID
-                    };
                     errors.push(HedError::error(
-                        code,
+                        char_validator::invalid_value_code(class_name),
                         &format!("'{}' is not a valid {} value", value_to_check, class_name),
                         Some(text.to_string()),
                     ));

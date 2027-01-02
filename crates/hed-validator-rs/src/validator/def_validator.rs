@@ -513,13 +513,8 @@ fn check_def_reference(
 
         for class_name in &entry.value_classes {
             if !char_validator::is_valid_for_value_class(schema, class_name, value_to_check) {
-                let vcode = if class_name.eq_ignore_ascii_case("numericClass") {
-                    codes::VALUE_INVALID
-                } else {
-                    codes::CHARACTER_INVALID
-                };
                 errors.push(HedError::error(
-                    vcode,
+                    char_validator::invalid_value_code(class_name),
                     "invalid value for definition placeholder",
                     Some(whole_tag_text.to_string()),
                 ));

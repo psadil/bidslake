@@ -93,7 +93,7 @@ cargo test --test schema_tests    # mediawiki schema-source conformance
 cargo test --lib                  # in-crate unit tests (parser, wiki parser, loader)
 ```
 
-`tests/validation.rs` loads each fixture entry's declared schema (a plain version or a merge-group array) and runs its `string_tests`, `sidecar_tests`, `event_tests`, and `combo_tests`; `tests/schema_tests.rs` runs each inline mediawiki schema through the parser and compliance checker. A `"fails"` case must produce an error whose code is in the entry's `error_code` ∪ `alt_codes`; a `"passes"` case must produce none. (One parity behavior worth knowing: if a validation entry's declared schema *fails to load*, that counts as the entry's
+`tests/validation.rs` loads each fixture entry's declared schema (a plain version or a merge-group array) and runs its `string_tests`, `sidecar_tests`, `event_tests`, and `combo_tests`. Most fixtures use 8.4.0, so it also runs a table of strings under every released schema that has the standard tags. `tests/schema_tests.rs` runs each inline mediawiki schema through the parser and compliance checker. A `"fails"` case must produce an error whose code is in the entry's `error_code` ∪ `alt_codes`; a `"passes"` case must produce none. (One parity behavior worth knowing: if a validation entry's declared schema *fails to load*, that counts as the entry's
 expected `"fails"` outcome and its sub-tests are skipped — matching `hed-python`'s spec harness, which some `SCHEMA_LOAD_FAILED` fixtures rely on.)
 
 ## Contributing

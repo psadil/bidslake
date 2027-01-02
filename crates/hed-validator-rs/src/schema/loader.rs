@@ -1,8 +1,8 @@
 //! Multi-schema version loader, ported from hed-python's `hed_schema_io.py`. A version
 //! spec list like `["8.3.0", "sc:score_1.0.0"]` becomes a `SchemaCollection`: specs group
-//! by namespace prefix; within a namespace the first spec loads as the base and later ones
-//! merge into it (subject to `withStandard` compatibility); a partnered library loaded
-//! standalone first loads and copies its partner standard schema.
+//! by namespace prefix; within a namespace the first spec in sorted order loads as the base and
+//! later ones merge into it (subject to `withStandard` compatibility); a partnered library
+//! loaded standalone first loads and copies its partner standard schema.
 
 use super::collection::SchemaCollection;
 use super::model::Schema;
@@ -31,7 +31,7 @@ pub fn load_schema_version(
     specs: &[String],
     schema_dir: Option<&Path>,
 ) -> Result<SchemaCollection, SchemaLoadError> {
-    // Group specs by namespace, preserving order within each.
+    // Group specs by namespace.
     let mut order: Vec<String> = Vec::new();
     let mut by_namespace: HashMap<String, Vec<String>> = HashMap::new();
     for spec in specs {
@@ -77,9 +77,12 @@ pub fn load_schema_version(
     SchemaCollection::from_schemas(schemas)
 }
 
-/// Loads `versions[0]` then merges each later version into it (hed-python's
+/// Loads the first version then merges each later one into it (hed-python's
 /// `_load_schema_version`), collecting post-merge duplicate names as SCHEMA_DUPLICATE_NAMES.
 fn load_merged(versions: &[String], schema_dir: Option<&Path>) -> Result<Schema, SchemaLoadError> {
+    // Sorted, so that neither the schema nor an error depends on the order they are listed in.
+    let mut versions = versions.to_vec();
+    versions.sort();
     let cache_key = versions.join(",");
     if let Some(cached) = MERGED_CACHE.lock().unwrap().get(&cache_key) {
         return Ok(cached.clone());
@@ -238,6 +241,8 @@ fn read_schema_source(spec: &str, schema_dir: Option<&Path>) -> Result<String, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::SchemaNode;
+    use rstest::rstest;
 
     fn dir() -> Option<&'static Path> {
         Some(Path::new("tests/hed-schemas"))
@@ -245,6 +250,12 @@ mod tests {
 
     fn specs(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The schema that `versions` of one namespace give together.
+    fn merged(versions: &[&str]) -> Schema {
+        let schemas = load_schema_version(&specs(versions), dir()).expect("should load");
+        schemas.schema_for("").expect("no prefix").clone()
     }
 
     #[test]
@@ -284,6 +295,37 @@ mod tests {
         ));
     }
 
+    /// Drops the attributes that only the JSON repeats on the tags below.
+    fn drop_handed_down(nodes: &mut HashMap<String, SchemaNode>) {
+        for node in nodes.values_mut() {
+            for name in ["relatedTag", "suggestedTag"] {
+                node.attributes.remove(name);
+            }
+            drop_handed_down(&mut node.children);
+        }
+    }
+
+    #[test]
+    fn json_and_mediawiki_give_the_same_standard_schema() {
+        let mut json = merged(&["8.4.0"]);
+        let text = read_schema_source("8.4.0", dir()).expect("the submodule has 8.4.0");
+
+        let mut wiki = load_wiki_string(&text, None, &partner_loader(dir())).expect("should load");
+
+        for schema in [&mut json, &mut wiki] {
+            schema.header_attributes.clear();
+            drop_handed_down(&mut schema.root_nodes);
+            // These have a field of their own. Only mediawiki keeps them as attributes too.
+            for class in schema.unit_classes.values_mut() {
+                class.entry.attributes.remove("defaultUnits");
+            }
+            for class in schema.value_classes.values_mut() {
+                class.entry.attributes.remove("allowedCharacter");
+            }
+        }
+        assert!(json == wiki);
+    }
+
     #[test]
     fn standard_plus_library_in_one_namespace_fails() {
         // Mirrors hed-python: the base (8.1.0) has no withStandard, so merging fails.
@@ -296,6 +338,43 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, codes::SCHEMA_LOAD_FAILED);
+    }
+
+    /// Which one is listed first says nothing about the libraries.
+    #[rstest]
+    #[case::one_with_rooted_tags("lang_1.1.0", "score_2.1.0")]
+    #[case::both_with_rooted_tags("lang_1.1.0", "testlib_2.0.0")]
+    #[case::partner_in_mediawiki("lang_1.0.0", "score_2.0.0")]
+    fn two_libraries_give_the_same_schema_in_either_order(#[case] one: &str, #[case] two: &str) {
+        let schema = merged(&[one, two]);
+        let reversed = merged(&[two, one]);
+
+        assert!(schema == reversed);
+    }
+
+    #[rstest]
+    #[case::of_the_first("Language", "Item/Language")]
+    #[case::of_the_second("Flute-sound", "Item/Sound/Musical-sound/Instrument-sound/Flute-sound")]
+    fn a_rooted_tag_of_either_library_joins_its_standard_tag(
+        #[case] tag: &str,
+        #[case] path: &str,
+    ) {
+        let schema = merged(&["lang_1.1.0", "testlib_2.0.0"]);
+
+        assert_eq!(schema.paths_for_tag(tag), [path]);
+    }
+
+    #[rstest]
+    #[case::one_order(&["testlib_2.1.0", "testlib_2.2.0"])]
+    #[case::the_other_order(&["testlib_2.2.0", "testlib_2.1.0"])]
+    fn two_libraries_with_the_same_tags_fail_with_the_same_message(#[case] versions: &[&str]) {
+        let err = load_schema_version(&specs(versions), dir()).unwrap_err();
+
+        assert_eq!(
+            err.message,
+            "Duplicate tag Piano-sound found when merging schemas: \
+             [\"testlib_2.1.0\", \"testlib_2.2.0\"]"
+        );
     }
 
     #[test]

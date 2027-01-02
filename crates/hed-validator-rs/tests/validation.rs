@@ -3,6 +3,9 @@
 //! Drives the same string, sidecar and tabular validators the CLI does, over the upstream
 //! test corpus, so a divergence from `hed-python` shows up as a failing case rather than as
 //! a difference nobody measured. The corpus is a submodule at `tests/hed-tests`.
+//!
+//! Most of its cases use HED 8.4.0, so a table of strings holds the other versions to the same
+//! rules.
 
 use hed_validator_rs::data::{Sidecar, TabularInput};
 use hed_validator_rs::errors::HedError;
@@ -12,9 +15,13 @@ use hed_validator_rs::validator::{
     DefinitionMap, DefinitionSite, PlaceholderMode, ValidationContext, Validator,
     gather_definitions, sidecar_validator, tabular_validator,
 };
+use rstest::rstest;
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
+use std::sync::LazyLock;
 
 #[derive(Deserialize, Debug)]
 struct ValidationTest {
@@ -483,6 +490,130 @@ fn test_basic_validation() {
         &defs,
     );
     assert!(errors.iter().any(|e| e.issue_code == "TAG_INVALID"));
+}
+
+/// Every released schema that has the standard tags, by its version. `score_1.0.0` has none of them.
+static RELEASED: LazyLock<BTreeMap<String, SchemaCollection>> = LazyLock::new(|| {
+    let schema_dir = Path::new("tests/hed-schemas");
+    let mut released = BTreeMap::new();
+    for path in glob::glob("tests/hed-schemas/**/hedwiki/HED*.mediawiki").expect("a valid glob") {
+        let path = path.expect("a readable folder");
+        let name = path.file_stem().expect("a file name").to_string_lossy();
+        let version = name.trim_start_matches(['H', 'E', 'D', '_']).to_string();
+        let schemas = load_schema_version(std::slice::from_ref(&version), Some(schema_dir))
+            .unwrap_or_else(|e| panic!("{version} should load: {e}"));
+        let schema = schemas.schema_for("").expect("no prefix");
+        if schema.has_tag_named("Weight") {
+            released.insert(version, schemas);
+        }
+    }
+    assert!(
+        !released.is_empty(),
+        "expected to find hedwiki/HED*.mediawiki files"
+    );
+    released
+});
+
+/// The codes of the issues with `text`, for which `Made` is defined as a date.
+fn codes(schemas: &SchemaCollection, text: &str) -> Vec<String> {
+    let definition = parse_hed_string("(Definition/Made/#, (Creation-date/#))").unwrap();
+    let mut definitions = DefinitionMap::new();
+    gather_definitions(
+        schemas,
+        &definition.nodes,
+        DefinitionSite::SidecarColumn,
+        &mut definitions,
+        &mut Vec::new(),
+    );
+    let errors = run_string_case(
+        schemas,
+        text,
+        DefinitionSite::PlainString,
+        PlaceholderMode::Forbidden,
+        &definitions,
+    );
+    errors.into_iter().map(|e| e.issue_code).collect()
+}
+
+#[rstest]
+#[case::extension_below_a_tag_that_allows_it("Car/Sedan", &["TAG_EXTENDED"])]
+#[case::extension_of_the_tag_that_allows_it("Item/Gizmo", &["TAG_EXTENDED"])]
+#[case::extension_of_a_full_path("Item/Object/Man-made-object/Vehicle/Car/Sedan", &["TAG_EXTENDED"])]
+#[case::extension_where_no_tag_allows_it("Human-agent/Gnome", &["TAG_INVALID"])]
+#[case::extension_by_a_known_tag("Car/Train", &["TAG_EXTENSION_INVALID"])]
+#[case::extension_by_a_placeholder("Car/#", &["PLACEHOLDER_INVALID"])]
+#[case::value_below_a_tag_that_allows_extensions("Label/Sedan", &[])]
+#[case::milli_as_a_symbol("Weight/3 mg", &[])]
+#[case::mega_as_a_symbol("Weight/3 Mg", &[])]
+#[case::milli_as_a_word("Weight/3 milligram", &[])]
+#[case::mega_as_a_word("Weight/3 megagram", &[])]
+#[case::word_before_a_symbol("Weight/3 millig", &["UNITS_INVALID"])]
+#[case::symbol_before_a_word("Weight/3 mgram", &["UNITS_INVALID"])]
+#[case::prefix_symbol_in_another_case("Weight/3 Kg", &["UNITS_INVALID"])]
+#[case::unit_symbol_in_another_case("Weight/3 kG", &["UNITS_INVALID"])]
+#[case::words_in_another_case("Weight/3 MilliGram", &[])]
+#[case::plural_of_a_word("Weight/3 milligrams", &[])]
+#[case::plural_of_a_symbol("Weight/3 mgs", &["UNITS_INVALID"])]
+#[case::prefix_of_a_unit_outside_si("Weight/3 kilopound", &["UNITS_INVALID"])]
+#[case::unit_of_another_class("Weight/3 ms", &["UNITS_INVALID"])]
+#[case::letter_with_a_longer_lowercase("Weight/3 millİgram", &["UNITS_INVALID"])]
+#[case::placeholder_before_a_unit("Weight/# mg", &["PLACEHOLDER_INVALID"])]
+#[case::character_outside_a_name("Label/Sedan!", &["CHARACTER_INVALID"])]
+#[case::date("Creation-date/2023-02-28T10:00:00", &[])]
+#[case::date_that_does_not_exist("Creation-date/2023-02-31T10:00:00", &["VALUE_INVALID"])]
+#[case::date_in_a_def_that_does_not_exist("Def/Made/2023-02-31T10:00:00", &["VALUE_INVALID"])]
+#[case::error_shortly_before_a_long_letter("Red), Label/Öl", &["PARENTHESES_MISMATCH"])]
+fn every_version_gives_the_same_codes(#[case] text: &str, #[case] expected: &[&str]) {
+    let different: Vec<_> = RELEASED
+        .iter()
+        .map(|(version, schemas)| (version, codes(schemas, text)))
+        .filter(|(_, codes)| codes != expected)
+        .collect();
+
+    assert!(
+        different.is_empty(),
+        "expected {expected:?}, got {different:?}"
+    );
+}
+
+/// Where the versions do differ, their schemas do: a later one has an attribute or a unit more.
+#[rstest]
+#[case::extension_of_relation("Relation/Gnome", &["TAG_INVALID"], "8.1.0", &["TAG_EXTENDED"])]
+#[case::meter("Distance/3 meters", &["UNITS_INVALID"], "8.2.0", &[])]
+#[case::year("Time-value/3 years", &["UNITS_INVALID"], "8.3.0", &[])]
+fn a_later_version_allows_what_its_schema_adds(
+    #[case] text: &str,
+    #[case] before: &[&str],
+    #[case] since: &str,
+    #[case] after: &[&str],
+) {
+    let standard = RELEASED
+        .iter()
+        .filter(|(version, _)| !version.contains('_'));
+    let different: Vec<_> = standard
+        .map(|(version, schemas)| {
+            let expected = if version.as_str() < since {
+                before
+            } else {
+                after
+            };
+            (version, codes(schemas, text), expected)
+        })
+        .filter(|(_, codes, expected)| codes != expected)
+        .collect();
+
+    assert!(different.is_empty(), "got, and expected: {different:?}");
+}
+
+/// The tags above a library's tag can be its own, or the standard schema's.
+#[rstest]
+#[case::below_a_standard_tag_that_allows_it("Flute-subsound1/Gnome", "TAG_EXTENDED")]
+#[case::below_a_library_tag_that_allows_it("SubnodeD1/Gnome", "TAG_EXTENDED")]
+#[case::where_no_tag_allows_it("SubnodeB1/Gnome", "TAG_INVALID")]
+fn a_library_tag_is_extended_by_the_same_rule(#[case] text: &str, #[case] expected: &str) {
+    let codes = codes(&RELEASED["testlib_2.0.0"], text);
+
+    assert_eq!(codes, [expected]);
 }
 
 #[test]

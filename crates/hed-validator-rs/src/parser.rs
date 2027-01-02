@@ -24,13 +24,8 @@ impl ParseIssue {
             ParseIssue::UnmatchedOpenParen(p) => (codes::PARENTHESES_MISMATCH, p),
             ParseIssue::MissingComma(p) => (codes::COMMA_MISSING, p),
         };
-        let snippet_start = input
-            .char_indices()
-            .rev()
-            .find(|(i, _)| *i <= pos.saturating_sub(10))
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        let snippet_end = (pos + 10).min(input.len());
+        let snippet_start = input.floor_char_boundary(pos.saturating_sub(10));
+        let snippet_end = input.floor_char_boundary(pos + 10);
         let snippet = &input[snippet_start..snippet_end];
         HedError::new(
             "ERROR",

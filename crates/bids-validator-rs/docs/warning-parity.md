@@ -360,6 +360,28 @@ For derivatives, BIDS only recommends these directories. Both validators still r
 
 ---
 
+## Not in the diff: HED dates that do not exist
+
+No dataset in `bids-examples` shows this difference either.
+
+A date in a HED tag has the form `2023-02-28T10:00:00`, and may have a fraction and an offset. Both
+validators report `VALUE_INVALID` for a value of another form. The reference validator compares only
+the form (`dateTimeClass` in its library `hed-validator`), and so does `hed-python`. We also check
+that the date and the time exist (`is_valid_date_time` in the `src/validator/char_validator.rs` of
+`hed-validator-rs`):
+
+| Tag | Reference | This validator |
+| --- | --- | --- |
+| `Creation-date/yesterday` | reports | reports |
+| `Creation-date/2023-02-31T10:00:00` | accepts | reports |
+| `Creation-date/2023-02-28T10:00:00+99:00` | accepts | reports |
+| `Creation-date/2023-02-28T24:00:00` | accepts | reports |
+
+HED asks for dates that conform to ISO 8601, so the second and the third are errors. The last one is
+midnight at the end of a day, which we only accept as `2023-03-01T00:00:00`.
+
+---
+
 ## The expression language
 
 The evaluator is tested against the schema's **77 normative `meta.expression_tests` cases**. These
