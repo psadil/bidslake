@@ -45,8 +45,9 @@ The catalog is an ordinary DuckDB file. Open it with anything that speaks DuckDB
 [`duckdb` CLI](https://duckdb.org/docs/installation/), Python, R — at DuckDB 2.0.1 or newer:
 new catalogs are written in the bundled engine's storage format, which DuckDB 1.x cannot open.
 (A catalog written before bidslake moved to DuckDB 2.0 keeps its older format, and indexing
-into it still works.) The DuckDB *engine* is compiled into `bidslake`, so indexing needs no
-system library; the CLI is a separate download, needed only if you want a SQL shell.
+into it still works.) The DuckDB *engine* is compiled into `bidslake`, so indexing a local
+dataset needs no system library and no network; the CLI is a separate download, needed only if
+you want a SQL shell.
 
 ```bash
 duckdb dataset.duckdb

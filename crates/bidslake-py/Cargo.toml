@@ -23,7 +23,8 @@ extension-module = ["pyo3/extension-module"]
 pyo3 = { version = "0.26", features = ["uuid"] }
 # Bundled DuckDB engine. Declared once in `[workspace.dependencies]` precisely because it
 # must stay the same crate/version/features as `bidslake`'s: cargo then builds the vendored
-# engine once, and the Arrow types line up across crates.
+# engine once, and the Arrow types line up across crates. `bidslake` adds the feature `json`.
+# This crate depends on `bidslake`, so cargo turns it on here too.
 duckdb = { workspace = true }
 # `ipc` augments the arrow instance duckdb already pulls (version 60, for duckdb-rs 1.20001);
 # we use it to serialize query results to an Arrow IPC stream for Polars on the Python side.
