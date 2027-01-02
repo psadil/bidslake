@@ -438,46 +438,68 @@ class BidsLake:
         table: str = ALL_FILES,
         **filters: Unpack[GetFilters],
     ) -> Iterator[BidsFile]:
-        """Yield `BidsFile` for rows of `table` matching `filters`.
+        """Yield a `BidsFile` for each file that matches `filters`.
 
         **Every file the walk saw**, not only the imaging ones: a `*_bold.nii.gz` and the
-        `*_bold.json` beside it are both rows here. Narrow with `extension` when you mean
+        `*_bold.json` beside it are both files here. Narrow with `extension` when you mean
         one format, or `datatype` when you mean the files under a datatype. There is one
         registry, and which slice of it you want is yours to say:
 
             lake.get(task="rest", suffix="bold", extension=".nii.gz")
 
         Args:
-            table: The table to iterate; the whole file registry by default.
+            table: Only files with a row in this table, such as `events`. A filter can then name
+                its columns too, and one row that matches is enough.
             **filters: One keyword per column (BIDS entity, `datatype`/`suffix`/`extension`/
                 `modality`, or `dataset_id`). A scalar matches by equality, a sequence by
                 `IN (...)`, and `None` by `IS NULL`, alone or in a sequence — so `ses=None`
                 selects sessionless files, and `ses=["01", None]` those of session 01 as well.
-                With no filters, iterates the whole table across every dataset in the
-                database.
+                With no filters, every file of every dataset in the database.
 
         Yields:
-            One `BidsFile` per matching row, carrying the row's BIDS concepts and a path
-            already resolved through `base_dir`/`root_override`.
+            Each file once, in no particular order, carrying its BIDS concepts and a path
+            already resolved through `base_dir`/`root_override`. For the values in its rows,
+            ask the table:
+
+                lake.sql("SELECT * FROM events WHERE file_id = ?", [f.file_id])
+
+        Raises:
+            KeyError: If there is no such table or column, or if the rows of the table aren't
+                about files, as in `participants`.
 
         Note:
             `get` loads the whole result before it yields the first file, so a loop over it
             doesn't save memory.
         """
-        where, params = self._compile_filters(table, filters)
-        sql = f"SELECT * FROM {self._relation(table)}"
-        if where:
-            sql += f" WHERE {where}"
-        df = self._query(sql, params)
+        registry, own = self._columns(ALL_FILES), self._columns(table)
+        if "file_id" not in own:
+            raise KeyError(
+                f"table {table!r} has no `file_id`, so `get` can't tell which files it is about"
+            )
+        for key in filters:
+            if key not in registry and key not in own:
+                available = sorted(registry.keys() | own.keys())
+                raise KeyError(f"column {key!r} not in table {table!r}; available: {available}")
+        where, params = self._where(filters, "" if table == ALL_FILES else "_t.")
+        if table != ALL_FILES:
+            # The cast is for a table of your own that holds the ids as text.
+            file_id = f"_t.file_id::{registry['file_id']}"
+            # A column that both have, such as `status`, is the one of `table`.
+            others = "".join(f", _f.{quote_ident(key)}" for key in filters if key not in own)
+            join = f"{quote_ident(table)} _t JOIN {ALL_FILES} _f ON _f.file_id = {file_id}"
+            # The filters stay outside the join, or DuckDB tries them on files without a row in the
+            # table as well, and `sub=1` fails on a word such as `emptyroom`.
+            ids = f"SELECT {file_id} FROM (SELECT _t.*{others} FROM {join}) _t WHERE {where}"
+            where = f"file_id IN ({ids})"
+        df = self._query(f"SELECT * FROM {ALL_FILES} WHERE {where}", params)
+        concepts = [c for c in df.columns if c not in self._columns("file_registry")]
+        keys = ("dataset_id", "root_uri", "file_path", "file_id")
         for row in df.iter_rows(named=True):
-            yield BidsFile._from_row(
-                row["dataset_id"],
-                row["root_uri"],
-                row["file_path"],
-                row["file_id"],
-                self._resolve(row["dataset_id"], row["root_uri"], row["file_path"]),
-                row,
-                self,
+            yield BidsFile(
+                **{key: row[key] for key in keys},
+                uri=self._resolve(row["dataset_id"], row["root_uri"], row["file_path"]),
+                entities={c: row[c] for c in concepts if row[c] is not None},
+                lake=self,
             )
 
     # -- escape hatch ------------------------------------------------------
@@ -608,46 +630,11 @@ class BidsLake:
             self._col_cache[table] = cached
         return cached
 
-    def _relation(self, table: str) -> str:
-        """`table` as a FROM item, widened with the file registry where it needs to be.
-
-        Two shapes. A file-keyed satellite (`scans`, `events`, `sidecars`, an adapter's
-        tables) holds a `file_id` and its own measurements — the BIDS concepts live once,
-        on the registry, instead of being copied onto all two dozen of them
-        (docs/adr/0006) — so it is joined back to them. Everything else, including the
-        registry itself and the entity-keyed tables, stands alone.
-        """
-        own = self._columns(table)
-        if table == ALL_FILES or "file_id" not in own:
-            return quote_ident(table)
-        borrowed = ", ".join(
-            f"_f.{quote_ident(c)}" for c in self._columns(ALL_FILES) if c not in own
-        )
-        return (
-            f"(SELECT _t.*, {borrowed} FROM {quote_ident(table)} _t "
-            f"JOIN {ALL_FILES} _f USING (file_id))"
-        )
-
-    def _filter_columns(self, table: str) -> dict[str, str]:
-        """Every column a query against `table` may name.
-
-        Its own, plus the registry's for a file-keyed one, which `_relation` reaches by
-        joining `file_id`. Kept apart from `columns`, which stays a faithful report of what
-        the database holds.
-        """
-        own = self._columns(table)
-        if table == ALL_FILES or "file_id" not in own:
-            return own
-        return {**self._columns(ALL_FILES), **own}
-
-    def _compile_filters(self, table: str, filters: Mapping[str, Any]) -> tuple[str, list[Any]]:
-        cols = self._filter_columns(table)
-        clauses: list[str] = []
-        params: list[Any] = []
+    @staticmethod
+    def _where(filters: Mapping[str, Any], prefix: str = "") -> tuple[str, list[Any]]:
+        clauses, params = ["TRUE"], []
         for key, val in filters.items():
-            if key not in cols:
-                raise KeyError(f"column {key!r} not in table {table!r}; available: {sorted(cols)}")
-            ident = quote_ident(key)
+            ident = prefix + quote_ident(key)
             vals = val if isinstance(val, (list, tuple, set, frozenset)) else [val]
             known = [v for v in vals if v is not None]
             clause = f"{ident} IN ({', '.join('?' * len(known))})" if known else "FALSE"

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import bidslake
 import pytest
 from bidslake import BidsFile
+from bidslake.schema import Entity
 
 
 @pytest.fixture(scope="module")
@@ -69,15 +71,6 @@ def test_none_in_a_sequence_selects_the_files_without_a_value(lake, sub):
     assert {(f.suffix, f.sub) for f in files} == {("bold", value) for value in sub}
 
 
-def test_none_beside_a_file_id_adds_no_file(lake):
-    """DuckDB can lose a list with a NULL on the key of a join, and then finds the whole subject."""
-    one = next(lake.get(table="sidecars", sub="03")).file_id
-
-    files = list(lake.get(table="sidecars", sub="03", file_id=[one, None]))
-
-    assert [f.file_id for f in files] == [one]
-
-
 def test_false_is_a_value(lake):
     """Only `None` stands for the files without one."""
     files = lake.get(suffix="bold", pseudofile=False)
@@ -94,7 +87,125 @@ def test_unknown_column_raises(lake):
         list(lake.get(nonsense="x"))
 
 
+# -- the files of a table ----------------------------------------------------
+
+
+def test_a_file_with_several_rows_in_the_table_comes_once(lake):
+    """The filter is about the rows, and about 70 of them match in each of these files."""
+    files = lake.get(table="events", trial_type="pumps_demean")
+
+    matching = lake.sql("SELECT DISTINCT file_id FROM events WHERE trial_type = 'pumps_demean'")
+    assert sorted(f.file_id for f in files) == sorted(matching["file_id"])
+
+
+def test_an_unknown_column_is_answered_with_those_of_the_table_and_of_the_registry(lake):
+    with pytest.raises(KeyError, match=r"'onset'.*'sub'"):
+        next(lake.get(table="events", nonsense="x"))
+
+
+@pytest.fixture(scope="module")
+def checked_lake(lake_db):
+    """A catalog with two temporary tables.
+
+    `my checks` has two rows for each of two images, and one of the four is `bad`. It has the ids
+    as text, as a table made from a query's result does, and it calls that column `status`, as the
+    registry and the BIDS tables of channels call one of theirs.
+
+    `ratings` has a row for every file, and a number only for those of one dataset.
+    """
+    with bidslake.open(lake_db) as lake:
+        lake.sql("""
+            CREATE TEMP TABLE "my checks" AS
+            SELECT file_id::VARCHAR AS file_id, name,
+              if(sub = '01' AND name = 'contrast', 'bad', 'good') AS status
+            FROM all_files, (VALUES ('contrast'), ('noise')) t(name)
+            WHERE dataset_id = 'ds001' AND sub IN ('01', '02')
+              AND suffix = 'T1w' AND extension = '.nii.gz'
+        """)
+        lake.sql("CREATE TEMP TABLE ratings (file_id UUID PRIMARY KEY, rating VARCHAR)")
+        lake.sql("""
+            INSERT INTO ratings
+            SELECT file_id, if(dataset_id = 'ds001', '1', 'not yet') FROM all_files
+        """)
+        yield lake
+
+
+def test_a_column_that_the_registry_has_too_is_the_one_of_the_table(checked_lake):
+    files = checked_lake.get(table="my checks", status="bad", suffix="T1w")
+
+    assert [f.sub for f in files] == ["01"]
+
+
+def test_two_filters_are_about_the_same_row(checked_lake):
+    """The image of `sub-01` has both values, but in different rows."""
+    files = checked_lake.get(table="my checks", name="noise", status="bad")
+
+    assert list(files) == []
+
+
+def test_a_number_finds_a_text_beside_the_words_of_another_dataset(checked_lake):
+    """DuckDB reads the texts as numbers then, and fails on a word."""
+    files = checked_lake.get(table="ratings", dataset_id="ds001", rating=1)
+
+    assert {f.dataset_id for f in files} == {"ds001"}
+
+
+@pytest.fixture
+def meg_lake(bidslake_cli, tmp_path):
+    """A dataset with a recording of the empty room, whose subject is a word."""
+    root, db = tmp_path / "meg", tmp_path / "meg.duckdb"
+    for path in ("sub-01/meg/sub-01_task-a_events.tsv", "sub-emptyroom/meg/sub-emptyroom_meg.fif"):
+        (root / path).parent.mkdir(parents=True)
+        (root / path).write_text("onset\tduration\n1\t1\n")
+    (root / "dataset_description.json").write_text('{"Name": "meg", "BIDSVersion": "1.11.1"}')
+    bidslake_cli("index", "--input", root, "--output", db)
+    with bidslake.open(db) as lake:
+        yield lake
+
+
+def test_a_number_finds_a_label_beside_the_words_of_files_without_rows(meg_lake):
+    files = meg_lake.get(table="events", sub=1)
+
+    assert [f.sub for f in files] == ["01"]
+
+
+def test_none_beside_a_file_id_adds_no_file(checked_lake):
+    """DuckDB can lose a list with a NULL on the key of a join, and then finds the whole subject."""
+    one = next(checked_lake.get(sub="03")).file_id
+
+    files = checked_lake.get(table="ratings", sub="03", file_id=[one, None])
+
+    assert [f.file_id for f in files] == [one]
+
+
+@pytest.mark.parametrize("gone, filters", [("file_id", {}), ("status", {"status": "ingested"})])
+def test_a_column_that_is_gone_is_an_error(lake_db, gone, filters):
+    """`get` remembers the columns of a table, and the registry has both of these as well."""
+    with bidslake.open(lake_db) as lake:
+        lake.sql("CREATE TEMP TABLE mine AS SELECT file_id, status FROM all_files")
+        next(lake.get(table="mine", **filters))
+        lake.sql(f"ALTER TABLE mine RENAME {gone} TO other")
+
+        with pytest.raises(RuntimeError, match=gone):
+            next(lake.get(table="mine", **filters))
+
+
+def test_a_table_without_files_raises(lake):
+    with pytest.raises(KeyError, match="'participants' has no `file_id`"):
+        next(lake.get(table="participants"))
+
+
 # -- the entities mapping on a single hit ------------------------------------
+
+
+@pytest.mark.parametrize("table", ["all_files", "sidecars", "events"])
+def test_entities_are_bids_concepts(lake, table):
+    """Not the other columns of the registry, such as `size_bytes`, nor those of the table."""
+    concepts = {"datatype", "suffix", "extension", "modality", "pseudofile"}
+
+    found = {name for f in lake.get(table=table) for name in f.entities}
+
+    assert found <= {*Entity.__value__.__args__, *concepts}
 
 
 @pytest.fixture(scope="module")
@@ -106,6 +217,10 @@ def test_entities_carry_the_queried_concepts(one_rest_bold):
     queried = {k: one_rest_bold.entities.get(k) for k in ("task", "suffix")}
 
     assert queried == {"task": "rest", "suffix": "bold"}
+
+
+def test_an_entity_that_the_file_lacks_is_left_out(one_rest_bold):
+    assert None not in one_rest_bold.entities.values()
 
 
 def test_entities_carry_the_subject(one_rest_bold):
