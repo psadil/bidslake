@@ -82,9 +82,19 @@ def test_adapter_values_are_typed(aparc) -> None:
 
 
 def test_adapter_concept_filter(fs_lake) -> None:
-    rows = list(fs_lake.get(table="freesurfer_aparc", hemi="L", parc="aparc"))
+    files = fs_lake.get(table="freesurfer_aparc", hemi="L", parc="aparc")
 
-    assert len(rows) == 2
+    assert [f.local_path.name for f in files] == ["lh.aparc.stats"]
+
+
+def test_get_works_beside_an_attached_catalog(lake_db, freesurfer_db) -> None:
+    """Here with concepts that the lake's own files don't have, such as `parc`."""
+    with bidslake.open(lake_db) as lake:
+        lake.sql(f"ATTACH '{freesurfer_db}' AS other (READ_ONLY)")
+
+        file = next(lake.get(suffix="bold"))
+
+    assert file.suffix == "bold"
 
 
 def test_adapter_measures(fs_lake) -> None:
@@ -127,9 +137,9 @@ def test_the_term_map_supplies_datatype_and_suffix(wmparc) -> None:
 def test_projection_is_not_exposed_as_an_entity(wmparc) -> None:
     """`projected` backs the concept columns; it is not itself a concept.
 
-    It is a real column on adapter catalogs, so without an explicit exclusion it would
-    surface as a JSON blob in `entities` — on adapter catalogs only, which is exactly the
-    kind of difference that is painful to discover later.
+    It is a real column of `all_files` on adapter catalogs. So a wrong rule for what is a
+    concept would surface it as a JSON blob in `entities` — on adapter catalogs only, which is
+    exactly the kind of difference that is painful to discover later.
     """
     assert "projected" not in wmparc.entities
 

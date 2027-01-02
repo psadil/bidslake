@@ -16,29 +16,6 @@ if TYPE_CHECKING:
     from .layout import BidsLake
     from .relations import Relation
 
-# Columns present on every file-based row that are not BIDS concepts; excluded
-# from the ``entities`` mapping.
-#
-# ``projected`` is the stored term-map projection backing the generated concept
-# columns (ADR 0002). It is the *source* of some of this row's entities, not an
-# entity itself, and it only exists on catalogs built with a term map — so leaving
-# it in would surface a JSON blob as ``f.entities["projected"]`` on adapter
-# catalogs and nowhere else.
-_NON_CONCEPT = frozenset(
-    {
-        "file_id",
-        "dataset_id",
-        "root_uri",
-        "file_path",
-        "status",
-        "other_data",
-        "HED",
-        "acq_time",
-        "row_idx",
-        "projected",
-    }
-)
-
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class BidsFile:
@@ -57,9 +34,10 @@ class BidsFile:
             derives the same value without a catalog. Note polars elides strings at 31
             characters, so `pl.Config.set_fmt_str_lengths(40)` makes an id legible in a
             notebook.
-        entities: Every non-null BIDS concept column of the row — the entities (`sub`,
-            `task`, `run` …) plus `datatype`/`suffix`/`extension`/`modality`/`pseudofile`.
-            The common ones are also exposed as properties.
+        entities: Every BIDS concept that the file has — the entities (`sub`, `task`, `run` …)
+            plus `datatype`/`suffix`/`extension`/`modality`/`pseudofile`. The common ones are
+            also exposed as properties. A file from `get_associated` has only its
+            `association_type` here.
     """
 
     dataset_id: str
@@ -154,8 +132,11 @@ class BidsFile:
         side of BIDS inheritance for tabular companions: a root-level `dwi.bval` or
         `task-*_events.tsv` answers here for every image below it, without a copy per image.
 
-        For the ordered per-volume tables an equivalent view exists and carries the BIDS
-        concepts (`lake.get(table="diffusion", sub="01")`); this is the per-file lookup.
+        This is the lookup for one file. The ordered per-volume tables also have a view with the
+        rows of every file, and `all_files` has the BIDS concepts to go with them:
+
+            SELECT f.sub, d.* FROM diffusion d JOIN all_files f USING (file_id)
+            ORDER BY file_id, volume_idx
 
         Args:
             association_type: The `association_type` of the edge to follow, which also names
@@ -199,25 +180,3 @@ class BidsFile:
                 "this BidsFile has no database reference; construct it via BidsLake.get()"
             )
         return self.lake
-
-    @classmethod
-    def _from_row(
-        cls,
-        dataset_id: str,
-        root_uri: str,
-        file_path: str,
-        file_id: str,
-        uri: str,
-        row: dict[str, Any],
-        lake: BidsLake | None = None,
-    ) -> BidsFile:
-        entities = {k: v for k, v in row.items() if k not in _NON_CONCEPT and v is not None}
-        return cls(
-            dataset_id=dataset_id,
-            root_uri=root_uri,
-            file_path=file_path,
-            file_id=file_id,
-            uri=uri,
-            entities=entities,
-            lake=lake,
-        )

@@ -303,7 +303,7 @@ def compiled_empty_in_clause():
 
     SQLAlchemy renders `IN (NULL) AND (1 != 1)` rather than an empty `IN ()`, which is not
     valid SQL. Matching nothing is also what `get()` means by an empty sequence
-    (`_compile_filters` emits `FALSE`), so both spellings of the query agree.
+    (`_where` emits `FALSE`), so both spellings of the query agree.
     """
     return compile_statement(select(AllFiles.file_path).where(AllFiles.suffix.in_([])))
 

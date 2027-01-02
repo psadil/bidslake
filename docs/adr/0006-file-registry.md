@@ -239,9 +239,12 @@ registry row carries its `status`, and which table its rows landed in is a join 
 
 ### 6. A file-keyed table is queried by concept through `all_files`
 
-`BidsLake._relation` joins a file-keyed table back to `all_files` on `file_id` and `_filter_columns`
-reports the union, so `lake.get(table="scans", suffix="bold")` works against a table storing neither
-`sub` nor `suffix`. `get()` defaults to `all_files`, hence to every walked file.
+`lake.get(table="scans", suffix="bold")` works against a table storing neither `sub` nor `suffix`,
+because `get` always reads `all_files`, and a `table` only narrows it to the files that have a row
+there. A filter on one of the table's own columns applies to those rows. So each file comes once,
+however many rows it has, and its `entities` are the concepts: the columns that `all_files` adds to
+`file_registry`. For the values in the rows, a query joins the table to `all_files` on `file_id`.
+Without a `table`, `get` covers every walked file.
 
 A file-keyed table leaves the dataset to the registry too. `descriptions` is the one that also has a
 `dataset_id`, because it has rows that belong to no file: those in which an adapter explains the

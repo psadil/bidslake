@@ -54,9 +54,9 @@ def test_a_satellite_carries_no_concepts(lake, satellite):
 def test_a_satellite_is_queried_by_concept_anyway(lake):
     """A concept filter reaches a table that stores no concepts at all (docs/adr/0006).
 
-    `get` joins a file-keyed table back to the registry, which is what makes that possible.
-    `sidecars` rather than `scans`: the fixtures ship no `scans.tsv`, and `scans` is that
-    file's satellite. That it stores no concepts is pinned above.
+    `get` reads the registry and keeps the files that have a row in the table, which is what
+    makes that possible. `sidecars` rather than `scans`: the fixtures ship no `scans.tsv`, and
+    `scans` is that file's satellite. That it stores no concepts is pinned above.
     """
     hits = list(lake.get(table="sidecars", suffix="bold"))
 
