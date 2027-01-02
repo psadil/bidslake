@@ -1506,6 +1506,14 @@ pub(crate) fn sql_lit(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
+/// The file `name`, a path or a URL, for the list of files that `read_csv` or `read_blob` is given.
+///
+/// DuckDB takes a name that is only text for a pattern, in which `ds00[1]` stands for `ds001`. In
+/// this form it opens the file that has exactly this name.
+pub(crate) fn sql_file(name: &str) -> String {
+    format!("{{'filename': {}}}", sql_lit(name))
+}
+
 /// A `file_id` as a SQL literal, with the cast spelled out: `'<uuid>'::UUID`.
 ///
 /// The id is computed in Rust and carried into generated SQL as a literal, DuckDB being

@@ -45,7 +45,7 @@ use crate::readers::{
     self, CSV_READER, ContentReader, DIFFUSION_READER, DeclaredTable, MATRIX_READER, SourceFile,
 };
 use crate::s3::S3Httpfs;
-use crate::schema::dynamic::{quote_ident, sql_lit, sql_uuid_lit};
+use crate::schema::dynamic::{quote_ident, sql_file, sql_lit, sql_uuid_lit};
 use crate::schema::ingestion::{Disposition, IngestionRule, Undeclared};
 use crate::schema::recording::ColumnNames;
 use crate::schema::tabular::{ColumnSpec, FileContext, RowIdentity, TableSpec};
@@ -669,7 +669,7 @@ struct PendingMatrix {
     table: String,
     /// Dataset-relative path, for diagnostics.
     rel_path: String,
-    /// Ready-to-use `read_csv` source, joined back through the emitted `__src` column.
+    /// Absolute local path or `s3://` URL, joined back through the emitted `__src` column.
     source: String,
     /// This file's registry key, carried into the batch's join map.
     file_key: Uuid,
@@ -701,7 +701,7 @@ struct PendingTabular {
     table: String,
     /// Dataset-relative path (→ `file_path`).
     rel_path: String,
-    /// Ready-to-use `read_csv` source (canonical local path or `s3://` URL), passed to
+    /// Canonical local path or `s3://` URL, passed to
     /// `read_csv` and joined back to `rel_path` through the emitted `__src` column — named
     /// that rather than taking `filename=true`'s default because `scans.tsv` has a literal
     /// `filename` column of its own (see [`build_tabular_batch_select`]).
@@ -2883,8 +2883,8 @@ impl BidsParser {
         let file = PendingTabular {
             table,
             rel_path: rel_path.to_string(),
-            // A ready-to-use `read_csv` source (absolute local path or `s3://`
-            // URL); the backend has already resolved the scheme.
+            // An absolute local path or `s3://` URL; the backend has already resolved the
+            // scheme.
             source: self.fs.read_csv_source(Path::new(rel_path)).await?,
             aux,
             columns: Vec::new(),
@@ -3341,15 +3341,11 @@ impl BidsParser {
     }
 
     /// The file `rel_path`, as an entry of the list that `read_csv` is given. `source` is its path or
-    /// URL.
-    ///
-    /// One in S3 goes with its size, if that is known, which saves a request. DuckDB refuses a list
-    /// in which only some files do. So if a file has disappeared from S3 since the walk, the batched
-    /// read of the matrix files with it fails, and they are read one by one.
+    /// URL. One in S3 goes with its size, if that is known, which saves a request.
     fn csv_file(&self, rel_path: &str, source: &str) -> String {
         match self.part.file_stats.get(rel_path) {
             Some(&stat) if self.s3_httpfs.is_some() => crate::s3::with_stat(source, stat),
-            _ => sql_lit(source),
+            _ => sql_file(source),
         }
     }
 
@@ -4473,7 +4469,7 @@ fn build_tabular_batch_select(
 
     let locals = files
         .iter()
-        .map(|(l, _, _)| sql_lit(l))
+        .map(|(l, _, _)| sql_file(l))
         .collect::<Vec<_>>()
         .join(", ");
     // `fid` is each source file's registry key, computed in Rust and carried into the SQL as
@@ -5035,8 +5031,9 @@ mod tests {
             csv_file(Some(s3.clone()), "a.par")?,
             s3::with_stat("s3://b/ds/a.par", stat)
         );
-        assert_eq!(csv_file(Some(s3), "gone.par")?, "'s3://b/ds/a.par'");
-        assert_eq!(csv_file(None, "a.par")?, "'s3://b/ds/a.par'");
+        let name_only = "{'filename': 's3://b/ds/a.par'}";
+        assert_eq!(csv_file(Some(s3), "gone.par")?, name_only);
+        assert_eq!(csv_file(None, "a.par")?, name_only);
         Ok(())
     }
 
@@ -5049,7 +5046,7 @@ mod tests {
     #[test]
     fn the_matrix_preflight_reaches_the_last_file_of_a_window() -> anyhow::Result<()> {
         use super::{BATCH_WINDOW_FILES, PendingMatrix, matrix_read_csv};
-        use crate::{fs::LocalFileSystem, schema::Schema, schema::dynamic::sql_lit};
+        use crate::{fs::LocalFileSystem, schema::Schema, schema::dynamic::sql_file};
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir()?;
@@ -5081,7 +5078,7 @@ mod tests {
             true,
             true,
         );
-        let files: Vec<String> = window.iter().map(|m| sql_lit(&m.source)).collect();
+        let files: Vec<String> = window.iter().map(|m| sql_file(&m.source)).collect();
 
         let err = parser
             .preflight_whole_read(&matrix_read_csv(&files))

@@ -35,6 +35,7 @@
 //! secret allows it.
 
 use crate::fs::{BidsFileSystem, FileStat};
+use crate::schema::dynamic::{sql_file, sql_lit};
 use anyhow::{Context as _, Result, bail};
 use duckdb::arrow::array::AsArray as _;
 use futures::future::BoxFuture;
@@ -384,7 +385,7 @@ impl BidsFileSystem for S3FileSystem {
             // the size first, with a HEAD.
             let source = format!(
                 "[{{'filename': {}, 'force_full_download': true}}]",
-                sql_string(&url)
+                sql_lit(&url)
             );
             let bytes = self
                 .objects
@@ -417,7 +418,7 @@ impl BidsFileSystem for S3FileSystem {
         Box::pin(async move {
             let source = match stat {
                 Some(stat) => format!("[{}]", with_stat(&url, stat)),
-                None => sql_string(&url),
+                None => format!("[{}]", sql_file(&url)),
             };
             let _turn = if stat.is_none_or(|stat| stat.size_bytes > LARGE_OBJECT_BYTES) {
                 Some(self.large_reads.acquire().await?)
@@ -589,7 +590,7 @@ pub(crate) fn with_stat(url: &str, stat: FileStat) -> String {
     format!(
         "{{'filename': {url}, 'file_size': {size}, 'last_modified': make_timestamp({time}), \
          'etag': ''}}",
-        url = sql_string(url),
+        url = sql_lit(url),
         size = stat.size_bytes,
         time = stat.mtime_ns / 1000,
     )
@@ -678,8 +679,8 @@ fn create_secret(
     let sql = format!(
         "CREATE OR REPLACE SECRET {name} (TYPE S3, {provider}, REGION {region}, \
          URL_STYLE 'path', USE_SSL true, URL_COMPATIBILITY_MODE {literal_keys}, SCOPE {scope});",
-        region = sql_string(region),
-        scope = sql_string(scope),
+        region = sql_lit(region),
+        scope = sql_lit(scope),
     );
     conn.execute_batch(&sql).with_context(|| match signing {
         SigningMode::Signed => {
@@ -735,7 +736,7 @@ fn probe_region(bucket: &str, prefix: &str, guess: &str) -> Option<String> {
     .ok()?;
     // Only the logged responses matter, not whether the read succeeded.
     let _ = probe.query_row(
-        &format!("SELECT size FROM read_blob({})", sql_string(&url)),
+        &format!("SELECT size FROM read_blob({})", sql_lit(&url)),
         [],
         |_| Ok(()),
     );
@@ -760,21 +761,11 @@ fn is_region_name(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// `s` as a SQL string literal.
-fn sql_string(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
     use rstest::rstest;
-
-    #[test]
-    fn sql_string_escapes_quotes() {
-        assert_eq!(sql_string("s3://b/it's.json"), "'s3://b/it''s.json'");
-    }
 
     /// The patterns that [`divide`] makes of `files`.
     fn patterns(files: &[impl AsRef<str>], page: usize) -> Vec<String> {

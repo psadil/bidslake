@@ -125,7 +125,7 @@ pub trait BidsFileSystem: Send + Sync {
     -> BoxFuture<'_, Result<String>>;
 
     /// Resolve a dataset-relative path to a source string DuckDB's `read_csv` can
-    /// open directly, ready to use verbatim — the canonical absolute local path for
+    /// open directly — the canonical absolute local path for
     /// [`LocalFileSystem`], or an `s3://` URL for the S3 backend (served via httpfs,
     /// not downloaded to a temp file). Each impl returns a final source string so
     /// callers never inspect the scheme. Used by the tabular ingest, which lets

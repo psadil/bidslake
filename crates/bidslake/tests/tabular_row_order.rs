@@ -465,6 +465,59 @@ async fn a_folder_does_not_fill_the_column_that_it_is_named_after() -> anyhow::R
     Ok(())
 }
 
+/// DuckDB takes a name that is only text for a pattern (see `sql_file`). `ds00[1]` then stands for
+/// `ds001`, and the files of that folder are read if it lies beside this one. `ds*1` and `ds00?`
+/// stand for both folders. Tables with a header, recordings and matrix files are read by statements
+/// of their own.
+#[rstest::rstest]
+#[case::brackets("ds00[1]")]
+#[case::star("ds*1")]
+#[case::question_mark("ds00?")]
+#[case::other_characters("it's {a,b} \\ é")]
+#[tokio::test]
+async fn a_folder_name_is_not_a_pattern(#[case] folder: &str) -> anyhow::Result<()> {
+    let dir = tempfile::TempDir::new()?;
+    for (name, value) in [(folder, "1"), ("ds001", "2")] {
+        for (path, content) in [
+            ("participants.tsv", "participant_id\tage\nsub-01\tV\n"),
+            ("sub-01/func/sub-01_task-a_bold.nii.gz", ""),
+            (
+                "sub-01/sub-01_scans.tsv",
+                "filename\tnote\nfunc/sub-01_task-a_bold.nii.gz\tV\n",
+            ),
+            (
+                "sub-01/func/sub-01_task-a_events.tsv",
+                "onset\tduration\nV\t1\n",
+            ),
+            (
+                "sub-01/motion/sub-01_task-a_tracksys-b_channels.tsv",
+                "name\nx\n",
+            ),
+            ("sub-01/motion/sub-01_task-a_tracksys-b_motion.tsv", "V\n"),
+            (
+                "sub-01_task-a_bold/mc/prefiltered_func_data_mcf.par",
+                "V  0  0  0  0  0  \n",
+            ),
+        ] {
+            let content = content.replace('V', value);
+            write(dir.path(), &format!("{name}/{path}"), content.as_bytes());
+        }
+    }
+
+    let db = common::ingest_with_adapters(dir.path().join(folder), &["feat"]).await?;
+
+    let values = common::texts(
+        &db,
+        "SELECT concat('age ', age::INT) FROM participants \
+         UNION ALL SELECT concat('note ', other_data->>'note') FROM scans \
+         UNION ALL SELECT concat('onset ', onset::INT) FROM events \
+         UNION ALL SELECT concat('x ', other_data->>'x') FROM motion \
+         UNION ALL SELECT concat('rot_x ', rot_x::INT) FROM feat_motion ORDER BY 1",
+    )?;
+    assert_eq!(values, ["age 1", "note 1", "onset 1", "rot_x 1", "x 1"]);
+    Ok(())
+}
+
 /// Python's `csv` module and spreadsheets put a value that has a line break in quotes. DuckDB
 /// cannot divide such a file among threads, and if it tries, it refuses the whole read
 /// (`parallel=false` in `build_tabular_batch_select`). So the files that share a read with this
