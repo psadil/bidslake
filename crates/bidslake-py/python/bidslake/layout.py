@@ -6,6 +6,7 @@ import json
 import os
 import warnings
 from collections.abc import Iterator, Mapping, Sequence
+from contextlib import suppress
 from string.templatelib import Interpolation, Template
 from typing import Any, Unpack
 
@@ -160,8 +161,9 @@ class BidsLake:
 
         Keyed by `file_id`: one row per described file, holding the nearest-wins merge of
         every sidecar that applies to it, so an inherited `task-*_bold.json` costs no second
-        lookup. Schema fields are columns under their BIDS names; anything else is JSON in
-        `other_data`. `BidsFile.metadata` is the same content for a single file.
+        lookup. Schema fields are columns under their BIDS names, with a list or an object as
+        JSON text; anything else is JSON in `other_data`. `BidsFile.metadata` is the same
+        content for a single file, with the JSON parsed.
         """
         return Table(self, "sidecars")
 
@@ -710,12 +712,18 @@ class BidsLake:
         # `file_id` is the join key, not a metadata field (docs/adr/0006): skipping it is what
         # keeps the key itself out of the returned mapping, beside `RepetitionTime`.
         fields = self._fields_by_sense()
+        types = self._columns("sidecars")
         for key, value in row.items():
-            if key in ("file_id", "other_data"):
+            if key in ("file_id", "other_data") or value is None:
                 continue
-            if value is not None:
-                # A file uses a field in one sense, so no two columns claim the same name.
-                meta[fields.get(key, key)] = value
+            # A `JSON` column holds any value as JSON. A text column does so with a list or an
+            # object only, and can hold a text such as `[SK]`.
+            nested = types.get(key) == "VARCHAR" and value.startswith(("[", "{"))
+            if nested or types.get(key) == "JSON":
+                with suppress(ValueError):
+                    value = json.loads(value)
+            # A file uses a field in one sense, so no two columns claim the same name.
+            meta[fields.get(key, key)] = value
         return meta
 
     def _rows_for(

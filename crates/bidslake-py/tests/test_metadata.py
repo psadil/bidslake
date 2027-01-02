@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -111,6 +112,33 @@ def test_metadata_has_the_time_zone_of_a_date(tmp_path: Path, bidslake_cli: Call
         metadata = next(lake.get(suffix="pet", extension=".nii.gz")).metadata
 
     assert metadata == {"ScanDate": date(2023, 6, 1), "ScanDate__timezone": "UTC"}
+
+
+def test_metadata_has_lists_and_objects(tmp_path: Path, bidslake_cli: Callable[..., None]):
+    """BIDS lets some fields hold a list or an object, and some of these a text instead."""
+    sidecar = {
+        "SliceTiming": [0.0, 0.5],
+        "SequenceVariant": ["SK", "MP"],
+        "ScanOptions": "[SK]",
+        "ScanningSequence": "12",
+        "Instructions": '"Press the button."',
+        "Resolution": {"hires": "1 mm"},
+        "HardwareFilters": {"Notch": {"Hz": [50, 60]}},
+        "SoftwareFilters": "n/a",
+        "MyField": [1, {"a": None}],
+    }
+    root, db = tmp_path / "ds", tmp_path / "ds.duckdb"
+    func = root / "sub-01" / "func"
+    func.mkdir(parents=True)
+    (root / "dataset_description.json").write_text('{"Name":"ds","BIDSVersion":"1.11.1"}')
+    (func / "sub-01_task-rest_bold.nii.gz").write_bytes(b"")
+    (func / "sub-01_task-rest_bold.json").write_text(json.dumps(sidecar))
+    bidslake_cli("index", "-i", root, "-o", db)
+
+    with bidslake.open(str(db)) as lake:
+        metadata = next(lake.get(suffix="bold", extension=".nii.gz")).metadata
+
+    assert metadata == sidecar
 
 
 def test_metadata_requires_lake():

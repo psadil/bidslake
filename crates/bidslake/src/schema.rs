@@ -54,8 +54,9 @@
 //!   `undeclared: catalog` has no `other_data` column at all, its undeclared columns stay
 //!   in the file on disk, and their names go to `tabular_undeclared_columns` (ADR 0004).
 //! - **Missing values** — BIDS `n/a`, and any value that its column cannot hold (a
-//!   censored age `89+`, a range `35-40` or an array in a numeric column, `2023-02-31`
-//!   in a date), are stored as `NULL`.
+//!   censored age `89+`, a range `35-40` or a list of several numbers in a numeric
+//!   column, `2023-02-31` in a date), are stored as `NULL`. Of a list with one number,
+//!   a numeric column holds the number.
 //! - **Dates and times** — a value is stored as it is written, and the time zone after it
 //!   as text in a column of its own, `<column>__timezone`, which is `NULL` where the file
 //!   gives none. An `acq_time` of `2023-06-01T13:45:30+02:00` is 13:45:30 on that day, with
