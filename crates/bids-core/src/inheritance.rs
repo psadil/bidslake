@@ -288,6 +288,12 @@ pub fn find_associated_file(
 
     for dir_path in &dir_paths {
         for candidate in index.candidates(dir_path, suffix) {
+            // The dataset-level metadata file also has the `description` suffix, but it
+            // cannot satisfy an atlas file's association with an atlas description.
+            if suffix == "description" && candidate.file.name == "dataset_description.json" {
+                continue;
+            }
+
             // A file is not its own association. The first directory searched is the source's
             // own, and an entry whose target differs from the source only by selector — the
             // schema's `events` and `physio` entries select on `extension != '.json'` alone —
