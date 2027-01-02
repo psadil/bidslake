@@ -2632,32 +2632,33 @@ impl BidsParser {
     }
 
     /// Record this dataset's cross-dataset link declarations for the query-time
-    /// `dataset_relations` view (docs/adr/0003). Refreshes the ingest-derived rows
-    /// (`SourceDatasets`, `DatasetLinks`) and all identities so a re-index reflects the
+    /// `dataset_relations` view (docs/adr/0003). Refreshes what the description of this run's
+    /// root declares (`SourceDatasets`, `DatasetLinks`, `DatasetDOI`) so a re-index reflects the
     /// current `dataset_description.json`; user-provided `declared` links (`--source-dataset`,
     /// `bidslake link add`) are merged idempotently and never cleared here. Runs for every
     /// dataset, including adapter-ingested ones with no description (they still get their
     /// `self`/`root_uri` identity and any `--source-dataset`).
     fn record_links(&self, db: &BidsDb, dataset_id: &str) -> Result<()> {
-        db.clear_derived_links(dataset_id)?;
+        let root_uri = self.root_uri.as_str();
+        db.clear_derived_links(dataset_id, root_uri)?;
 
-        // What this dataset IS: its own id, and each of its roots.
+        // What this dataset IS: its own id, and the root that this run walked.
         db.record_dataset_identity(
             dataset_id,
+            "",
             &links::canonicalize(&format!("dataset:{dataset_id}")),
             "self",
         )?;
-        // Every root, read back from `dataset_roots` rather than just this run's — because
-        // `clear_derived_links` above dropped *all* of this dataset's identities, so
-        // re-recording only `self.fs.root()` would leave a multi-root dataset having
-        // silently forgotten the roots this run did not walk.
-        for root in db.dataset_roots(dataset_id)? {
-            db.record_dataset_identity(dataset_id, &links::canonicalize(&root), "root_uri")?;
-        }
+        db.record_dataset_identity(dataset_id, "", &links::canonicalize(root_uri), "root_uri")?;
 
         if let Some(desc) = &self.root_description_json {
             if let Some(doi) = desc.get("DatasetDOI").and_then(Value::as_str) {
-                db.record_dataset_identity(dataset_id, &links::canonicalize(doi), "DatasetDOI")?;
+                db.record_dataset_identity(
+                    dataset_id,
+                    root_uri,
+                    &links::canonicalize(doi),
+                    "DatasetDOI",
+                )?;
             }
             // SourceDatasets: prefer each entry's DOI, else its URL.
             if let Some(sources) = desc.get("SourceDatasets").and_then(Value::as_array) {
@@ -2669,6 +2670,7 @@ impl BidsParser {
                     {
                         db.record_dataset_link(
                             dataset_id,
+                            root_uri,
                             "source",
                             "",
                             reference,
@@ -2686,15 +2688,15 @@ impl BidsParser {
             // relative to the dataset root far more often than as absolute URIs, and a
             // relative one has no meaning without it.
             if let Some(named) = desc.get("DatasetLinks").and_then(Value::as_object) {
-                let root_uri = self.fs.root();
                 for (name, uri) in named {
                     if let Some(uri) = uri.as_str() {
                         db.record_dataset_link(
                             dataset_id,
+                            root_uri,
                             "named",
                             name,
                             uri,
-                            &links::canonicalize_relative_to(uri, &root_uri),
+                            &links::canonicalize_relative_to(uri, root_uri),
                         )?;
                     }
                 }
@@ -2704,6 +2706,7 @@ impl BidsParser {
         for reference in &self.declared_sources {
             db.record_dataset_link(
                 dataset_id,
+                "",
                 "declared",
                 "",
                 reference,

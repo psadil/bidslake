@@ -237,6 +237,7 @@ class DatasetIdentity(Base):
     __tablename__ = "dataset_identity"
 
     dataset_id: Mapped[str] = mapped_column(String, primary_key=True)
+    root_uri: Mapped[str] = mapped_column(String, primary_key=True)
     identity: Mapped[str] = mapped_column(String, primary_key=True)
     identity_kind: Mapped[str | None] = mapped_column(String)
     source: Mapped[str | None] = mapped_column(String)
@@ -247,6 +248,7 @@ class DatasetLinkTargets(Base):
     # A view has no declared key; this one exists only to satisfy the mapper.
 
     from_dataset_id: Mapped[str] = mapped_column(String, primary_key=True)
+    from_root_uri: Mapped[str] = mapped_column(String, primary_key=True)
     link_name: Mapped[str] = mapped_column(String, primary_key=True)
     target_dataset_id: Mapped[str] = mapped_column(String, primary_key=True)
     link_type: Mapped[str] = mapped_column(String, primary_key=True)
@@ -258,6 +260,7 @@ class DatasetLinks(Base):
     __tablename__ = "dataset_links"
 
     dataset_id: Mapped[str] = mapped_column(String, primary_key=True)
+    root_uri: Mapped[str] = mapped_column(String, primary_key=True)
     link_type: Mapped[str] = mapped_column(String, primary_key=True)
     link_name: Mapped[str] = mapped_column(String, primary_key=True)
     declared_ref: Mapped[str | None] = mapped_column(String)

@@ -22,8 +22,8 @@ the one-per-dataset `dataset_description` row admits one tree; a second has nowh
 
 **Subject-sharded pipeline output is one logical dataset with one root per subject** — the normal
 way fMRIPrep and FreeSurfer are run at scale. One `dataset_id` per shard repeats everything
-dataset-scoped: `dataset_description`, `dataset_links`, `dataset_identity`, and `participants`,
-which stops being a list of participants once the same person is listed once per shard.
+dataset-scoped: `dataset_description`, and `participants`, which stops being a list of
+participants once the same person is listed once per shard.
 `shares_source` fires *between shards of one run*, producing N×(N−1) edges of a dataset with
 itself, burying the fMRIPrep↔MRIQC relation [ADR 0003](0003-associations.md) exists to surface.
 
@@ -50,7 +50,7 @@ dataset, such as `(dataset_id, participant_id)`, whichever root's file describes
 `SourceDatasets` carries the weight — it is where two studies' fMRIPrep output differ; `GeneratedBy`
 refuses too, since shards processed months apart under different pipeline versions are not
 self-evidently one dataset. `Authors` or `HowToAcknowledge` drifting is untidy, not evidence, so the
-set stops there. Shards of one run carry byte-identical descriptions, so no flags are needed.
+set stops there. Shards of one run agree on all four, so no flags are needed.
 
 ### On the limit of inference
 
@@ -59,10 +59,11 @@ The basename fallback is a real constraint, not an oversight. `SUBJECTS_DIR`s sh
 disagree; roots named for their subject (`fs/sub-01`, `fs/sub-02`) infer different ids and stay
 separate, correctly: nothing distinguishes them from unrelated trees. `--dataset-id` joins those.
 
-### On re-recording every root
+### On keeping the links of each root
 
-`clear_derived_links` drops a dataset's `dataset_identity` rows before `record_links` writes, so
-recording only this run's root would leave a re-indexed shard blind to the roots it did not walk.
+Each root has a `dataset_description.json` of its own, and the `DatasetLinks` of a shard can lead to
+the FreeSurfer results of its own subject. A dataset with one set of links would have those of the
+root indexed last, and the files of every other root would lead to the wrong subject.
 
 ### On replacing the description row
 
@@ -93,7 +94,8 @@ roots may hold the same path, and `file_id` hashes the triple ([ADR 0006](0006-f
 
 ### 4. Everything dataset-scoped is keyed by a single `dataset_id`
 
-Roots are additional, never a replacement.
+Roots are additional, never a replacement. `dataset_links` and `dataset_identity` have the root in
+their key too (§6).
 
 ### 5. Registering a root runs after the `dataset_id` is resolved, and is additive
 
@@ -110,12 +112,16 @@ Roots are additional, never a replacement.
 
 No `dataset_description.json` → the id is the root basename, or an `s3://` prefix's last component.
 
-### 6. Every root of a dataset is an identity the dataset *is*
+### 6. Every root has its own links, and is an identity the dataset *is*
 
-`record_links` re-records a `root_uri` identity for **every** row in `dataset_roots`, not only the
-root this run walked — which is what a relative `DatasetLinks` value resolves against. `link init`'s
-backfill, having no run, resolves against the lexicographically first `root_uri`: a relative link
-describes the tree it was written in, and every root of one dataset holds that tree.
+In `dataset_links` and `dataset_identity`, `root_uri` is the root whose description declares the
+link or the `DatasetDOI`. A relative `DatasetLinks` value resolves against it, and indexing a root
+replaces its rows alone. It is empty in the rows that hold for every root: what the user declared,
+the dataset's own `dataset:<id>`, and one `root_uri` identity per registered root.
+
+`link init`'s backfill reads the one stored description, which does not tell its root. So each root
+gets what it declares, resolved against that root, and a dataset that has links of its roots is
+skipped.
 
 ### 7. A description refreshes on re-index; a synthesized row never shadows it
 
@@ -129,6 +135,15 @@ A catalog built before `dataset_roots` existed has no such table, and a `root_ur
 `dataset_description` nothing reads. `create_tables` adds the table on the next `index` without
 backfilling it, and the Python read path queries it directly, so such a catalog must be re-indexed.
 For a single-root dataset, root-relative and dataset-relative `file_path`s coincide.
+
+A catalog whose link tables have no `root_uri` gets the column from the next `index`, `link add`,
+`link alias` or `link init`. Until then, `sibling(via=…)` raises an error that says so. What its
+descriptions declared held for the whole dataset, so each root has a copy until it is indexed again.
+An older bidslake can't index into a catalog that has the column, and its `sibling(via=…)` follows
+the links of every root. Its `link add`, `link alias` and `link init` fail too, but each of them
+first puts the old `dataset_link_targets` back, so `sibling(via=…)` raises an error until the next
+`index`. `link init` also deletes the identities of one dataset and the links that its descriptions
+declare. Indexing each of its roots again brings them back.
 
 ## Rejected Ideas
 

@@ -78,8 +78,8 @@ def sibling(
             rather than `**kwargs` because `from` is a Python keyword and fMRIPrep uses it.
         via: Scopes the sibling to a *linked* dataset by the name this catalog gives it
             (`DatasetLinks`, or `bidslake link alias`), resolved in the **anchor's own**
-            dataset. A hardcoded `dataset_id` cannot do this: ids are free text, and a study
-            processed one subject at a time has one dataset per subject. Matching entities
+            dataset and root. A hardcoded `dataset_id` cannot do this: ids are free text, and a
+            study processed one subject at a time has one dataset per subject. Matching entities
             catalog-wide instead is unsound in a way `__n` cannot catch (ADR 0003).
 
     Returns:
@@ -105,12 +105,20 @@ def sibling(
 
     src: FromClause = f
     if via is not None:
-        dl = DatasetLinkTargets.__table__.alias(f"dl_{name}")
+        # Distinct, because an alias can say the same as the root's own `DatasetLinks`, and two
+        # links to one dataset must not count its file twice.
+        targets = DatasetLinkTargets.__table__
+        dl = (
+            select(targets.c.from_dataset_id, targets.c.from_root_uri, targets.c.target_dataset_id)
+            .where(targets.c.link_name == via)
+            .distinct()
+            .subquery(f"dl_{name}")
+        )
         src = f.join(
             dl,
             and_(
                 dl.c.from_dataset_id == anchor.c.dataset_id,
-                dl.c.link_name == via,
+                dl.c.from_root_uri == anchor.c.root_uri,
                 f.c.dataset_id == dl.c.target_dataset_id,
             ),
         )

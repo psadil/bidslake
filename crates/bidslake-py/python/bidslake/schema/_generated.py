@@ -243,12 +243,14 @@ COLUMNS: dict[str, dict[str, str]] = {
     },
     "dataset_identity": {
         "dataset_id": "VARCHAR",
+        "root_uri": "VARCHAR",
         "identity": "VARCHAR",
         "identity_kind": "VARCHAR",
         "source": "VARCHAR",
     },
     "dataset_link_targets": {
         "from_dataset_id": "VARCHAR",
+        "from_root_uri": "VARCHAR",
         "link_name": "VARCHAR",
         "target_dataset_id": "VARCHAR",
         "link_type": "VARCHAR",
@@ -257,6 +259,7 @@ COLUMNS: dict[str, dict[str, str]] = {
     },
     "dataset_links": {
         "dataset_id": "VARCHAR",
+        "root_uri": "VARCHAR",
         "link_type": "VARCHAR",
         "link_name": "VARCHAR",
         "declared_ref": "VARCHAR",
@@ -1189,12 +1192,14 @@ class C:
 
     class dataset_identity:
         dataset_id: pl.Expr = pl.col("dataset_id")
+        root_uri: pl.Expr = pl.col("root_uri")
         identity: pl.Expr = pl.col("identity")
         identity_kind: pl.Expr = pl.col("identity_kind")
         source: pl.Expr = pl.col("source")
 
     class dataset_link_targets:
         from_dataset_id: pl.Expr = pl.col("from_dataset_id")
+        from_root_uri: pl.Expr = pl.col("from_root_uri")
         link_name: pl.Expr = pl.col("link_name")
         target_dataset_id: pl.Expr = pl.col("target_dataset_id")
         link_type: pl.Expr = pl.col("link_type")
@@ -1203,6 +1208,7 @@ class C:
 
     class dataset_links:
         dataset_id: pl.Expr = pl.col("dataset_id")
+        root_uri: pl.Expr = pl.col("root_uri")
         link_type: pl.Expr = pl.col("link_type")
         link_name: pl.Expr = pl.col("link_name")
         declared_ref: pl.Expr = pl.col("declared_ref")

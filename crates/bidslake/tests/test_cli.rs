@@ -1,10 +1,11 @@
 //! End-to-end CLI checks for the overlay experimentation surfaces (`schema --diff`),
-//! dataset-embedded overlay auto-discovery, and `link init`.
+//! dataset-embedded overlay auto-discovery, and the `link` commands.
 
 use bidslake::db::BidsDb;
 use rstest::rstest;
 use std::ffi::OsStr;
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 /// `bidslake schema --adapter fmriprep --diff` builds from the embedded schema +
@@ -304,5 +305,203 @@ fn link_init_reads_links_the_catalogs_schema_does_not_declare() -> anyhow::Resul
         link,
         ("fs".to_string(), "https://example.org/fs".to_string())
     );
+    Ok(())
+}
+
+/// Run `bidslake` and return what it prints.
+fn bidslake(args: &[&str]) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_bidslake"))
+        .args(args)
+        .output()
+        .expect("run bidslake");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{args:?}: {stderr}");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Index `prep`, which has the roots `out-01` and `out-02`, and `qc` into `dir`/cat.duckdb.
+fn index_linked_datasets(dir: &Path) -> anyhow::Result<String> {
+    let catalog = dir.join("cat.duckdb").to_string_lossy().into_owned();
+    for (root, dataset_id, links, sources) in [
+        (
+            "out-01",
+            "prep",
+            r#"{"fs": "../fs-01", "qc": "../qc"}"#,
+            r#"[{"DOI": "10.1234/raw.v1"}, {"DOI": "10.1234/atlas"}]"#,
+        ),
+        (
+            "out-02",
+            "prep",
+            r#"{"fs": "../fs-02", "qc": "../qc"}"#,
+            r#"[{"DOI": "10.1234/raw.v1"}, {"DOI": "10.1234/atlas"}]"#,
+        ),
+        (
+            "qc",
+            "qc",
+            "{}",
+            r#"[{"DOI": "10.1234/raw.v1"}, {"DOI": "10.1234/raw.v2"}]"#,
+        ),
+    ] {
+        let root = dir.join(root);
+        fs::create_dir(&root)?;
+        fs::write(
+            root.join("dataset_description.json"),
+            format!(
+                r#"{{"Name": "{dataset_id}", "BIDSVersion": "1.10.0",
+                     "DatasetLinks": {links}, "SourceDatasets": {sources}}}"#
+            ),
+        )?;
+        let root = root.to_string_lossy();
+        bidslake(&[
+            "index",
+            "--input",
+            &root,
+            "--output",
+            &catalog,
+            "--dataset-id",
+            dataset_id,
+        ]);
+    }
+    Ok(catalog)
+}
+
+/// What several roots of a dataset declare has one line.
+#[test]
+fn link_list_says_everything_once() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let catalog = index_linked_datasets(dir.path())?;
+
+    let listed = bidslake(&["link", "list", "--database", &catalog]);
+
+    assert_eq!(
+        listed,
+        "Resolved relations:
+  prep  shares_source  qc  (via doi:10.1234/raw.v1)
+  qc  shares_source  prep  (via doi:10.1234/raw.v1)
+
+Named links (what a query's `via=` resolves to):
+  prep  `fs`  →  ../fs-01  (DatasetLinks; not in this catalog yet)
+  prep  `fs`  →  ../fs-02  (DatasetLinks; not in this catalog yet)
+  prep  `qc`  →  qc  (DatasetLinks)
+
+Dangling declarations (source not in the catalog — normal for a derivative):
+  prep  →  doi:10.1234/atlas
+  qc  →  doi:10.1234/raw.v2
+
+Version drift (same study, different version — not linked; use --source-dataset to force):
+  prep (doi:10.1234/raw.v1)  vs  qc (doi:10.1234/raw.v2)
+"
+    );
+    Ok(())
+}
+
+/// The rows of the two link tables, as text.
+fn link_rows(catalog: &str) -> anyhow::Result<Vec<String>> {
+    let rows = BidsDb::new(catalog)?
+        .conn
+        .prepare(
+            "SELECT concat_ws(' ', dataset_id, root_uri, link_type, link_name, identity) \
+             FROM dataset_links \
+             UNION ALL SELECT concat_ws(' ', dataset_id, root_uri, source, identity) \
+             FROM dataset_identity ORDER BY ALL",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
+}
+
+/// The stored description is that of one root, so its links would be wrong for the others.
+#[test]
+fn link_init_leaves_the_links_of_roots_alone() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let catalog = index_linked_datasets(dir.path())?;
+    let indexed = link_rows(&catalog)?;
+
+    bidslake(&["link", "init", "--database", &catalog]);
+
+    assert_eq!(link_rows(&catalog)?, indexed);
+    Ok(())
+}
+
+/// The shards of one run have the same description. If their links are lost, each gets those that
+/// an index run would record for it, whatever the user has added.
+#[test]
+fn link_init_gives_each_root_its_links() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let catalog = dir.path().join("cat.duckdb").to_string_lossy().into_owned();
+    for shard in ["01", "02"] {
+        let root = dir.path().join(shard).join("prep");
+        fs::create_dir_all(&root)?;
+        fs::write(
+            root.join("dataset_description.json"),
+            r#"{"Name": "prep", "BIDSVersion": "1.10.0", "DatasetDOI": "10.1234/prep",
+                "DatasetLinks": {"fs": "../fs"}, "SourceDatasets": [{"DOI": "10.1234/raw"}]}"#,
+        )?;
+        let root = root.to_string_lossy();
+        bidslake(&["index", "--input", &root, "--output", &catalog]);
+    }
+    let alias = ["--dataset", "prep", "--as", "atlas", "--target", "atlas"];
+    bidslake(&[&["link", "alias", "--database", &catalog], &alias[..]].concat());
+    let indexed = link_rows(&catalog)?;
+    BidsDb::new(&catalog)?.conn.execute_batch(
+        "DELETE FROM dataset_links WHERE link_type <> 'alias'; DELETE FROM dataset_identity;",
+    )?;
+
+    let printed = bidslake(&["link", "init", "--database", &catalog]);
+
+    assert_eq!(link_rows(&catalog)?, indexed);
+    assert!(printed.contains("backfilled 1 dataset(s)"), "{printed}");
+    Ok(())
+}
+
+/// A catalog can be older than `dataset_roots`. Nothing tells the roots of its datasets, so their
+/// links have none, and a relative one leads nowhere.
+#[test]
+fn link_init_works_without_roots() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let catalog = dir.path().join("cat.duckdb").to_string_lossy().into_owned();
+    BidsDb::new(&catalog)?.conn.execute_batch(
+        r#"CREATE TABLE dataset_description (dataset_id TEXT, root_uri TEXT, "DatasetDOI" TEXT,
+               "SourceDatasets" TEXT, "DatasetLinks" TEXT);
+           INSERT INTO dataset_description VALUES ('prep', 'file:///data/prep', '10.1234/prep',
+               '[{"DOI": "10.1234/raw"}]', '{"fs": "../fs"}');"#,
+    )?;
+
+    bidslake(&["link", "init", "--database", &catalog]);
+
+    assert_eq!(
+        link_rows(&catalog)?,
+        [
+            "prep  DatasetDOI doi:10.1234/prep",
+            "prep  named fs dataset:../fs",
+            "prep  self dataset:prep",
+            "prep  source  doi:10.1234/raw",
+        ]
+    );
+    Ok(())
+}
+
+/// The link tables of an older catalog have no `root_uri`, which the `link` commands write.
+#[test]
+fn link_alias_brings_an_older_catalog_up_to_date() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let catalog = dir.path().join("cat.duckdb").to_string_lossy().into_owned();
+    BidsDb::new(&catalog)?.conn.execute_batch(
+        "CREATE TABLE dataset_links (dataset_id TEXT, link_type TEXT, link_name TEXT, \
+             declared_ref TEXT, identity TEXT, identity_kind TEXT, identity_base TEXT, \
+             PRIMARY KEY (dataset_id, link_type, link_name, identity)); \
+         INSERT INTO dataset_links VALUES ('prep', 'alias', 'fs', 'dataset:fs', 'dataset:fs', \
+             'dataset', 'dataset:fs');",
+    )?;
+    let alias = ["--dataset", "prep", "--as", "qc", "--target", "dataset:qc"];
+
+    bidslake(&[&["link", "alias", "--database", &catalog], &alias[..]].concat());
+
+    let links: Vec<String> = BidsDb::new(&catalog)?
+        .conn
+        .prepare("SELECT concat(root_uri, ':', link_name) FROM dataset_links ORDER BY ALL")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(links, [":fs", ":qc"]);
     Ok(())
 }

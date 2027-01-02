@@ -467,7 +467,10 @@ fn run_link(action: LinkAction) -> Result<()> {
         LinkAction::Init { database } => {
             let db = BidsDb::new(&database)?;
             ensure_link_tables(&db)?;
+            // All or nothing: a dataset that has links for some of its roots is left alone.
+            let txn = db.conn.unchecked_transaction()?;
             let n = backfill_links(&db)?;
+            txn.commit()?;
             println!(
                 "Initialized cross-dataset links in {database}: backfilled {n} dataset(s) from \
                  stored dataset_description rows."
@@ -484,6 +487,7 @@ fn run_link(action: LinkAction) -> Result<()> {
             for reference in &source_dataset {
                 db.record_dataset_link(
                     &dataset,
+                    "",
                     "declared",
                     "",
                     reference,
@@ -506,6 +510,7 @@ fn run_link(action: LinkAction) -> Result<()> {
             ensure_link_tables(&db)?;
             db.record_dataset_link(
                 &dataset,
+                "",
                 "alias",
                 &name,
                 &target,
@@ -570,19 +575,24 @@ fn run_link(action: LinkAction) -> Result<()> {
 
 /// Create the cross-dataset link tables + both resolver views on an existing catalog
 /// (idempotent), so a catalog indexed before either view existed gains it with no re-index.
+/// `dataset_roots` comes first, because `dataset_link_targets` reads it.
 fn ensure_link_tables(db: &BidsDb) -> Result<()> {
-    db.conn.execute(schema::CREATE_DATASET_LINKS_TABLE, [])?;
-    db.conn.execute(schema::CREATE_DATASET_IDENTITY_TABLE, [])?;
+    let txn = db.conn.unchecked_transaction()?;
+    db.conn.execute(schema::CREATE_DATASET_ROOTS_TABLE, [])?;
+    db.create_link_tables()?;
     db.conn.execute(schema::CREATE_DATASET_RELATIONS_VIEW, [])?;
     db.conn
         .execute(schema::CREATE_DATASET_LINK_TARGETS_VIEW, [])?;
+    txn.commit()?;
     Ok(())
 }
 
 /// Backfill `dataset_links`/`dataset_identity` from the `dataset_description` rows already
 /// in the catalog, so a database indexed before this feature is fully linked without a
 /// re-index. Mirrors `BidsParser::record_links`, but reads the stored row instead of the
-/// live JSON. Returns the number of datasets processed.
+/// live JSON. That row doesn't tell which root it came from, so each root gets what it declares,
+/// and a dataset that has links of its roots is left alone. Returns the number of datasets
+/// processed.
 fn backfill_links(db: &BidsDb) -> Result<usize> {
     // A field has a column only if the schema the catalog was built with declares it for this
     // file (BIDS declares `DatasetLinks` since 1.11.0). Otherwise it is in `other_data`. Either
@@ -594,10 +604,18 @@ fn backfill_links(db: &BidsDb) -> Result<usize> {
             format!("other_data ->> '{field}'")
         })
     };
-    type Row = (String, Option<String>, Option<String>, Option<String>);
+    type Row = (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
     let rows: Vec<Row> = {
         let mut stmt = db.conn.prepare(&format!(
-            "SELECT dataset_id, {}, {}, {} FROM dataset_description",
+            "SELECT dataset_id, coalesce(r.root_uri, ''), {}, {}, {} \
+             FROM dataset_description LEFT JOIN dataset_roots r USING (dataset_id) \
+             WHERE dataset_id NOT IN (SELECT dataset_id FROM dataset_links WHERE root_uri <> '')",
             stored("DatasetDOI")?,
             stored("SourceDatasets")?,
             stored("DatasetLinks")?
@@ -605,28 +623,29 @@ fn backfill_links(db: &BidsDb) -> Result<usize> {
         let mapped = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(1)?,
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         })?;
         mapped.collect::<std::result::Result<_, _>>()?
     };
 
-    for (dataset_id, doi, sources, named) in &rows {
-        db.clear_derived_links(dataset_id)?;
+    for (dataset_id, root_uri, doi, sources, named) in &rows {
         db.record_dataset_identity(
             dataset_id,
+            "",
             &links::canonicalize(&format!("dataset:{dataset_id}")),
             "self",
         )?;
-        // Roots come from `dataset_roots`, not from a column on this row: a dataset may
-        // have been built from several, and all of them are identities it *is*.
-        for root in db.dataset_roots(dataset_id)? {
-            db.record_dataset_identity(dataset_id, &links::canonicalize(&root), "root_uri")?;
+        // A catalog that is older than `dataset_roots` has no roots.
+        if !root_uri.is_empty() {
+            db.record_dataset_identity(dataset_id, "", &links::canonicalize(root_uri), "root_uri")?;
         }
         if let Some(doi) = doi {
-            db.record_dataset_identity(dataset_id, &links::canonicalize(doi), "DatasetDOI")?;
+            let identity = links::canonicalize(doi);
+            db.record_dataset_identity(dataset_id, root_uri, &identity, "DatasetDOI")?;
         }
         if let Some(src) = sources
             && let Ok(serde_json::Value::Array(arr)) =
@@ -640,6 +659,7 @@ fn backfill_links(db: &BidsDb) -> Result<usize> {
                 {
                     db.record_dataset_link(
                         dataset_id,
+                        root_uri,
                         "source",
                         "",
                         reference,
@@ -652,23 +672,21 @@ fn backfill_links(db: &BidsDb) -> Result<usize> {
             && let Ok(serde_json::Value::Object(map)) =
                 serde_json::from_str::<serde_json::Value>(dl)
         {
-            // Resolved against a stored root, exactly as the ingest path does — a
-            // `DatasetLinks` value is usually relative to the dataset root. A dataset with
-            // several roots resolves against the first; a relative link is a statement about
-            // the tree it was written in, and every root of one dataset holds the same tree.
-            let root_uri = db.dataset_roots(dataset_id)?.into_iter().next();
+            // Resolved against the root, exactly as the ingest path does — a `DatasetLinks`
+            // value is usually relative to the dataset root.
             for (name, uri) in map {
                 if let Some(uri) = uri.as_str() {
-                    let identity = match &root_uri {
-                        Some(root) => links::canonicalize_relative_to(uri, root),
-                        None => links::canonicalize(uri),
+                    let identity = if root_uri.is_empty() {
+                        links::canonicalize(uri)
+                    } else {
+                        links::canonicalize_relative_to(uri, root_uri)
                     };
-                    db.record_dataset_link(dataset_id, "named", &name, uri, &identity)?;
+                    db.record_dataset_link(dataset_id, root_uri, "named", &name, uri, &identity)?;
                 }
             }
         }
     }
-    Ok(rows.len())
+    Ok(rows.iter().map(|row| &row.0).collect::<HashSet<_>>().len())
 }
 
 /// Print resolved relations, dangling declarations, and version drift for `bidslake link list`.
@@ -701,8 +719,8 @@ fn list_links(db: &BidsDb) -> Result<()> {
     // a forward reference rather than a fault, so it is reported without alarm.
     println!("\nNamed links (what a query's `via=` resolves to):");
     let mut stmt = db.conn.prepare(
-        "SELECT from_dataset_id, link_name, target_dataset_id, link_type, declared_ref \
-         FROM dataset_link_targets ORDER BY from_dataset_id, link_name",
+        "SELECT DISTINCT from_dataset_id, link_name, target_dataset_id, link_type, declared_ref \
+         FROM dataset_link_targets ORDER BY ALL",
     )?;
     let mut any = false;
     let rows = stmt.query_map([], |r| {
@@ -737,7 +755,7 @@ fn list_links(db: &BidsDb) -> Result<()> {
     // derivative whose source is not in the catalog.
     println!("\nDangling declarations (source not in the catalog — normal for a derivative):");
     let mut stmt = db.conn.prepare(
-        "SELECT dataset_id, identity FROM dataset_links l \
+        "SELECT DISTINCT dataset_id, identity FROM dataset_links l \
          WHERE link_type IN ('source', 'declared') \
            AND NOT EXISTS (SELECT 1 FROM dataset_links b \
                            WHERE b.identity = l.identity AND b.dataset_id <> l.dataset_id) \
@@ -757,12 +775,15 @@ fn list_links(db: &BidsDb) -> Result<()> {
     }
 
     // Version drift: two datasets whose DOI shares a base but not the exact version. Not
-    // linked (exact match only); `--source-dataset` can force it.
+    // linked (exact match only); `--source-dataset` can force it. Each dataset has a version
+    // once, or the join would pair every root of one dataset with every root of the other.
     let mut stmt = db.conn.prepare(
-        "SELECT a.dataset_id, a.identity, b.dataset_id, b.identity \
-         FROM dataset_links a JOIN dataset_links b \
+        "WITH dois AS (SELECT DISTINCT dataset_id, identity, identity_base FROM dataset_links \
+                       WHERE identity_kind = 'doi') \
+         SELECT a.dataset_id, a.identity, b.dataset_id, b.identity \
+         FROM dois a JOIN dois b \
            ON a.identity_base = b.identity_base AND a.identity <> b.identity \
-         WHERE a.identity_kind = 'doi' AND a.dataset_id < b.dataset_id \
+         WHERE a.dataset_id < b.dataset_id \
          ORDER BY a.identity_base",
     )?;
     let rows = stmt
