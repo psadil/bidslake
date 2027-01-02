@@ -2,6 +2,7 @@
 
 use bids_validator_rs::config::ValidatorConfig;
 use bids_validator_rs::filetree::read_file_tree;
+use bids_validator_rs::issues::{DatasetIssues, Severity};
 use bids_validator_rs::schema::BidsSchema;
 use clap::Parser;
 use std::path::PathBuf;
@@ -133,7 +134,7 @@ async fn main() {
 
     // Output results
     if cli.json {
-        let output = issues.to_json();
+        let output = json_output(&issues, cli.ignore_warnings);
         println!("{}", serde_json::to_string_pretty(&output).unwrap());
     } else {
         // Human-readable output
@@ -175,5 +176,69 @@ async fn main() {
     // Exit with non-zero status if there are errors
     if issues.has_errors() {
         process::exit(1);
+    }
+}
+
+fn json_output(issues: &DatasetIssues, ignore_warnings: bool) -> serde_json::Value {
+    let mut visible_issues = issues.clone();
+    if ignore_warnings {
+        visible_issues
+            .issues
+            .retain(|issue| issue.severity != Severity::Warning);
+    }
+    visible_issues.to_json()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn issues_with_warning_and_error() -> DatasetIssues {
+        let mut issues = DatasetIssues::default();
+        issues.add_issue(
+            "TEST_ERROR",
+            "an error",
+            Severity::Error,
+            "/error.json",
+            None,
+            None,
+        );
+        issues.add_issue(
+            "TEST_WARNING",
+            "a warning",
+            Severity::Warning,
+            "/warning.json",
+            None,
+            None,
+        );
+        issues
+    }
+
+    #[test]
+    fn json_output_omits_warnings_when_requested() {
+        let output = json_output(&issues_with_warning_and_error(), true);
+        let listed_issues = output["issues"]["issues"].as_array().unwrap();
+
+        assert_eq!(listed_issues.len(), 1);
+    }
+
+    #[test]
+    fn json_output_updates_summary_when_omitting_warnings() {
+        let output = json_output(&issues_with_warning_and_error(), true);
+
+        assert_eq!(
+            output["summary"],
+            serde_json::json!({"errors": 1, "warnings": 0, "total": 1})
+        );
+    }
+
+    #[test]
+    fn json_output_keeps_only_visible_code_messages() {
+        let output = json_output(&issues_with_warning_and_error(), true);
+
+        assert_eq!(
+            output["issues"]["codeMessages"],
+            serde_json::json!({"TEST_ERROR": "an error"})
+        );
     }
 }
