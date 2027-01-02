@@ -6,7 +6,10 @@ edition.workspace = true
 [dependencies]
 tokio = { workspace = true }
 ignore = { workspace = true }
-serde_json = { workspace = true }
+# Without `float_roundtrip`, the last digits of a decimal can change when it is read. Every program
+# that reads a dataset builds on this crate, so all of them have the feature. In the workspace's
+# manifest, DuckDB's build script would get it too, and cargo would compile DuckDB again.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 # Optional, gated by the `proptest` feature below, so a plain `cargo build -p bids-core`
 # compiles neither this nor `src/strategy.rs`. It is here rather than only in dev-dependencies
 # because `strategy` has to be reachable from *other* crates' tests, and a dev-dependency is
