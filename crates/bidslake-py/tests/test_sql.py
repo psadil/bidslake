@@ -101,9 +101,8 @@ def test_the_registry_survives_an_injected_value(after_an_injection_attempt):
 
 # -- an INTERVAL in the result ------------------------------------------------
 #
-# DuckDB exports one over Arrow as a type that Polars cannot import. Polars panicked, and
-# `except Exception` does not catch that. The values that no duration can hold are in
-# `test_errors.py`.
+# DuckDB hands one over as a type that Polars cannot import, so the query turns it into a number
+# first. The values that no duration can hold are in `test_errors.py`.
 
 HOUR = timedelta(hours=1)
 
@@ -124,6 +123,14 @@ def test_the_difference_of_two_timestamps_is_the_one_python_gives(lake, a, b):
         ("array_value(INTERVAL 1 HOUR)", [HOUR]),
         ("{'gaps': [INTERVAL 1 HOUR]}", {"gaps": [HOUR]}),
         ("MAP {'gap': INTERVAL 1 HOUR}", {"gap": HOUR}),
+        ("MAP {INTERVAL 1 HOUR: 'gap'}", {HOUR: "gap"}),
+        ("MAP {'gaps': MAP {1: [INTERVAL 1 HOUR]}}", {"gaps": {1: [HOUR]}}),
+        ("""{'a "b"': INTERVAL 1 HOUR, 'n': 2}""", {'a "b"': HOUR, "n": 2}),
+        ("row(INTERVAL 1 HOUR, 2)", {"element1": HOUR, "element2": 2}),
+        ("NULL::STRUCT(gap INTERVAL)", None),
+        ("{'gap': INTERVAL 1 HOUR, 'none': MAP {}}", {"gap": HOUR, "none": []}),
+        # A count of nanoseconds, as Arrow has for an INTERVAL, would end at 292 years.
+        ("to_hours(293 * 365 * 24)", timedelta(days=293 * 365)),
     ],
 )
 def test_an_interval_is_a_timedelta_at_any_depth(lake, interval, expected):
@@ -133,8 +140,35 @@ def test_an_interval_is_a_timedelta_at_any_depth(lake, interval, expected):
     assert df.to_dicts() == [{"found": expected}]
 
 
+def test_an_interval_beside_a_column_that_differs_in_case(lake):
+    """Polars takes `gap` and `GAP` for two names, and DuckDB for one."""
+    df = lake.sql("SELECT INTERVAL 1 HOUR AS gap, 1 AS GAP")
+
+    assert df.to_dicts() == [{"gap": HOUR, "GAP": 1}]
+
+
 def test_an_interval_column_without_rows_is_a_duration(lake):
     """A column has the same type whether or not the query finds anything."""
     df = lake.sql("SELECT INTERVAL 1 HOUR AS gap WHERE false")
 
     assert df.schema == {"gap": pl.Duration("us")}
+
+
+@pytest.mark.parametrize("name", ["^gap$", "*"], ids=["pattern", "star"])
+def test_an_interval_can_have_a_name_that_polars_takes_for_a_pattern(lake, name):
+    df = lake.sql(f'SELECT INTERVAL 1 HOUR AS gap, INTERVAL 1 HOUR AS "{name}"')
+
+    assert df[name].to_list() == [HOUR]
+
+
+def test_an_interval_can_have_a_name_with_a_quote(lake):
+    df = lake.sql('SELECT INTERVAL 1 HOUR AS "the ""gap"""')
+
+    assert df.columns == ['the "gap"']
+
+
+def test_a_comment_can_follow_the_last_semicolon(lake):
+    """The query is nested in another one if its result has an ``INTERVAL``."""
+    gap = lake.sql("SELECT /* 3600 s, or 3600000000 µs */ INTERVAL 1 HOUR AS gap; -- one hour")
+
+    assert gap.item() == HOUR

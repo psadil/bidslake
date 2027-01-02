@@ -55,20 +55,18 @@ thiserror = "2"
 futures = "0.3"
 anyhow = "1"
 chrono = { version = "0.4.42", default-features = false }
-# Shared by `bidslake` and the `bidslake-py` extension, and they must not drift: cargo builds
-# the vendored engine once only while version and features match, and the Arrow types have to
-# line up across the FFI boundary. That invariant used to live in a comment.
+# Shared by `bidslake` and `bidslake-synth`: cargo builds the vendored engine once only while
+# version and features match.
 #
 # The floor is the engine pin: duckdb-rs spells the DuckDB version into its own, so 1.20001 is
-# DuckDB 2.0.1. Raising it is an engine upgrade, and it moves the Arrow major `bidslake-py`
-# must match.
+# DuckDB 2.0.1. Raising it is an engine upgrade, and it moves the minimum for DuckDB's Python
+# client in `crates/bidslake-py/pyproject.toml`, which has to read what this one writes.
 duckdb = { version = "1.20001", features = ["bundled"] }
 
-# `file_id` is a UUID (ADR 0006), so this is shared by `bidslake`, which derives it, and the
-# `bidslake-py` extension, which hands it to Python as a `uuid.UUID` — the same
-# must-not-drift argument as `duckdb` above, and pyo3's `uuid` feature pins a floor of 1.11.
-# `default-features = false` drops `rng` and `serde`: every id here comes from a SHA-256, so
-# there is nothing to generate randomly, and the value crosses `serde_json` as a string.
+# `file_id` is a UUID (ADR 0006), which `bids-core` derives from a SHA-256 and `bidslake` stores.
+# `default-features = false` drops `rng` and `serde`: there is nothing to generate randomly, and
+# the value crosses `serde_json` as a string.
+sha2 = "0.10"
 uuid = { version = "1.11", default-features = false, features = ["std"] }
 
 # Dev-only, but shared, so declared on the same terms. `tempfile` was pinned three different

@@ -41,6 +41,7 @@ enough that further feedback is expected to change them.
 | [0005](0005-multi-root-datasets.md) | A dataset may span several ingest roots | Why `dataset_roots` exists and what stops a subject-sharded pipeline output from being N datasets. |
 | [0006](0006-file-registry.md) | A real file registry, and a surrogate key for a file | `file_id`, `all_files`, and what every other table joins to. |
 | [0007](0007-root-tenure.md) | Root tenure, and what the catalog is allowed to conclude | `attached` vs `managed` per root, and the limits of what an index may assert about files it does not own. |
+| [0008](0008-duckdb-python-client.md) | The Python package uses DuckDB's own client | Which DuckDB reads a catalog from Python, what the package adds to its client, and what stays compiled. |
 
 ## Dependencies
 

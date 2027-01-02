@@ -15,4 +15,5 @@
 - [0005 — A dataset may span several ingest roots](adr/0005-multi-root-datasets.md)
 - [0006 — A real file registry, and a surrogate key for a file](adr/0006-file-registry.md)
 - [0007 — Root tenure, and what the catalog is allowed to conclude](adr/0007-root-tenure.md)
+- [0008 — The Python package uses DuckDB's own client](adr/0008-duckdb-python-client.md)
 - [Template for a new record](adr/template.md)

@@ -90,8 +90,8 @@ def open(
 
     Args:
         path: The DuckDB catalog to open.
-        read_only: Querying never mutates the catalog, and a read-only handle does not
-            contend with a writer.
+        read_only: Querying never mutates the catalog. In one process, a catalog can be open
+            several times for reading or once for writing, and not both.
         base_dir: Rebases every dataset's stored `root_uri` under a new parent, keeping its
             directory name.
         root_override: Maps specific `dataset_id`s, or single roots by their `root_uri`, to

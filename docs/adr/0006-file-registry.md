@@ -72,9 +72,9 @@ differently. DuckDB hands `HUGEINT` over as `Decimal128(38, 0)`, whose maximum i
 against `HUGEINT`'s `2^127 - 1`, about `1.7 × 10^38` — so two ids in five fall outside the type they
 are handed over in and cannot rebuild a frame. That is what once sent this key down to 64 bits, and
 the reasoning was one step short: it is a fact about `HUGEINT`'s *Arrow mapping*, not about width.
-A `UUID` column exports as Arrow `Utf8` (`arrow_converter.cpp`, and duckdb-rs pins it in a test
-against the same `query_arrow` call this crate makes), so it arrives as a `str` with no decimal in
-sight, while remaining `PhysicalType::INT128` inside the engine. That second half is what makes it
+A `UUID` column exports as Arrow `Utf8` (`arrow_converter.cpp`, and `test_file_id.py` pins it), so it
+arrives as a `str` with no decimal in sight, while remaining `PhysicalType::INT128` inside the
+engine. That second half is what makes it
 the right 128-bit type rather than merely a working one: an id column wants integer join width,
 integer hashing and the integer compression schemes, and a `VARCHAR` spelling of the same bits
 forfeits all three. Measured on `ds000117`, `file_id` on `events` (33,236 rows) stores as **RLE** —

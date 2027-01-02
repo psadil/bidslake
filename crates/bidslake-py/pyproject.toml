@@ -10,9 +10,12 @@ readme = "README.md"
 requires-python = ">=3.14"
 license = { text = "MIT" }
 dependencies = [
+    # Not older than the DuckDB that writes the catalogs (`duckdb` in the workspace's `Cargo.toml`),
+    # which can use a format that an older one can't read. `test_engine.py` compares the two.
+    "duckdb>=2.0.1",
     "polars>=2.0",
-    # Query building only. Statements are compiled to a string and run by the Rust engine
-    # that owns the connection, so this pulls in no database driver and opens nothing.
+    # Query building only. Statements are compiled to a string, which DuckDB's client runs, so
+    # this pulls in no database driver and opens nothing.
     "sqlalchemy>=2.1",
     "universal_pathlib",
 ]

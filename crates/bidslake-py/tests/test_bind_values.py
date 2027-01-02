@@ -1,36 +1,25 @@
 """What a Python value becomes when it is bound as a SQL parameter.
 
-``py_to_duck_value`` tries the Python scalar types in order and takes the first that fits.
-An ``int`` too large for ``i64`` therefore falls past the ``BigInt`` arm into the ``Double``
-one, where it is not rejected — it is rounded to the nearest ``f64`` and comes back a
-different number than the one that went in.
+DuckDB's client chooses the type, and ``_engine.py`` steps in where that would give a wrong answer
+or none. Most mistakes here are silent: a value that arrives as another one matches the wrong rows,
+or no rows, without an error.
 
-That matters because ``file_id`` is a ``UBIGINT`` derived from a SHA-256, so half of every
-catalog's ids are above ``i64::MAX``. ``WHERE file_id = ?`` returned no rows for them.
+The integers are property-based rather than a case table for a reason worth keeping. One that is
+rounded to an ``f64`` on the way comes back changed, but the boundary anyone would write by hand,
+``2**63``, *passes*. It is exactly representable as an ``f64``, so the round trip happens to be
+lossless there. The first value that fails is ``2**63 + 1``, because ``f64`` spacing at that
+magnitude is 2048.
 
-Property-based rather than a case table for a reason worth keeping: the boundary anyone
-would write by hand, ``2**63``, *passes*. It is exactly representable as an ``f64``, so the
-round trip happens to be lossless there. The first value that fails is ``2**63 + 1``,
-because ``f64`` spacing at that magnitude is 2048.
-
-This is the other half of a trip docs/adr/0006 already documents. ``file_id`` moved from
-``HUGEINT`` to ``UBIGINT`` because ``HUGEINT`` "does not survive the trip to Python" — the
-Arrow bridge handed it over as ``Decimal128(38, 0)`` and 41% of the id space fell outside
-its own declared type. That fixed the *result* direction. This is the *parameter*
-direction, where ``i64`` was exactly as narrow for a ``UBIGINT`` as ``Decimal128`` was for a
-``HUGEINT``.
-
-Dates and times had the same gap, only louder. A catalog hands out ``date``, ``datetime`` and
-``time`` values, and binding one of them again raised a ``TypeError``.
-
-A small ``int`` had the opposite problem: its type was too wide. As a ``BIGINT`` it matched none
-of the functions that take an ``INTEGER``, such as ``round(x, n)``.
+A type can also be too wide. As a ``BIGINT``, a small ``int`` matches none of the functions that
+take an ``INTEGER``, such as ``round(x, n)``.
 """
 
 from __future__ import annotations
 
 import datetime
 from collections.abc import Callable
+from decimal import Decimal
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import bidslake
@@ -57,12 +46,7 @@ INTEGER_TYPES = {
 @given(n=st.integers(min_value=0, max_value=UINT64_MAX))
 @example(n=2**63 + 1)
 def test_an_integer_bind_parameter_comes_back_as_the_same_integer(lake, n):
-    """The regression: ``2**63 + 1`` bound as a parameter used to come back as ``2**63``.
-
-    The ``@example`` is what makes this able to fail at ``max_examples=1``; the generated
-    cases around it are there to catch the next place the fallthrough order goes wrong, not
-    to carry this one.
-    """
+    """The ``@example`` is what makes this able to fail at ``max_examples=1``: see the top."""
     bound = lake.sql("SELECT ?::UBIGINT AS bound", [n])
 
     assert bound["bound"][0] == n
@@ -72,11 +56,10 @@ def test_an_integer_bind_parameter_comes_back_as_the_same_integer(lake, n):
 @example(typed=("INTEGER", 2**31 - 1))
 @example(typed=("BIGINT", 2**31))
 def test_an_integer_binds_as_the_first_type_that_holds_it(lake, typed):
-    """The types and their limits are the ones DuckDB's own Python client uses.
+    """Separate from the round trip above because it is a different failure.
 
-    Separate from the round trip above because it is a different failure: a value below
-    ``2**53`` survives the ``f64`` arm numerically while still crossing as a ``DOUBLE``, so
-    equality alone cannot see that the typed bind was skipped.
+    A value below ``2**53`` is the same number as a ``DOUBLE``, so equality alone cannot see that
+    it has the wrong type.
     """
     kind, n = typed
 
@@ -95,7 +78,7 @@ def test_an_integer_binds_as_the_first_type_that_holds_it(lake, typed):
     ids=["plain SQL", "t-string", "SQLAlchemy"],
 )
 def test_a_small_integer_matches_a_function_that_takes_an_integer(lake, query):
-    """The regression: DuckDB has no ``round(DOUBLE, BIGINT)``, and said so.
+    """DuckDB has no ``round(DOUBLE, BIGINT)``.
 
     It widens an ``INTEGER`` to fit a function, but never narrows a ``BIGINT``.
     """
@@ -144,11 +127,7 @@ DURATIONS = st.timedeltas(
 @example(length=datetime.timedelta(microseconds=-(2**63)))
 @example(length=datetime.timedelta(microseconds=2**63 - 1))
 def test_a_timedelta_comes_back_as_the_same_value(lake, form, length):
-    """The examples are the two ends.
-
-    duckdb-rs takes nanoseconds, and an ``i64`` of those ends at 292 years, so the days are bound
-    apart from the rest.
-    """
+    """The examples are the two ends."""
     bound = lake.sql(*SELECT_THE_VALUE[form](length))
 
     assert bound["bound"][0] == length
@@ -276,3 +255,74 @@ def test_a_value_with_a_time_zone_is_refused(lake, value):
     """
     with pytest.raises(TypeError, match="time zone"):
         lake.sql("SELECT ?", [value])
+
+
+@pytest.mark.parametrize(
+    "nest",
+    [lambda v: [v], lambda v: {"when": v}, lambda v: [{"when": (v,)}]],
+    ids=["list", "dict", "both"],
+)
+def test_a_time_zone_is_refused_at_any_depth(lake, nest):
+    with pytest.raises(TypeError, match="time zone"):
+        lake.sql("SELECT ?", [nest(datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC))])
+
+
+@given(lengths=st.lists(DURATIONS, min_size=1))
+def test_a_list_of_timedeltas_comes_back_as_the_same_list(lake, lengths):
+    """What ``list(a - b)`` returns can be a value in the next query, as one duration can."""
+    bound = lake.sql("SELECT ? AS bound", [lengths])
+
+    assert bound["bound"][0].to_list() == lengths
+
+
+# -- other numbers ------------------------------------------------------------
+
+
+def test_a_decimal_is_exact(lake):
+    """As a ``DOUBLE``, 0.1 + 0.2 is 0.30000000000000004."""
+    same = lake.sql("SELECT ? + ? = ?", [Decimal("0.1"), Decimal("0.2"), Decimal("0.3")])
+
+    assert same.item() is True
+
+
+@pytest.mark.parametrize("number", ["1" * 38, "Infinity"])
+def test_a_decimal_of_up_to_38_digits_comes_back(lake, number):
+    bound = lake.sql("SELECT ?", [Decimal(number)])
+
+    assert bound.item() == Decimal(number)
+
+
+@pytest.mark.parametrize(
+    "number", ["1" * 39, "0." + "1" * 39, "1" * 20 + "." + "1" * 19, "1e38", "1e-39", "1e-38"]
+)
+def test_a_decimal_that_would_be_rounded_is_refused(lake, number):
+    """DuckDB's widest ``DECIMAL`` has 38 digits. Its client makes a longer one a ``DOUBLE``."""
+    with pytest.raises(TypeError, match="more than 38 digits"):
+        lake.sql("SELECT ?", [Decimal(number)])
+
+
+@pytest.mark.parametrize(
+    "dtype", [SimpleNamespace(kind="f"), "torch.float32"], ids=["NumPy", "PyTorch"]
+)
+def test_a_number_of_another_library_is_bound_like_pythons(lake, dtype):
+    """The client refuses most of them. This stands in for both, which the package doesn't need."""
+    number = SimpleNamespace(shape=(), dtype=dtype, tolist=lambda: 0.5)
+
+    bound = lake.sql("SELECT ?", [number])
+
+    assert bound.item() == 0.5
+
+
+def test_a_value_that_duckdb_does_not_know_is_a_type_error(lake):
+    with pytest.raises(TypeError, match=r"unsupported SQL parameter.*'object'"):
+        lake.sql("SELECT ?", [object()])
+
+
+# -- values with a name -------------------------------------------------------
+
+
+def test_a_mapping_gives_each_value_by_its_name(lake):
+    """By its place in the mapping, ``$left`` would be ``b``."""
+    bound = lake.sql("SELECT $left || $right", {"right": "b", "left": "a"})
+
+    assert bound.item() == "ab"

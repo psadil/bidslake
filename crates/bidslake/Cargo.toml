@@ -14,12 +14,12 @@ anyhow = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
 ignore = { workspace = true }
-sha2 = "0.10"
+sha2 = { workspace = true }
 uuid = { workspace = true }
 regex = { workspace = true }
 # For the dates and times in a sidecar. Arrow depends on it too, so this builds nothing more.
 chrono = { workspace = true }
-bids-core = { path = "../bids-core" }
+bids-core = { path = "../bids-core", features = ["file-id"] }
 bids-schema = { path = "../bids-schema" }
 
 [dev-dependencies]

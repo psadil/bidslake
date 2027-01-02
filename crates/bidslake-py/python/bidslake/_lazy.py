@@ -1,4 +1,4 @@
-"""Lazy table access: a Polars IO source backed by the Rust query bridge.
+"""Lazy table access: a Polars IO source that reads from the catalog.
 
 `Table.lazy()` returns a `pl.LazyFrame` whose source is registered here. When
 Polars collects it, it hands the source the requested **columns** (projection), a

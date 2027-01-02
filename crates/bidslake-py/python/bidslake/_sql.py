@@ -74,18 +74,16 @@ def quote_ident(name: str) -> str:
 
 
 def compile_statement(stmt: ClauseElement) -> tuple[str, list[Any]]:
-    """A SQLAlchemy statement as `(sql, positional_params)` for the Rust executor.
+    """A SQLAlchemy statement as `(sql, positional_params)` for DuckDB's client.
 
-    Compiled, never executed: bidslake's connection lives in Rust, and this exists so a
-    statement can be *built* with SQLAlchemy and run by that engine. No `Engine`, no
-    `Session`, no second database handle, and the result still arrives over the Arrow
-    bridge as Polars.
+    Compiled, never executed: this exists so a statement can be *built* with SQLAlchemy and run
+    on the lake's own connection. No SQLAlchemy `Engine`, no `Session`, and the result still
+    arrives as Polars.
 
     The dialect is PostgreSQL's with `paramstyle="numeric_dollar"`. DuckDB's SQL is close
     enough to PostgreSQL's for nearly everything a query builds — quoting, `IS NULL`, `IS NOT
     DISTINCT FROM`, `LATERAL` — and `_Dialect` changes how it writes divisions, floats and casts.
-    Using SQLAlchemy's own dialect is what keeps `duckdb-engine`, and with it a second embedded
-    DuckDB, out of the dependency list.
+    Using SQLAlchemy's own dialect is what keeps `duckdb-engine` out of the dependency list.
 
     `numeric_dollar` gives an expression the same `$1` wherever the statement uses it. That is
     how DuckDB knows that `GROUP BY floor(onset / $1)` groups by what the `SELECT` computes: two

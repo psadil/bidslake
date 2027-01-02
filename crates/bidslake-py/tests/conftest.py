@@ -146,7 +146,7 @@ def mistyped_columns() -> Callable[..., dict[str, tuple]]:
 # the skip guard CONTRIBUTING.md bans, one level up.
 
 #: ``deadline=None`` in every profile. Hypothesis defaults to 200 ms *per example*, and
-#: every property here goes through DuckDB — prepare, execute, Arrow IPC, Polars — which is
+#: every property here goes through DuckDB — prepare, execute, Arrow, Polars — which is
 #: over that on a cold cache and reliably over it on a loaded CI runner. A per-example wall
 #: clock is the wrong instrument for a suite that talks to a database; the job's
 #: ``timeout-minutes`` is the right one.

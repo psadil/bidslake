@@ -33,8 +33,8 @@ use uuid::Uuid;
 /// `duckdb::Error`'s own `Display` is the complete diagnostic — the error class, the
 /// constraint or column at fault, and DuckDB's own suggestion. Its source is the raw FFI
 /// code, whose `Display` is the constant `Error code 1: Unknown error code`, so any
-/// rendering that walks the chain (`{:#}`, which is what `main` prints and what the Python
-/// bindings return) appends that to every message:
+/// rendering that walks the chain (`{:#}`, which is what `main` prints) appends that to every
+/// message:
 ///
 /// ```text
 /// flushing 2 rows appended to sidecars: Failed to append: PRIMARY KEY or UNIQUE constraint
@@ -42,7 +42,7 @@ use uuid::Uuid;
 /// ```
 ///
 /// Re-wrapping the message as a fresh error truncates the chain where it stops being worth
-/// reading. Mirrors `duck` in `bidslake-py`, for the same reason and with the same effect.
+/// reading.
 pub(crate) fn duck(e: duckdb::Error) -> anyhow::Error {
     anyhow::anyhow!("{e}")
 }
