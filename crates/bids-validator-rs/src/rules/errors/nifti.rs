@@ -26,7 +26,8 @@ impl ErrorValidator for NiftiTooSmall {
     }
 
     async fn validate_file(&self, context: &BidsContext, _dataset: &DatasetContext) -> bool {
-        // Minimum NIfTI header size is 348 bytes.
-        context.size < 348
+        // Minimum NIfTI header size is 348 bytes. For `.nii.gz`, context.size is the
+        // compressed size, so unreadable compressed headers are handled separately.
+        context.extension == ".nii" && context.size < 348
     }
 }

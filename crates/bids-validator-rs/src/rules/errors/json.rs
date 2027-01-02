@@ -9,10 +9,16 @@ impl ErrorValidator for JsonInvalid {
         "JsonInvalid"
     }
 
-    async fn validate_file(&self, context: &BidsContext, _dataset: &DatasetContext) -> bool {
-        // If it's a JSON file but context.json is Null (meaning it failed to parse)
-        // AND it's not because of encoding. For simplicity, if it's null we flag it.
-        context.json.is_null()
+    async fn validate_file(&self, context: &BidsContext, dataset: &DatasetContext) -> bool {
+        if !context.json.is_null() {
+            return false;
+        }
+        let Some(file) = dataset.tree.find_file(&context.path) else {
+            return false;
+        };
+        file.read_bytes()
+            .await
+            .is_ok_and(|bytes| std::str::from_utf8(&bytes).is_ok())
     }
 }
 

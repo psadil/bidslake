@@ -1,6 +1,7 @@
-use super::super::common::{create_minimal_dataset, tempdir, validate_dataset};
+use super::super::common::{create_minimal_dataset, create_nifti1_header, tempdir, validate_dataset};
 use rstest::rstest;
 use std::fs;
+use std::io::Write;
 
 /// One bad file per case: write it into an otherwise-valid dataset, validate, and require the
 /// code it should raise.
@@ -88,6 +89,76 @@ async fn a_bad_file_raises_its_code(
         "expected {expected} for {rel}, got {:?}",
         issues.issues.iter().map(|i| &i.code).collect::<Vec<_>>()
     );
+}
+
+#[tokio::test]
+async fn a_small_valid_gzipped_nifti_is_not_too_small() {
+    let root = tempdir();
+    create_minimal_dataset(&root);
+    let path = root.join("sub-01/anat/sub-01_T2w.nii.gz");
+    let mut image = create_nifti1_header(
+        &[3, 2, 3, 4, 1, 1, 1, 1],
+        &[1.0; 8],
+        2,
+        1,
+        0,
+        None,
+    );
+    image.extend([0; 24]);
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&image).unwrap();
+    fs::write(&path, encoder.finish().unwrap()).unwrap();
+
+    let issues = validate_dataset(&root).await;
+    let error_codes: Vec<_> = issues
+        .issues
+        .iter()
+        .filter(|issue| issue.location == "/sub-01/anat/sub-01_T2w.nii.gz")
+        .map(|issue| issue.code.as_str())
+        .filter(|code| matches!(*code, "NIFTI_TOO_SMALL" | "NIFTI_HEADER_UNREADABLE"))
+        .collect();
+
+    assert!(error_codes.is_empty(), "unexpected NIfTI errors: {error_codes:?}");
+}
+
+#[tokio::test]
+async fn invalid_json_encoding_does_not_also_raise_json_invalid() {
+    let root = tempdir();
+    create_minimal_dataset(&root);
+    fs::write(root.join("sub-01/anat/sub-01_T1w.json"), [0xFF, 0xFE, 0xFD]).unwrap();
+
+    let issues = validate_dataset(&root).await;
+    let json_error_codes: Vec<_> = issues
+        .issues
+        .iter()
+        .filter(|issue| issue.location == "/sub-01/anat/sub-01_T1w.json")
+        .map(|issue| issue.code.as_str())
+        .filter(|code| matches!(*code, "INVALID_JSON_ENCODING" | "JSON_INVALID"))
+        .collect();
+
+    assert_eq!(json_error_codes, ["INVALID_JSON_ENCODING"]);
+}
+
+#[tokio::test]
+async fn invalid_gzip_nifti_does_not_also_raise_nifti_too_small() {
+    let root = tempdir();
+    create_minimal_dataset(&root);
+    fs::write(
+        root.join("sub-01/anat/sub-01_T2w.nii.gz"),
+        b"Not a gzipped file!",
+    )
+    .unwrap();
+
+    let issues = validate_dataset(&root).await;
+    let nifti_error_codes: Vec<_> = issues
+        .issues
+        .iter()
+        .filter(|issue| issue.location == "/sub-01/anat/sub-01_T2w.nii.gz")
+        .map(|issue| issue.code.as_str())
+        .filter(|code| matches!(*code, "NIFTI_HEADER_UNREADABLE" | "NIFTI_TOO_SMALL"))
+        .collect();
+
+    assert_eq!(nifti_error_codes, ["NIFTI_HEADER_UNREADABLE"]);
 }
 
 /// A subject directory with nothing in it — the one case above that writes no file at all.
