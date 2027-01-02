@@ -477,7 +477,6 @@ dependencies = [
  "bidslake",
  "duckdb",
  "pyo3",
- "serde_json",
  "uuid",
 ]
 

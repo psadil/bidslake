@@ -243,7 +243,7 @@ class BidsLake:
         those files:
 
             row = (lake.all_files.pl()
-                   .filter(pl.col("file_path").str.contains("confounds.tsv"))
+                   .filter(pl.col("file_path").str.contains("confounds_timeseries.tsv"))
                    .row(0, named=True))
             path = lake.resolve(row["dataset_id"], row["file_path"], row["root_uri"])
             full = pl.read_csv(path.open("rb"), separator="\t", null_values="n/a")

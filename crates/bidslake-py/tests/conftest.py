@@ -118,7 +118,8 @@ def mistyped_columns() -> Callable[..., dict[str, tuple]]:
     """Find the columns that a model types differently from the values a query returns.
 
     A model gives a type twice: one to SQLAlchemy, and the annotation to a type checker. This
-    is a function because two generators write models, `emit-types` and `bidslake.stubgen`.
+    is a function because two sets of models are checked: the shipped ones, and those that
+    `bidslake.stubgen` writes for a catalog with an overlay.
     """
 
     def compare(base, lake) -> dict[str, tuple]:

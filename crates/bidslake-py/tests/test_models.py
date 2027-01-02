@@ -19,11 +19,7 @@ from sqlalchemy import BigInteger, Float, cast, func, literal, or_, select, text
 
 
 def test_every_catalog_table_has_a_model(lake) -> None:
-    """A table that exists in a real catalog must have one, or a query cannot name it.
-
-    The models are generated from the same introspection as `COLUMNS`, so the two cannot
-    disagree without one of them being stale.
-    """
+    """A table that exists in a real catalog must have one, or a query cannot name it."""
     mapped = {m.class_.__tablename__ for m in Base.registry.mappers}
 
     missing = sorted(set(lake.tables()) - mapped)

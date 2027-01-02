@@ -61,8 +61,8 @@ regressors does this catalog's data contain?" without opening a file.
 A tabular table's ingestion policy may declare `undeclared: catalog`: the table is created with no
 `other_data` column, and the columns its schema does not declare are not stored. The default `store`
 preserves them there. `sidecars` and `dataset_description` always get the column. `base.json`
-declares no `undeclared` policy, because `emit-types` renders the Python column tables from
-`Ingestion::base()`.
+declares no `undeclared` policy, so every tabular table of a catalog without adapters has it, and so
+do the types that the Python package ships.
 
 ### 2. Two forms — table-wide and selector-scoped
 

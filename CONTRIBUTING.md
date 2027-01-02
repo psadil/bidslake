@@ -102,34 +102,34 @@ Lint and types (ruff runs as a `prek` hook, `ty` in both the hook and CI):
 
 ## Regenerating the typed schema module
 
-`crates/bidslake-py/python/bidslake/schema/_generated.py` and `schema/models.py` are committed,
-and produced by a Rust bin that reuses the exact `bidslake` schema/DDL model — no part of it is
-re-implemented in Python. From `crates/bidslake-py`:
+`crates/bidslake-py/python/bidslake/schema/_generated.py` is committed. `bidslake.stubgen` writes
+it, as it writes the types of a user's own catalog, and all it needs is the catalog of an empty
+folder. From `crates/bidslake-py`:
 
 ```bash
-# PYO3_PYTHON points cargo's link step at the venv interpreter.
-PYO3_PYTHON=$PWD/.venv/bin/python cargo run -p bidslake-py --bin emit-types
+empty=$(mktemp -d)
+cargo run --release -p bidslake -- index --input "$empty" --output "$empty.duckdb"
+.venv/bin/python -m bidslake.stubgen "$empty.duckdb" --out python/bidslake/schema/_generated.py
 ```
 
-Run it after anything that changes the emitted schema: a vendored BIDS schema bump, a bundled
-overlay, a change to the DDL model itself.
+Do it after anything that changes the tables of a catalog or the values that BIDS lists: a new BIDS
+schema, or a change to the DDL model or to `bep011.json`, the overlay that every catalog gets. The
+command imports the package. So after a merge conflict in the file, first take the side with which
+`import bidslake` works.
 
 ## CI
 
 `.github/workflows/ci.yml`, every job of which runs locally too:
 
 - **rust** — `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
-- **python** — `pytest`, which includes `test_codegen.py` (the generated `COLUMNS` map equals the
-  real database) and `test_typing.py` (asserts `ty` *rejects* a fixture of bad queries and accepts
-  the good ones, which the `ty` hook cannot check); then `ty check python/bidslake`.
+- **python** — `pytest`, which includes `test_codegen.py` (the committed types are those of a
+  catalog that this build makes) and `test_typing.py` (asserts `ty` *rejects* a fixture of bad
+  queries and accepts the good ones, which the `ty` hook cannot check); then
+  `ty check python/bidslake`.
 - **docs** — `cargo doc` with `RUSTDOCFLAGS="-D warnings"`, `cargo test --doc`, `mdbook build`, and
   a `lychee` link check over `docs/`, `README.md`, `CONTRIBUTING.md` and `crates/*/README.md` with
   the network on. The `prek` hook runs the same check offline, so a dead upstream URL fails in CI
   rather than blocking a local commit.
-- **codegen-drift** — re-runs `emit-types` and `git diff --exit-code` on `schema/`; fails if the
-  committed types drifted from the schema. This is the only check covering the value-set
-  `Literal`s (Datatype/Suffix/Modality/…), which `test_codegen.py` — DB-introspected `COLUMNS`
-  only — does not.
 
 ## Docstrings
 
@@ -150,11 +150,9 @@ Plain backticks. Sphinx roles (`` :func:`x` ``, `` :class:`~y.Z` ``) survive fro
 build that no longer exists; nothing renders them now, so they only clutter the one place a
 docstring is actually read, which is the source.
 
-Generated docstrings are fixed at the generator — `crates/bidslake-py/src/bin/emit_types.rs`
-for `schema/_generated.py` and `schema/models.py`, `python/bidslake/stubgen.py` for a
-catalog's re-emitted vocabulary — and never in the output. Those two files are
-ruff-excluded to make that hard to get wrong: an edit there survives until the next
-regeneration and fails `codegen-drift` in the meantime.
+Generated docstrings are fixed at the generator, `python/bidslake/stubgen.py`, and never in
+the output. `schema/_generated.py` is ruff-excluded to make that hard to get wrong: an edit
+there survives until the next regeneration and fails `test_codegen.py` in the meantime.
 
 Tests are exempt from D103, and from nothing else. A test's docstring is where the *why*
 goes — the relationship between two calls, the failure the assertion rules out — and plenty
