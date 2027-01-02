@@ -52,6 +52,8 @@ pub struct BidsSchema {
 
     /// Entity definitions from `schema.objects.entities`, keyed by entity name.
     pub entities: HashMap<String, EntityDef>,
+    /// The pattern of each format in `schema.objects.formats` (see [`Self::allows`]).
+    formats: HashMap<String, regex::Regex>,
     /// Map from entity schema key to literal name, e.g. `"subject" -> "sub"`.
     pub entity_key_to_name: HashMap<String, String>,
     /// Entity ordering from `schema.rules.entities`.
@@ -163,6 +165,7 @@ impl BidsSchema {
         // Reuse the shared derivations in bids-schema (single source of truth) rather than
         // re-deriving the abbreviation→key, datatype and modality tables here.
         let index = SchemaIndex::new(&raw);
+        let formats = bids_schema::datatypes::formats(&raw);
         let entity_order = Self::get_entity_order_from_raw(&raw);
 
         Ok(Self {
@@ -178,6 +181,7 @@ impl BidsSchema {
             tabular_data_rules,
             error_rules,
             entities,
+            formats,
             entity_key_to_name,
             entity_order,
             index,
@@ -315,6 +319,14 @@ impl BidsSchema {
             .and_then(|o| o.get("entities"))
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default()
+    }
+
+    /// Whether `value` is in the format of this entity. One without a pattern allows any value.
+    pub fn allows(&self, entity: &EntityDef, value: &str) -> bool {
+        let format = entity.format.as_ref();
+        format
+            .and_then(|name| self.formats.get(name))
+            .is_none_or(|pattern| pattern.is_match(value))
     }
 
     /// Access `schema.objects.suffixes`.

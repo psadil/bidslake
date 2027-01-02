@@ -95,7 +95,7 @@ fn entity_value(format: Option<String>, enum_values: Option<Vec<String>>) -> Box
     match (enum_values, format.as_deref()) {
         (Some(allowed), _) => prop::sample::select(allowed).boxed(),
         (None, Some("index")) => "[0-9]{1,4}".boxed(),
-        (None, _) => "[0-9A-Za-z]{1,8}".boxed(),
+        (None, _) => "[0-9A-Za-z+]{1,8}".boxed(),
     }
 }
 

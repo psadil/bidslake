@@ -81,7 +81,7 @@ pub fn read_entities(filename: &str) -> BidsFileParts {
 ///
 /// The extension is everything from the first `.` onward (so `.nii.gz` and
 /// `.ome.tif` come through whole), mirroring the reference TS validator's
-/// `readEntities`. BIDS labels and suffixes are alphanumeric, so the first dot
+/// `readEntities`. BIDS allows no dot in a label or a suffix, so the first one
 /// always begins the extension for valid filenames. Not schema-dependent.
 fn split_extension(filename: &str) -> (&str, &str) {
     match filename.find('.') {

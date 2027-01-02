@@ -1,8 +1,10 @@
 use super::super::common::{
-    dataset_with, tempdir, validate_dataset, validate_dataset_with_adapters,
+    dataset_with, tempdir, validate_dataset, validate_dataset_with, validate_dataset_with_adapters,
 };
 use bids_validator_rs::issues::DatasetIssues;
+use bids_validator_rs::schema::BidsSchema;
 use rstest::rstest;
+use std::collections::BTreeSet;
 use std::fs;
 
 // `test_entity_parsing_in_context` lived here, calling `bids_validator_rs::entities` — a bare
@@ -72,6 +74,21 @@ async fn test_invalid_entity_value() {
         "Expected INVALID_ENTITY_VALUE. Issues: {:#?}",
         issues
     );
+}
+
+/// What a label can have in it is up to the schema. That of BIDS 1.10.0 allows no `+`.
+#[tokio::test]
+async fn a_label_is_checked_against_the_pattern_of_the_schema() {
+    let tmp = dataset_with("raw", &["sub-A+B/anat/sub-A+B_T1w.nii.gz"]);
+    let mut raw = BidsSchema::bundled().unwrap().raw;
+    raw["objects"]["formats"]["label"]["pattern"] = "[0-9a-zA-Z]+".into();
+    let schema = BidsSchema::from_json_str(&raw.to_string()).unwrap();
+
+    let issues = validate_dataset_with(&tmp, &schema).await;
+
+    let codes: BTreeSet<&str> = issues.issues.iter().map(|i| i.code.as_str()).collect();
+    let expected = BTreeSet::from(["INVALID_DIRECTORY", "INVALID_ENTITY_VALUE"]);
+    assert!(codes.is_superset(&expected), "{codes:?}");
 }
 
 /// The files that are reported with `code`, and what is wrong with their names.

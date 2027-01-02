@@ -3,7 +3,8 @@
 
 mod common;
 
-use common::{bids_example, ingest};
+use common::{bids_example, ingest, texts, write};
+use rstest::rstest;
 
 /// A `task-facerecognition` BOLD run in ds000117 exposes every concept column.
 #[tokio::test]
@@ -53,6 +54,43 @@ async fn null_session_for_sessionless_dataset() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// BIDS allows a `+` in a label. Cut there, these two tasks would be the same, and the subject
+/// would not join `participants`.
+#[tokio::test]
+async fn a_label_keeps_its_plus() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for background in ["whitebg", "blackbg"] {
+        let file = format!("sub-A+B/func/sub-A+B_task-stroop+{background}_bold.nii.gz");
+        write(dir.path(), &file, b"");
+    }
+
+    let db = ingest(dir.path()).await?;
+
+    let tasks = texts(
+        &db,
+        "SELECT f.task FROM all_files f JOIN participants p ON p.participant_id = 'sub-' || f.sub \
+         ORDER BY ALL",
+    )?;
+    assert_eq!(tasks, ["stroop+blackbg", "stroop+whitebg"]);
+    Ok(())
+}
+
+/// `run = 1` compares numbers, and a `run` that is none stops the query. One script would do that
+/// to the whole catalog.
+#[tokio::test]
+async fn a_run_compares_with_a_number() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let bold = "sub-01/func/sub-01_task-rest_run-01_bold.nii.gz";
+    write(dir.path(), bold, b"");
+    write(dir.path(), "code/run-all.sh", b"");
+
+    let db = ingest(dir.path()).await?;
+
+    let files = texts(&db, "SELECT file_path FROM all_files WHERE run = 1")?;
+    assert_eq!(files, [bold]);
+    Ok(())
+}
+
 /// The ingest path derives implicit participants/sessions from filename entities —
 /// this now goes through the shared `bids_core::entities::read_entities` parser
 /// instead of the old ad-hoc regex, so pin that the derivation is still correct on a
@@ -83,6 +121,29 @@ async fn implicit_sessions_from_filename_entities() -> anyhow::Result<()> {
         mri_sessions > 0,
         "ds000117 should derive ses-mri sessions from filename entities"
     );
+    Ok(())
+}
+
+/// An empty label is nobody's. All files with one would otherwise be of the same subject.
+#[rstest]
+#[case::subject("sub-_T1w.nii.gz", &[])]
+#[case::session("sub-01_ses-_T1w.nii.gz", &["sub-01"])]
+#[case::session_of_nobody("sub-_ses-1_T1w.nii.gz", &[])]
+#[tokio::test]
+async fn an_empty_label_adds_no_subject_and_no_session(
+    #[case] file: &str,
+    #[case] expected: &[&str],
+) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write(dir.path(), file, b"");
+
+    let db = ingest(dir.path()).await?;
+
+    let added = texts(
+        &db,
+        "SELECT participant_id FROM participants UNION ALL SELECT session_id FROM sessions",
+    )?;
+    assert_eq!(added, expected);
     Ok(())
 }
 

@@ -1,11 +1,14 @@
 //! The BIDS vocabulary sets, read out of the raw schema `Value`: which entities, datatypes and
-//! modalities exist.
+//! modalities exist, and how a value of each format is written.
 //!
 //! These are the *sets*, derived once per schema. Resolving a particular file against them —
 //! which datatype a path sits in, which modality owns that datatype — belongs to
 //! [`crate::context::SchemaIndex`], which turns these into hash lookups, over the rule in
 //! [`bids_core::datatype`].
 
+use std::collections::HashMap;
+
+use regex::Regex;
 use serde_json::Value;
 
 /// One BIDS entity's short `name` and value `format` (e.g. `"index"` / `"label"`),
@@ -40,6 +43,23 @@ pub fn entities(schema: &Value) -> Vec<SchemaEntity> {
     v.sort_by(|a, b| a.name.cmp(&b.name));
     v.dedup_by(|a, b| a.name == b.name);
     v
+}
+
+/// The pattern of each format in `objects.formats`, such as `label`. It has to match a whole value.
+///
+/// The formats of a path are missing, because their patterns look ahead, which [`Regex`] can't do.
+/// No entity has one of them: its format is `label` or `index`.
+pub fn formats(schema: &Value) -> HashMap<String, Regex> {
+    let formats = schema["objects"]["formats"].as_object();
+    formats
+        .into_iter()
+        .flatten()
+        .filter_map(|(name, format)| {
+            let pattern = format["pattern"].as_str()?;
+            let whole = Regex::new(&format!("^(?:{pattern})$")).ok()?;
+            Some((name.clone(), whole))
+        })
+        .collect()
 }
 
 /// The BIDS datatype directory names (`func`, `anat`, `eeg`, `phenotype`, …) from
@@ -105,5 +125,20 @@ mod tests {
                 "missing entity {expected}"
             );
         }
+    }
+
+    /// A value whose format has no pattern here goes unchecked.
+    #[test]
+    fn every_entity_has_a_format_with_a_pattern() {
+        let schema = schema();
+        let formats = formats(&schema);
+
+        let entities = schema["objects"]["entities"].as_object().unwrap().values();
+        let without: Vec<&Value> = entities
+            .map(|entity| &entity["format"])
+            .filter(|format| !format.as_str().is_some_and(|f| formats.contains_key(f)))
+            .collect();
+
+        assert!(without.is_empty(), "{without:?}");
     }
 }

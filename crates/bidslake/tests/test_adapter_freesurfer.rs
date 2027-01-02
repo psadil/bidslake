@@ -116,6 +116,7 @@ async fn aseg_stats_are_read_typed_across_all_subject_dir_forms() -> anyhow::Res
 #[case::session("01", Some("1"))]
 #[case::sessionless("02", None)]
 #[case::bare_label("03", None)]
+#[case::label_with_a_plus("A+B", None)]
 #[tokio::test]
 async fn one_mapping_resolves_every_subject_dir_form(
     #[case] sub: &str,
@@ -123,6 +124,11 @@ async fn one_mapping_resolves_every_subject_dir_form(
 ) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     write_fs_tree(dir.path());
+    write(
+        dir.path(),
+        "sub-A+B/stats/aseg.stats",
+        ASEG_STATS.as_bytes(),
+    );
     let db = ingest_with_adapters(dir.path(), &["freesurfer"]).await?;
 
     let got: i64 = match ses {

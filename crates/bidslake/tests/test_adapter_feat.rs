@@ -283,8 +283,8 @@ async fn desc_separates_hand_classification_from_automatic() -> anyhow::Result<(
 }
 
 /// The training set and the threshold stay in the filename and reach no entity, because
-/// neither can be one: a BIDS label is alphanumeric, and 7 of the 9 models FSL ships spell
-/// their name with an underscore. Matching the model name *without* capturing it is what
+/// neither can be one: a BIDS label has no underscore, and 7 of the 9 models FSL ships spell
+/// their name with one. Matching the model name *without* capturing it is what
 /// makes those seven classify — bound to `desc`, the alphanumeric capture matched none of
 /// them, so the common case was the unrecognized one.
 #[tokio::test]

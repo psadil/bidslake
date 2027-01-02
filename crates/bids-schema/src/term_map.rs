@@ -546,10 +546,10 @@ mod tests {
             stated in prop::option::of(Just(
                 serde_json::json!({ "datatype": "anat", "suffix": "segstats" })
             )),
-            label in "[0-9A-Za-z]{1,6}",
+            label in "[0-9A-Za-z+]{1,6}",
         ) {
             let map = mapping(
-                &format!(r"(?P<{captured}>[0-9A-Za-z]+)/stats/aseg.a2009s(?P<{concept}>\.stats)"),
+                &format!(r"(?P<{captured}>[0-9A-Za-z+]+)/stats/aseg.a2009s(?P<{concept}>\.stats)"),
                 serde_json::json!({ declared: "fixed" }),
                 stated.unwrap_or_else(|| serde_json::json!({})),
             );
@@ -1077,6 +1077,58 @@ mod tests {
             .chain(facts.entities.iter().map(|(k, v)| format!("{k}={v}")))
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// BIDS allows a `+` in a label. A template that ends one there misses the file or, where
+    /// anything can follow, gives it the label of another.
+    #[rstest]
+    #[case::feat(
+        feat(),
+        "sub-A+B_ses-1+2_task-stroop+whitebg_run-1.feat/mask.nii.gz",
+        "func mask .nii.gz desc=brain run=1 ses=1+2 sub=A+B task=stroop+whitebg"
+    )]
+    #[case::freesurfer(
+        fs(),
+        "sub-A+B_ses-1+2/stats/aseg.stats",
+        "anat segstats .stats seg=aseg ses=1+2 sub=A+B"
+    )]
+    #[case::hcp(
+        hcp(),
+        "A+B_V1_MR/MNINonLinear/fsaverage_LR32k/A+B_V1_MR.L.atlasroi.32k_fs_LR.shape.gii",
+        "anat mask .shape.gii den=32k desc=cortex hemi=L ses=V1 space=fsLR sub=A+B"
+    )]
+    fn a_label_keeps_its_plus(#[case] map: TermMap, #[case] path: &str, #[case] expected: &str) {
+        assert_eq!(labels(&map, path), expected);
+    }
+
+    /// FEAT adds a `+` to the name of a folder that exists already. It is not a part of the run.
+    #[test]
+    fn a_run_ends_before_the_plus_of_feat() {
+        let path = "sub-01_task-rest_run-01+.feat/mask.nii.gz";
+
+        let got = labels(&feat(), path);
+
+        assert_eq!(got, "func mask .nii.gz desc=brain run=01 sub=01 task=rest");
+    }
+
+    /// Every template spells the labels out, so a new one can lack the `+`. A run is an index,
+    /// which has none.
+    #[test]
+    fn templates_allow_a_plus_in_every_label_and_in_no_run() {
+        let wrong: Vec<String> = BUNDLED_TERM_MAP_NAMES
+            .iter()
+            .flat_map(|name| bundled_term_map(name).expect("bundled").mappings)
+            .map(|mapping| mapping.spec.template)
+            .filter(|template| {
+                // What FIX has before `.txt` is not a label either.
+                let labels = template
+                    .replace("(?P<run>[0-9A-Za-z]+)", "")
+                    .replace(r"[0-9A-Za-z]+\.txt", "");
+                labels.contains("[0-9A-Za-z]+") || labels.contains("(?P<run>[0-9A-Za-z+]+)")
+            })
+            .collect();
+
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// The folder names a run: its task, its number, its phase-encoding direction and, for a 7T
