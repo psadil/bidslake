@@ -406,6 +406,13 @@ One schema expression cannot be evaluated by any conforming interpreter:
 `every_schema_expression_evaluates` so the schema bug stays visible. Filed as
 [bids-schema#13](https://github.com/bids-standard/bids-schema/issues/13).
 
+Some expressions name an entity as in a filename (`"res" in entities`), others by its key in
+`objects.entities` (`entities.resolution`). The reference validator offers only the first of these
+names, so it sees no label where a rule uses the second. For example, it reports neither
+`MISSING_RESOLUTION_DESCRIPTION` nor `NIFTI_PE_DIRECTION_CONSISTENCY`. We offer both names
+(`entities_value` in `crates/bids-schema/src/context.rs`). No dataset in `bids-examples` shows this
+difference.
+
 ---
 
 ## Issue-code provenance
