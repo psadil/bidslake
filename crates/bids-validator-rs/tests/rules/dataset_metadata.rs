@@ -1,4 +1,6 @@
-use super::super::common::{schema_1_layout, tempdir, validate_dataset, validate_dataset_with};
+use super::super::common::{
+    dataset_with, schema_1_layout, tempdir, validate_dataset, validate_dataset_with,
+};
 use bids_validator_rs::schema::BidsSchema;
 use rstest::rstest;
 use std::fs;
@@ -140,4 +142,17 @@ async fn test_missing_dataset_description() {
         "expected MISSING_DATASET_DESCRIPTION, got {:?}",
         issues.issues.iter().map(|i| &i.code).collect::<Vec<_>>()
     );
+}
+
+/// The dataset-level description must not satisfy an atlas file's own description association.
+#[tokio::test]
+async fn an_atlas_without_its_description_is_reported() {
+    let tmp = dataset_with("derivative", &["atlas/atlas-Y_dseg.nii.gz"]);
+
+    let issues = validate_dataset(&tmp).await;
+
+    assert!(issues.issues.iter().any(|issue| {
+        issue.code == "ATLAS_DESCRIPTION_RECOMMENDED"
+            && issue.location == "/atlas/atlas-Y_dseg.nii.gz"
+    }));
 }
