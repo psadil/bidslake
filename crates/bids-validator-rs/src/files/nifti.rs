@@ -307,7 +307,9 @@ pub fn load_nifti_header_from_path(path: &Path) -> Option<NiftiHeader> {
         }
     };
 
-    Some(hdr)
+    // NIfTI has 1 to 7 dimensions, and `dim` and `pixdim` have no room for more. The schema has a
+    // check for fewer, `NIFTI_DIMENSION`.
+    (hdr.dim[0] <= 7).then_some(hdr)
 }
 
 #[allow(clippy::too_many_arguments)]

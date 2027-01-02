@@ -17,6 +17,12 @@ use std::fs;
 #[case::nifti_too_small("sub-01/anat/sub-01_T2w.nii", &[0u8; 100], "NIFTI_TOO_SMALL")]
 // Large enough to hold a NIfTI-1 header, but every field in it is zero.
 #[case::nifti_header_unreadable("sub-01/anat/sub-01_T2w.nii", &[0u8; 600], "NIFTI_HEADER_UNREADABLE")]
+// A big-endian NIfTI-2 header. The number of dimensions, 8 here, is an `i64` at byte 16.
+#[case::nifti2_too_many_dimensions(
+    "sub-01/anat/sub-01_T2w.nii",
+    &[&540i32.to_be_bytes()[..], &[0; 12], &8i64.to_be_bytes(), &[0; 516]].concat(),
+    "NIFTI_HEADER_UNREADABLE"
+)]
 #[case::json_invalid(
     "dataset_description.json",
     br#"{"Name": "Test", "BIDSVersion": "1.8.0", }"#,
