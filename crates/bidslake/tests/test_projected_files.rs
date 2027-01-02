@@ -269,6 +269,31 @@ async fn an_image_has_the_metadata_of_its_own_json_only() -> anyhow::Result<()> 
     Ok(())
 }
 
+/// Whatever that `.json` means by `file_id`, it is not the key of the image's row.
+#[tokio::test]
+async fn a_json_does_not_choose_the_id_of_its_images_row() -> anyhow::Result<()> {
+    let db = index(&[
+        ("01/scans/rest_AP_bold.nii.gz", ""),
+        (
+            "01/scans/rest_AP_bold.json",
+            r#"{"RepetitionTime": 0.8, "file_id": 7}"#,
+        ),
+    ])
+    .await?;
+
+    assert_eq!(
+        column(
+            &db,
+            "SELECT concat_ws(' ', f.file_path, RepetitionTime, other_data) \
+             FROM sidecars s JOIN file_registry f USING (file_id)"
+        )?,
+        [Some(
+            r#"01/scans/rest_AP_bold.nii.gz 0.8 {"file_id":7}"#.to_string()
+        )]
+    );
+    Ok(())
+}
+
 /// The `.json` itself is in the registry with its concepts, and like that of a BIDS dataset it has
 /// no status: it was neither read into a table of its own nor left unread.
 #[tokio::test]

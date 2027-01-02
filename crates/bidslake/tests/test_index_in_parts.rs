@@ -77,6 +77,14 @@ fn write_dataset(root: &Path) {
         "sub-01/ses-1/sub-01_ses-1_electrodes.tsv",
         "name\tx\ty\tz\nFz\t0\t1\t2\n",
     );
+    // What those positions mean, in two levels of metadata. The picture further down has the same
+    // suffix, as the data file of a sidecar does, and can be in another part.
+    text("coordsystem.json", r#"{"EEGCoordinateSystem": "CapTrak"}"#);
+    text(
+        "sub-01/ses-1/sub-01_ses-1_coordsystem.json",
+        r#"{"EEGCoordinateUnits": "mm"}"#,
+    );
+    text("sub-01/ses-1/eeg/sub-01_ses-1_coordsystem.png", "");
 
     text("sub-01/ses-1/anat/sub-01_ses-1_T1w.nii.gz", "");
     text(

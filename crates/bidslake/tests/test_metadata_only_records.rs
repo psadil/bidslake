@@ -6,11 +6,15 @@
 //! silently dropped, so every IQM disappeared from the catalog. These tests pin the fix
 //! (the JSON becomes the record) *and* its limits: an inheritance template must never be
 //! promoted, and an ordinary dataset must be untouched.
+//!
+//! A JSON file that BIDS links others to, such as a `coordsystem.json`, is no data file's sidecar
+//! either. It is a record too, and its name alone says so.
 
 mod common;
 
 use bidslake::schema::{AppliedOverlay, Schema};
-use common::{count, count_data_files, ingest, ingest_with_schema};
+use common::{count, count_data_files, ingest, ingest_with_schema, texts, write};
+use rstest::rstest;
 use std::fs;
 use std::path::Path;
 
@@ -90,6 +94,97 @@ async fn mriqc_iqm_sidecars_become_records() -> anyhow::Result<()> {
     )?;
     assert_eq!((sub.as_str(), datatype.as_str()), ("01", "func"));
     assert_eq!((suffix.as_str(), extension.as_str()), ("bold", ".json"));
+    Ok(())
+}
+
+/// The recordings below a `coordsystem.json` are linked to it from any folder that BIDS lets it lie
+/// in, so the coordinate system has to be found from each.
+#[rstest]
+#[case::beside_the_recording("sub-01/ses-1/eeg/sub-01_ses-1_coordsystem.json")]
+#[case::of_the_session("sub-01/ses-1/sub-01_ses-1_coordsystem.json")]
+#[case::of_the_subject("sub-01/sub-01_coordsystem.json")]
+#[case::of_the_dataset("coordsystem.json")]
+#[tokio::test]
+async fn a_linked_coordinate_system_is_a_record(#[case] path: &str) -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        "sub-01/ses-1/eeg/sub-01_ses-1_task-rest_eeg.edf",
+        b"",
+    );
+    write(
+        dir.path(),
+        path,
+        br#"{"EEGCoordinateSystem": "CapTrak", "EEGCoordinateUnits": "mm"}"#,
+    );
+
+    let db = ingest(dir.path()).await?;
+
+    assert_eq!(
+        texts(
+            &db,
+            "SELECT concat_ws(' ', target_file_path, EEGCoordinateSystem, EEGCoordinateUnits) \
+             FROM file_associations JOIN sidecars ON sidecars.file_id = target_file_id"
+        )?,
+        [format!("{path} CapTrak mm")]
+    );
+    Ok(())
+}
+
+/// Only the nearest one is linked. So its row has to say what the ones above it say, too.
+#[tokio::test]
+async fn a_linked_coordinate_system_inherits_from_the_one_above() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        "coordsystem.json",
+        br#"{"EEGCoordinateSystem": "Other", "EEGCoordinateUnits": "mm"}"#,
+    );
+    write(
+        dir.path(),
+        "sub-01/sub-01_coordsystem.json",
+        br#"{"EEGCoordinateSystem": "CapTrak"}"#,
+    );
+
+    let db = ingest(dir.path()).await?;
+
+    assert_eq!(
+        texts(
+            &db,
+            "SELECT concat_ws(' ', file_path, EEGCoordinateSystem, EEGCoordinateUnits) \
+             FROM sidecars JOIN file_registry USING (file_id) ORDER BY file_path"
+        )?,
+        [
+            "coordsystem.json Other mm",
+            "sub-01/sub-01_coordsystem.json CapTrak mm"
+        ]
+    );
+    Ok(())
+}
+
+/// Which files those are is BIDS's to say. An atlas is described in a file of its own as well.
+#[tokio::test]
+async fn a_linked_atlas_description_is_a_record() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    // The dot in the folder's name is not where the extension of a file in it starts.
+    let atlases = dir.path().join("derivatives/atlases-1.0");
+    write(&atlases, "tpl-X/anat/tpl-X_atlas-A_dseg.nii.gz", b"");
+    write(
+        &atlases,
+        "atlas-A_description.json",
+        br#"{"Name": "A", "License": "CC0"}"#,
+    );
+
+    let db = ingest(dir.path()).await?;
+
+    assert_eq!(
+        texts(
+            &db,
+            "SELECT concat_ws(' ', target_file_path, Name, License) \
+             FROM file_associations JOIN sidecars ON sidecars.file_id = target_file_id"
+        )?,
+        ["derivatives/atlases-1.0/atlas-A_description.json A CC0"]
+    );
     Ok(())
 }
 
